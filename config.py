@@ -41,6 +41,12 @@ def int_env(name: str, default: int) -> int:
         raise RuntimeError(f"Переменная {name} должна быть целым числом") from exc
 
 
+def optional_env_list(name: str) -> list[str]:
+    """Read a comma-separated env var into a list of non-empty trimmed values."""
+    raw = os.getenv(name, "")
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
 def _normalise_mtproxy_secret(value: str) -> str:
     secret = value.strip().strip('"').strip("'")
     if secret.startswith("dd"):

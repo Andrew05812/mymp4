@@ -33,7 +33,7 @@ class FakeClient:
 @pytest.fixture
 def client(db):
     from app.api import build_app
-    auth = authmod.TelegramAuth(bot_token=BOT, owner_id=OWNER, max_age_seconds=3600)
+    auth = authmod.TelegramAuth(bot_tokens=[BOT], owner_id=OWNER, max_age_seconds=3600)
     app = build_app(database=db, auth=auth, tg_client=FakeClient())
     return TestClient(app)
 

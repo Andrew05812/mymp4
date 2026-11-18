@@ -30,13 +30,14 @@ logging.basicConfig(
 log = logging.getLogger("tg-video")
 
 _bot = config.required_env("BOT_TOKEN")
+_bot_tokens = [*[_bot], *config.optional_env_list("BOT_TOKENS_EXTRA")]
 OWNER_ID = int(config.required_env("OWNER_ID"))
 TARGET_CHAT = int(config.required_env("TARGET_CHAT"))
 PORT = config.int_env("PORT", 8080)
 INIT_DATA_MAX_AGE = config.int_env("INIT_DATA_MAX_AGE_SECONDS", 3600)
 
 client = config.make_telegram_client()
-auth = TelegramAuth(_bot, OWNER_ID, INIT_DATA_MAX_AGE)
+auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE)
 
 db_conn = sqlite3.connect(config.DATA_DIR / "data.db", check_same_thread=False, timeout=30)
 db_lock = threading.RLock()

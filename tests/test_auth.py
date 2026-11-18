@@ -25,8 +25,9 @@ def build_init_data(bot_token: str, user_id: int, *, auth_date: int | None = Non
     return urlencode(data)
 
 
-def make_validator(bot_token="TEST:BOT", owner_id=123):
-    return authmod.TelegramAuth(bot_token=bot_token, owner_id=owner_id, max_age_seconds=3600)
+def make_validator(bot_token="TEST:BOT", owner_id=123, extra_tokens=None):
+    tokens = [bot_token] + (extra_tokens or [])
+    return authmod.TelegramAuth(bot_tokens=tokens, owner_id=owner_id, max_age_seconds=3600)
 
 
 def test_valid_init_data_passes() -> None:
@@ -73,3 +74,40 @@ def test_garbage_init_data_rejected() -> None:
     v = make_validator()
     with pytest.raises(HTTPException):
         v.verify("not-a-query-string-at-all")
+
+
+def test_init_data_from_second_trusted_bot_accepted() -> None:
+    # Both bot tokens trusted -> initData signed by either bot is accepted.
+    v = make_validator(bot_token="BOT_A", extra_tokens=["BOT_B"], owner_id=123)
+    v.verify(build_init_data("BOT_B", 123))
+    v.verify(build_init_data("BOT_A", 123))
+
+
+def test_unknown_bot_signature_rejected() -> None:
+    # Only BOT_A trusted; BOT_B signature must be rejected.
+    v = make_validator(bot_token="BOT_A", owner_id=123)
+    with pytest.raises(HTTPException) as e:
+        v.verify(build_init_data("BOT_B", 123))
+    assert e.value.status_code == 401
+
+
+def test_multi_bot_owner_still_enforced() -> None:
+    v = make_validator(bot_token="BOT_A", extra_tokens=["BOT_B"], owner_id=123)
+    with pytest.raises(HTTPException) as e:
+        v.verify(build_init_data("BOT_B", 999999))
+    assert e.value.status_code == 403
+
+
+def test_multi_bot_expired_rejected() -> None:
+    v = make_validator(bot_token="BOT_A", extra_tokens=["BOT_B"], owner_id=123)
+    old = int(time.time()) - 99999
+    with pytest.raises(HTTPException) as e:
+        v.verify(build_init_data("BOT_B", 123, auth_date=old))
+    assert e.value.status_code == 401
+
+
+def test_no_trusted_tokens_rejected() -> None:
+    v = make_validator(bot_token="", owner_id=123)
+    with pytest.raises(HTTPException) as e:
+        v.verify(build_init_data("BOT_A", 123))
+    assert e.value.status_code == 401

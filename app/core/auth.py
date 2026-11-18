@@ -15,13 +15,29 @@ from fastapi import HTTPException
 
 
 class TelegramAuth:
-    def __init__(self, bot_token: str, owner_id: int, max_age_seconds: int = 3600) -> None:
-        self.bot_token = bot_token
+    """Validates Telegram Mini App initData against one or more trusted bot
+    tokens. Telegram signs initData with the token of the bot from which the
+    Mini App was opened, so supporting several bots requires trying each
+    trusted token. The owner allowlist is still enforced."""
+    def __init__(self, bot_tokens, owner_id: int, max_age_seconds: int = 3600) -> None:
+        if isinstance(bot_tokens, str):
+            bot_tokens = [bot_tokens]
+        self.bot_tokens = [t for t in (bot_tokens or []) if t]
+        # Backward-compatible convenience reference to the first trusted token.
+        self.bot_token = self.bot_tokens[0] if self.bot_tokens else ""
         self.owner_id = int(owner_id)
         self.max_age_seconds = max_age_seconds
 
-    def _secret_key(self) -> bytes:
-        return hmac.new(b"WebAppData", self.bot_token.encode("utf-8"), hashlib.sha256).digest()
+    @staticmethod
+    def _secret_key(bot_token: str) -> bytes:
+        return hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+
+    def _is_valid_signature(self, data: dict, received_hash: str, bot_token: str) -> bool:
+        check_string = "\n".join(f"{key}={value}" for key, value in sorted(data.items()))
+        calculated = hmac.new(
+            self._secret_key(bot_token), check_string.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        return hmac.compare_digest(calculated, received_hash)
 
     def verify(self, raw_init_data: str) -> None:
         if not raw_init_data:
@@ -33,11 +49,12 @@ class TelegramAuth:
             if not received_hash:
                 raise ValueError("missing hash")
 
-            check_string = "\n".join(f"{key}={value}" for key, value in sorted(data.items()))
-            calculated = hmac.new(
-                self._secret_key(), check_string.encode("utf-8"), hashlib.sha256
-            ).hexdigest()
-            if not hmac.compare_digest(calculated, received_hash):
+            if not self.bot_tokens:
+                raise HTTPException(status_code=401, detail="no trusted bot tokens configured")
+            matched = any(
+                self._is_valid_signature(data, received_hash, tok) for tok in self.bot_tokens
+            )
+            if not matched:
                 raise HTTPException(status_code=401, detail="bad signature")
 
             auth_date = int(data.get("auth_date", "0"))
