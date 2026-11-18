@@ -1,0 +1,170 @@
+"""SQLite persistence for tg-video (runtime DB stays on the mini PC only).
+
+Versioned, transactional, idempotent migrations preserve v1 data
+(channels -> sources) and the dedup table.
+"""
+from __future__ import annotations
+
+import sqlite3
+
+CURRENT_VERSION = 2
+
+_SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    topic_id INTEGER NOT NULL,
+    min_seconds INTEGER NOT NULL DEFAULT 30
+);
+CREATE TABLE IF NOT EXISTS sources (
+    channel_id INTEGER PRIMARY KEY,
+    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS sent (
+    chat_id INTEGER NOT NULL,
+    msg_id INTEGER NOT NULL,
+    PRIMARY KEY(chat_id, msg_id)
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+class Database:
+    """Thin, testable repository over a single sqlite connection."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        self.conn.row_factory = sqlite3.Row
+        self._migrate()
+
+    def _migrate(self) -> None:
+        conn = self.conn
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("BEGIN")
+        try:
+            cur = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'")
+            version = 1
+            if cur.fetchone():
+                row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+                version = int(row["value"]) if row else 1
+            else:
+                version = 1
+
+            if version < 2:
+                has_channels = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='channels'"
+                ).fetchone()
+                if has_channels:
+                    conn.execute("ALTER TABLE channels RENAME TO sources")
+                conn.executescript(_SCHEMA_V2)
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','2') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    # -- categories -------------------------------------------------------
+    def list_categories(self) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT c.id, c.name, c.topic_id, c.min_seconds, "
+            "(SELECT COUNT(*) FROM sources s WHERE s.category_id=c.id) AS source_count "
+            "FROM categories c ORDER BY c.id"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_category(self, category_id: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT c.id, c.name, c.topic_id, c.min_seconds, "
+            "(SELECT COUNT(*) FROM sources s WHERE s.category_id=c.id) AS source_count "
+            "FROM categories c WHERE c.id=?", (category_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def create_category(self, name, topic_id, min_seconds) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO categories(name,topic_id,min_seconds) VALUES(?,?,?)",
+            (name, topic_id, min_seconds),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def update_category(self, category_id, name, topic_id, min_seconds) -> int:
+        cur = self.conn.execute(
+            "UPDATE categories SET name=?, topic_id=?, min_seconds=? WHERE id=?",
+            (name, topic_id, min_seconds, category_id),
+        )
+        self.conn.commit()
+        return cur.rowcount
+
+    def delete_category(self, category_id: int) -> int:
+        self.conn.execute("DELETE FROM sources WHERE category_id=?", (category_id,))
+        cur = self.conn.execute("DELETE FROM categories WHERE id=?", (category_id,))
+        self.conn.commit()
+        return cur.rowcount
+
+    # -- assignments ------------------------------------------------------
+    def _category_exists(self, category_id: int) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM categories WHERE id=?", (category_id,)
+        ).fetchone() is not None
+
+    def assignment_for(self, channel_id: int) -> int | None:
+        row = self.conn.execute(
+            "SELECT category_id FROM sources WHERE channel_id=?", (channel_id,)
+        ).fetchone()
+        return int(row["category_id"]) if row else None
+
+    def all_assignments(self) -> dict[int, int]:
+        rows = self.conn.execute("SELECT channel_id, category_id FROM sources").fetchall()
+        return {int(r["channel_id"]): int(r["category_id"]) for r in rows}
+
+    def set_assignment(self, channel_id: int, category_id: int) -> None:
+        if not self._category_exists(category_id):
+            raise ValueError("category does not exist")
+        self.conn.execute(
+            "INSERT INTO sources(channel_id,category_id) VALUES(?,?) "
+            "ON CONFLICT(channel_id) DO UPDATE SET category_id=excluded.category_id",
+            (channel_id, category_id),
+        )
+        self.conn.commit()
+
+    def unassign(self, channel_id: int) -> None:
+        self.conn.execute("DELETE FROM sources WHERE channel_id=?", (channel_id,))
+        self.conn.commit()
+
+    def bulk_assign(self, channel_ids, category_id) -> None:
+        if not self._category_exists(category_id):
+            raise ValueError("category does not exist")
+        for channel_id in channel_ids:
+            self.conn.execute(
+                "INSERT INTO sources(channel_id,category_id) VALUES(?,?) "
+                "ON CONFLICT(channel_id) DO UPDATE SET category_id=excluded.category_id",
+                (channel_id, category_id),
+            )
+        self.conn.commit()
+
+    def bulk_unassign(self, channel_ids) -> None:
+        if not channel_ids:
+            return
+        q = ",".join("?" * len(channel_ids))
+        self.conn.execute(f"DELETE FROM sources WHERE channel_id IN ({q})", channel_ids)
+        self.conn.commit()
+
+    # -- dedup ------------------------------------------------------------
+    def is_sent(self, chat_id: int, msg_id: int) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM sent WHERE chat_id=? AND msg_id=?", (chat_id, msg_id)
+        ).fetchone() is not None
+
+    def mark_sent(self, chat_id: int, msg_id: int) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO sent(chat_id,msg_id) VALUES(?,?)", (chat_id, msg_id)
+        )
+        self.conn.commit()

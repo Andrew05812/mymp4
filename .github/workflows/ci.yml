@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    name: Python 3.12 backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Ruff
+        run: ruff check app/ app.py
+      - name: Backend tests
+        run: python -m pytest tests/ -q
+        env:
+          # The test suite uses temp DBs and a fake client; these dummy values
+          # only satisfy import-time validation. No real Telegram is contacted.
+          API_ID: '1'
+          API_HASH: '0123456789abcdef0123456789abcdef'
+          BOT_TOKEN: 'TEST:BOT'
+          OWNER_ID: '1'
+          TARGET_CHAT: '-1000000000001'
+
+  frontend:
+    name: Frontend logic (node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Frontend tests
+        run: node --test tests/frontend/ui-logic.test.js

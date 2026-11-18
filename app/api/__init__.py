@@ -1,0 +1,102 @@
+"""HTTP API layer for tg-video (FastAPI app factory).
+
+OpenAPI/docs are disabled to avoid leaking the internal API surface on the
+public Funnel. The app factory accepts injected database, auth and telegram
+client so tests run against a temp DB and a fake client.
+"""
+from __future__ import annotations
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+
+class CategoryIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    topic_id: int = Field(gt=0)
+    min_seconds: int = Field(default=30, ge=0, le=86400)
+
+
+class AssignIn(BaseModel):
+    channel_id: int | None = None
+    channel_ids: list[int] | None = None
+    category_id: int | None = None
+
+
+def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None):
+    app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
+
+    def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
+        auth.verify(x_init_data)
+
+    @app.get("/healthz")
+    async def healthz():
+        conn = tg_client.is_connected()
+        if hasattr(conn, "__await__"):
+            conn = await conn
+        return {"status": "ok", "telegram_connected": bool(conn)}
+
+    @app.get("/api/state", dependencies=[Depends(auth_dep)])
+    async def state():
+        cats = database.list_categories()
+        assigns = database.all_assignments()
+        cached = source_cache.get() if source_cache else []
+        items = []
+        for src in cached:
+            d = src.to_dict()
+            d["category_id"] = assigns.get(src.id)
+            items.append(d)
+        return {"categories": cats, "sources": items}
+
+    @app.post("/api/categories", dependencies=[Depends(auth_dep)])
+    def add_category(cat: CategoryIn):
+        cid = database.create_category(cat.name.strip(), cat.topic_id, cat.min_seconds)
+        return {"ok": True, "id": cid}
+
+    @app.put("/api/categories/{category_id}", dependencies=[Depends(auth_dep)])
+    def edit_category(category_id: int, cat: CategoryIn):
+        n = database.update_category(category_id, cat.name.strip(), cat.topic_id, cat.min_seconds)
+        if n == 0:
+            raise HTTPException(status_code=404, detail="category not found")
+        return {"ok": True}
+
+    @app.delete("/api/categories/{category_id}", dependencies=[Depends(auth_dep)])
+    def delete_category(category_id: int):
+        n = database.delete_category(category_id)
+        if n == 0:
+            raise HTTPException(status_code=404, detail="category not found")
+        return {"ok": True}
+
+    @app.post("/api/assign", dependencies=[Depends(auth_dep)])
+    def assign(a: AssignIn):
+        if a.channel_ids is not None:
+            if a.category_id is None:
+                database.bulk_unassign(a.channel_ids)
+            else:
+                try:
+                    database.bulk_assign(a.channel_ids, a.category_id)
+                except ValueError:
+                    raise HTTPException(status_code=404, detail="category not found") from None
+            return {"ok": True}
+        if a.channel_id is None:
+            raise HTTPException(status_code=400, detail="channel_id required")
+        if a.category_id is None:
+            database.unassign(a.channel_id)
+        else:
+            try:
+                database.set_assignment(a.channel_id, a.category_id)
+            except ValueError:
+                raise HTTPException(status_code=404, detail="category not found") from None
+        return {"ok": True}
+
+    if root_dir is not None:
+        from fastapi.staticfiles import StaticFiles
+        static_dir = root_dir / "static"
+        if static_dir.is_dir():
+            app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+        @app.get("/")
+        def index():
+            return FileResponse(root_dir / "index.html")
+
+    return app

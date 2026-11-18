@@ -2,88 +2,469 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>tg-video</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="/static/ui-logic.js"></script>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 0; padding: 12px;
-         background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); }
-  h3 { margin: 16px 0 8px; }
-  input, select, button { font-size: 15px; padding: 8px; border-radius: 8px;
-         border: 1px solid #8884; background: var(--tg-theme-secondary-bg-color);
-         color: var(--tg-theme-text-color); }
-  button { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); border: 0; }
-  .row { display: flex; gap: 6px; margin-bottom: 6px; align-items: center; flex-wrap: wrap; }
-  .ch { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0;
-        border-bottom: 1px solid #8883; align-items: center; }
-  .ch span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
-  .ch select { max-width: 45%; }
+:root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
+--hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
+--btn:var(--tg-theme-button-color,#2481cc);--btnt:var(--tg-theme-button-text-color,#fff);
+--accent:var(--tg-theme-accent-text-color,#2481cc);--dest:var(--tg-theme-destructive-text-color,#e53935);--radius:16px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;
+padding:calc(env(safe-area-inset-top,0px) + 8px) 14px calc(env(safe-area-inset-bottom,0px) + 90px);max-width:560px;margin:0 auto}
+.appbar{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.logo{width:40px;height:40px;border-radius:12px;background:var(--btn);color:var(--btnt);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800}
+.appbar .titles{flex:1;min-width:0}
+.appbar h1{margin:0;font-size:18px;line-height:1.2}
+.appbar .sub{font-size:12px;color:var(--hint)}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px;white-space:nowrap}
+.pill .dot{width:8px;height:8px;border-radius:50%}
+.pill.ok{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+.pill.bad{background:color-mix(in srgb,var(--dest) 14%,transparent);color:var(--dest)}
+.dot.ok{background:#2ecc71}.dot.bad{background:var(--dest)}
+.statgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
+.stat{background:var(--sec);border-radius:var(--radius);padding:12px;text-align:center}
+.stat .n{font-size:20px;font-weight:800;line-height:1}
+.stat .l{font-size:11px;color:var(--hint);margin-top:4px}
+</style>
+<style>
+.card{background:var(--sec);border-radius:var(--radius);padding:12px;margin:10px 0}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+input,select,button{font:inherit}
+input[type=text],input[type=number],select{background:var(--bg);border:1px solid color-mix(in srgb,var(--hint) 40%,transparent);border-radius:12px;padding:10px 12px;font-size:15px;min-height:44px;color:var(--txt)}
+select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--hint) 50%),linear-gradient(135deg,var(--hint) 50%,transparent 50%);background-position:calc(100% - 18px) 20px,calc(100% - 13px) 20px;background-size:5px 5px;background-repeat:no-repeat;padding-right:34px}
+button{border:0;border-radius:12px;background:var(--btn);color:var(--btnt);font-size:15px;font-weight:600;min-height:44px;padding:10px 16px;cursor:pointer}
+button.ghost{background:var(--sec);color:var(--accent)}
+button.danger{background:color-mix(in srgb,var(--dest) 14%,transparent);color:var(--dest)}
+button:disabled{opacity:.5}
+.searchrow{display:flex;gap:8px;margin:12px 0}
+.searchrow input{flex:1;min-width:0}
+.filters{display:flex;gap:8px;flex-wrap:wrap}
+.filters select{flex:1;min-width:120px}
+</style>
+<style>
+.seg{display:flex;background:var(--sec);border-radius:12px;padding:4px;gap:4px;overflow-x:auto}
+.seg button{background:transparent;color:var(--hint);min-height:38px;padding:8px 12px;white-space:nowrap;flex-shrink:0}
+.seg button.on{background:var(--bg);color:var(--txt);box-shadow:0 1px 4px rgba(0,0,0,.12)}
+.rowcount{font-size:12px;color:var(--hint);margin:8px 2px}
+.src{display:flex;align-items:center;gap:10px;background:var(--sec);border-radius:var(--radius);padding:10px;margin:8px 0}
+.src .check{width:22px;height:22px;border-radius:6px;border:2px solid var(--hint);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:14px}
+.src .check.on{background:var(--btn);border-color:var(--btn);color:var(--btnt)}
+.src .avatar{width:40px;height:40px;border-radius:50%;background:color-mix(in srgb,var(--hint) 20%,transparent);display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0}
+.src .body{flex:1;min-width:0}
+.src .name{font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.src .meta{font-size:12px;color:var(--hint);margin-top:2px}
+.badge{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;padding:2px 7px;border-radius:6px;margin-left:6px}
+.badge.ch{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
+.badge.gr{background:color-mix(in srgb,#9b59b6 16%,transparent);color:#9b59b6}
+.badge.cat{background:color-mix(in srgb,var(--hint) 18%,transparent);color:var(--txt)}
+.src .act{display:flex;gap:6px;flex-shrink:0}
+.src .act button{min-height:36px;padding:6px 10px;font-size:13px}
+.empty{text-align:center;color:var(--hint);padding:28px 0;font-size:14px}
+</style>
+<style>
+.toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 80px);transform:translateX(-50%) translateY(20px);background:var(--txt);color:var(--bg);padding:11px 18px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;z-index:99;max-width:90vw;text-align:center}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.bulkbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 12px);width:calc(100% - 28px);max-width:530px;background:var(--txt);color:var(--bg);border-radius:var(--radius);padding:12px;display:none;gap:8px;flex-wrap:wrap;box-shadow:0 6px 24px rgba(0,0,0,.25);z-index:50;align-items:center}
+.bulkbar.show{display:flex}
+.bulkbar .cnt{font-weight:700;flex:1;min-width:80px}
+.bulkbar button{min-height:40px;padding:8px 12px}
+.bulkbar button.plain{background:color-mix(in srgb,var(--hint) 22%,transparent);color:var(--txt)}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--hint);border-top-color:transparent;border-radius:50%;animation:rot 1s linear infinite;vertical-align:-2px}
+@keyframes rot{to{transform:rotate(360deg)}}
+@media(max-width:360px){.statgrid{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
 <body>
-<h3>Категории</h3>
-<div id="cats"></div>
-<div class="row">
-  <input id="n" placeholder="Название" style="width:110px">
-  <input id="t" placeholder="ID темы" type="number" style="width:80px">
-  <input id="m" placeholder="Мин. сек" type="number" value="30" style="width:80px">
-  <button onclick="addCat()">Добавить</button>
+<div class="appbar">
+  <div class="logo">🎬</div>
+  <div class="titles"><h1>tg-video</h1><div class="sub" id="connSub">подключение…</div></div>
+  <span class="pill" id="connPill"><span class="dot"></span><span id="connLabel">—</span></span>
 </div>
 
-<h3>Каналы</h3>
-<input id="q" placeholder="Поиск" oninput="render()" style="width:100%;box-sizing:border-box;margin-bottom:8px">
-<div id="chs"></div>
+<div class="statgrid">
+  <div class="stat"><div class="n" id="sTotal">—</div><div class="l">источников</div></div>
+  <div class="stat"><div class="n" id="sChannels">—</div><div class="l">каналов</div></div>
+  <div class="stat"><div class="n" id="sGroups">—</div><div class="l">групп</div></div>
+  <div class="stat"><div class="n" id="sAssigned">—</div><div class="l">назначено</div></div>
+  <div class="stat"><div class="n" id="sUnassigned">—</div><div class="l">неназначено</div></div>
+  <div class="stat"><div class="n" id="sCats">—</div><div class="l">категорий</div></div>
+</div>
 
+<div class="card">
+  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+    <b>Категории</b>
+    <button class="ghost" style="margin-left:auto" id="btnAddCat">+ Новая</button>
+  </div>
+  <div id="catsList"></div>
+</div>
+
+<div class="toolbar">
+  <div class="searchrow" style="flex:1">
+    <input type="text" id="q" placeholder="Поиск по названию или ID…">
+  </div>
+  <button class="ghost" id="btnRefresh">⟳</button>
+  <span class="pill" id="refreshPill"><span class="dot ok"></span><span id="refreshLabel">—</span></span>
+</div>
+
+<div class="filters">
+  <select id="fType">
+    <option value="all">Все типы</option>
+    <option value="channel">Каналы</option>
+    <option value="group">Группы</option>
+  </select>
+  <select id="fAssigned">
+    <option value="all">Любые</option>
+    <option value="assigned">Назначенные</option>
+    <option value="unassigned">Неназначенные</option>
+  </select>
+  <select id="fCat"><option value="all">Все категории</option></select>
+  <select id="fSort">
+    <option value="title-asc">Имя А–Я</option>
+    <option value="title-desc">Имя Я–А</option>
+    <option value="channel-first">Сначала каналы</option>
+    <option value="group-first">Сначала группы</option>
+    <option value="assigned-first">Сначала назначенные</option>
+    <option value="unassigned-first">Сначала неназначенные</option>
+    <option value="category">По категории</option>
+  </select>
+</div>
+<button class="ghost" id="btnClearFilters" style="width:100%;margin:8px 0">Сбросить фильтры</button>
+
+<div class="rowcount" id="rowcount">—</div>
+<div id="sourcesList"></div>
+
+<div class="bulkbar" id="bulkbar">
+  <span class="cnt" id="bulkCount">0</span>
+  <button class="plain" id="btnClearSel">Снять выбор</button>
+  <button class="ghost" id="btnBulkAssign">Назначить…</button>
+  <button class="danger" id="btnBulkUnassign">Снять назнач.</button>
+</div>
+
+<div class="toast" id="toast"></div>
 <script>
-const tg = Telegram.WebApp; tg.ready(); tg.expand();
-let S = { categories: [], channels: [] };
+const tg = Telegram.WebApp;
+tg.ready(); tg.expand();
+const state = defaultState();
+let S = { categories: [], sources: [], telegram: false, lastRefresh: 0 };
+let catsById = {};
 
-async function api(path, method = "GET", body) {
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+  try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {}
+}
+
+async function api(path, method = 'GET', body) {
   const r = await fetch(path, {
-    method, headers: { "Content-Type": "application/json", "X-Init-Data": tg.initData },
-    body: body ? JSON.stringify(body) : undefined });
-  if (!r.ok) { alert("Ошибка " + r.status); throw 0; }
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Init-Data': tg.initData },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) {
+    let d = 'HTTP ' + r.status;
+    try { d = (await r.json()).detail || d; } catch (e) {}
+    throw new Error(d);
+  }
   return r.json();
 }
-async function load() { S = await api("/api/state"); render(); }
+
+function setConn(ok, label) {
+  document.getElementById('connPill').className = 'pill ' + (ok ? 'ok' : 'bad');
+  document.getElementById('connPill').querySelector('.dot').className = 'dot ' + (ok ? 'ok' : 'bad');
+  document.getElementById('connLabel').textContent = label;
+  document.getElementById('connSub').textContent = ok ? 'Telegram подключён' : 'нет соединения';
+}
+
+function setRefresh(label) {
+  document.getElementById('refreshLabel').textContent = label;
+}
+
+function catName(id) { return (id != null && catsById[id]) ? catsById[id].name : null; }
+
+function kindBadge(kind) {
+  return kind === 'channel'
+    ? '<span class="badge ch">канал</span>'
+    : '<span class="badge gr">группа</span>';
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderStats() {
+  const c = counts(S.sources);
+  document.getElementById('sTotal').textContent = c.total;
+  document.getElementById('sChannels').textContent = c.channels;
+  document.getElementById('sGroups').textContent = c.groups;
+  document.getElementById('sAssigned').textContent = c.assigned;
+  document.getElementById('sUnassigned').textContent = c.unassigned;
+  document.getElementById('sCats').textContent = S.categories.length;
+}
+
+function renderCats() {
+  const el = document.getElementById('catsList');
+  el.innerHTML = '';
+  if (!S.categories.length) {
+    el.innerHTML = '<div class="empty">Нет категорий. Добавьте первую.</div>';
+    return;
+  }
+  S.categories.forEach((c) => {
+    const d = document.createElement('div');
+    d.className = 'src';
+    d.innerHTML = '<div class="avatar">' + esc(c.name[0].toUpperCase()) + '</div>' +
+      '<div class="body"><div class="name">' + esc(c.name) + '</div>' +
+      '<div class="meta">тема ' + c.topic_id + ' · мин ' + c.min_seconds + ' с · ' + c.source_count + ' ист.</div></div>' +
+      '<div class="act"><button class="ghost" data-edit="' + c.id + '">✎</button>' +
+      '<button class="danger" data-del="' + c.id + '">✕</button></div>';
+    el.appendChild(d);
+  });
+}
+
+function syncCatFilter() {
+  const sel = document.getElementById('fCat');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="all">Все категории</option>';
+  S.categories.forEach((c) => {
+    const o = document.createElement('option');
+    o.value = c.id; o.textContent = c.name;
+    sel.appendChild(o);
+  });
+  if (S.categories.some((c) => String(c.id) === cur)) sel.value = cur;
+}
+
+function renderSources() {
+  const f = readFilters();
+  const list = filterAndSort(S.sources, f, S.categories);
+  const el = document.getElementById('sourcesList');
+  document.getElementById('rowcount').textContent =
+    'Показано ' + list.length + ' из ' + S.sources.length;
+  el.innerHTML = '';
+  if (!list.length) {
+    el.innerHTML = '<div class="empty">Ничего не найдено. Измените фильтры или нажмите «Обновить».</div>';
+    return;
+  }
+  list.forEach((s) => {
+    const cn = catName(s.category_id);
+    const checked = state.selected.has(s.id);
+    const d = document.createElement('div');
+    d.className = 'src';
+    d.innerHTML =
+      '<div class="check' + (checked ? ' on' : '') + '" data-sel="' + s.id + '">' + (checked ? '✓' : '') + '</div>' +
+      '<div class="avatar">' + esc((s.title || '?')[0].toUpperCase()) + '</div>' +
+      '<div class="body">' +
+        '<div class="name">' + esc(s.title) + kindBadge(s.kind) +
+          (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') + '</div>' +
+        '<div class="meta">ID ' + s.id +
+          (s.members != null ? ' · ' + s.members + ' уч.' : '') +
+          (s.username ? ' · @' + esc(s.username) : '') + '</div>' +
+      '</div>' +
+      '<div class="act">' +
+        '<button class="ghost" data-copy="' + s.id + '" title="Копировать ID">⧉</button>' +
+        '<select data-assign="' + s.id + '">' + catOptions(s.category_id) + '</select>' +
+      '</div>';
+    el.appendChild(d);
+  });
+}
+
+function catOptions(selId) {
+  let h = '<option value="">— не назначено —</option>';
+  S.categories.forEach((c) => {
+    const sel = c.id === selId ? ' selected' : '';
+    h += '<option value="' + c.id + '"' + sel + '>' + esc(c.name) + '</option>';
+  });
+  return h;
+}
+
+function readFilters() {
+  return {
+    query: document.getElementById('q').value,
+    type: document.getElementById('fType').value,
+    assigned: document.getElementById('fAssigned').value,
+    categoryId: document.getElementById('fCat').value === 'all' ? null : +document.getElementById('fCat').value,
+    sort: document.getElementById('fSort').value,
+    selected: state.selected,
+  };
+}
 
 function render() {
-  const cats = document.getElementById("cats"); cats.innerHTML = "";
-  S.categories.forEach(c => {
-    const d = document.createElement("div"); d.className = "row";
-    d.innerHTML = `<b></b><small>тема ${c.topic_id}, от ${c.min_seconds} с</small>`;
-    d.querySelector("b").textContent = c.name;
-    const b = document.createElement("button"); b.textContent = "✕";
-    b.onclick = async () => { if (confirm("Удалить категорию?")) { await api("/api/categories/" + c.id, "DELETE"); load(); } };
-    d.append(b); cats.append(d);
-  });
-
-  const q = document.getElementById("q").value.toLowerCase();
-  const chs = document.getElementById("chs"); chs.innerHTML = "";
-  S.channels.filter(c => c.title.toLowerCase().includes(q)).forEach(c => {
-    const d = document.createElement("div"); d.className = "ch";
-    const s = document.createElement("span"); s.textContent = c.title;
-    const sel = document.createElement("select");
-    sel.innerHTML = `<option value="">— не отслеживать —</option>`;
-    S.categories.forEach(k => {
-      const o = document.createElement("option");
-      o.value = k.id; o.textContent = k.name;
-      if (k.id === c.category_id) o.selected = true;
-      sel.append(o);
-    });
-    sel.onchange = async () => {
-      c.category_id = sel.value ? +sel.value : null;
-      await api("/api/assign", "POST", { channel_id: c.id, category_id: c.category_id });
-    };
-    d.append(s, sel); chs.append(d);
-  });
+  catsById = {};
+  S.categories.forEach((c) => { catsById[c.id] = c; });
+  renderStats();
+  renderCats();
+  syncCatFilter();
+  renderSources();
+  updateBulk();
 }
 
-async function addCat() {
-  const name = n.value.trim(), topic = +t.value, min = +m.value || 30;
-  if (!name || !topic) return alert("Укажите название и ID темы");
-  await api("/api/categories", "POST", { name, topic_id: topic, min_seconds: min });
-  n.value = t.value = ""; load();
+function updateBulk() {
+  const n = state.selected.size;
+  document.getElementById('bulkbar').classList.toggle('show', n > 0);
+  document.getElementById('bulkCount').textContent = n + ' выбр.';
 }
+
+async function load() {
+  try {
+    const d = await api('/api/state');
+    S.categories = d.categories || [];
+    S.sources = d.sources || [];
+    setConn(d.telegram !== false, d.telegram ? 'OK' : 'нет');
+    render();
+  } catch (e) {
+    setConn(false, 'ошибка');
+    document.getElementById('sourcesList').innerHTML =
+      '<div class="empty">Не удалось загрузить: ' + esc(e.message) + '</div>';
+    toast('Ошибка загрузки');
+  }
+}
+
+async function doRefresh() {
+  const btn = document.getElementById('btnRefresh');
+  btn.disabled = true; btn.textContent = '…';
+  setRefresh('обновление…');
+  try {
+    const d = await api('/api/refresh');
+    S.lastRefresh = d.updated;
+    await load();
+    setRefresh('обновлено');
+    toast('Список обновлён');
+  } catch (e) {
+    setRefresh('ошибка');
+    toast('Не удалось обновить: ' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '⟳';
+  }
+}
+
+function openCatModal(existing) {
+  const c = existing || {};
+  const name = prompt('Название категории', c.name || '');
+  if (name === null) return;
+  const topic = prompt('ID темы форума (положительное целое)', String(c.topic_id || ''));
+  if (topic === null) return;
+  const min = prompt('Минимальная длительность видео, сек (0–86400)', String(c.min_seconds != null ? c.min_seconds : 30));
+  if (min === null) return;
+  const topicN = parseInt(topic, 10);
+  const minN = parseInt(min, 10);
+  if (!name.trim() || !Number.isFinite(topicN) || topicN <= 0 || !Number.isFinite(minN) || minN < 0 || minN > 86400) {
+    toast('Некорректные значения');
+    return;
+  }
+  const body = { name: name.trim(), topic_id: topicN, min_seconds: minN };
+  (async () => {
+    try {
+      if (c.id) await api('/api/categories/' + c.id, 'PUT', body);
+      else await api('/api/categories', 'POST', body);
+      toast(c.id ? 'Категория обновлена' : 'Категория создана');
+      await load();
+    } catch (e) { toast('Ошибка: ' + e.message); }
+  })();
+}
+
+async function deleteCat(id) {
+  const c = catsById[id];
+  const n = c ? c.source_count : 0;
+  if (!confirm('Удалить категорию "' + (c ? c.name : id) + '"?\nБудет снято ' + n + ' назначений.')) return;
+  try {
+    await api('/api/categories/' + id, 'DELETE');
+    toast('Категория удалена');
+    await load();
+  } catch (e) { toast('Ошибка: ' + e.message); }
+}
+
+async function assignSource(sid, catId) {
+  try {
+    await api('/api/assign', 'POST', { channel_id: sid, category_id: catId || null });
+    toast(catId ? 'Назначено' : 'Назначение снято');
+    await load();
+  } catch (e) { toast('Ошибка: ' + e.message); }
+}
+
+async function bulkUnassign() {
+  if (!state.selected.size) return;
+  if (!confirm('Снять назначение с ' + state.selected.size + ' источников?')) return;
+  try {
+    await api('/api/assign', 'POST', { channel_ids: [...state.selected], category_id: null });
+    toast('Назначения сняты');
+    state.selected.clear();
+    await load();
+  } catch (e) { toast('Ошибка: ' + e.message); }
+}
+
+async function bulkAssign() {
+  if (!state.selected.size) return;
+  if (!S.categories.length) { toast('Сначала создайте категорию'); return; }
+  const list = S.categories.map((c, i) => (i + 1) + '. ' + c.name + ' (тема ' + c.topic_id + ')').join('\n');
+  const choice = prompt('Выберите категорию:\n' + list, '');
+  if (choice === null) return;
+  const idx = parseInt(choice, 10) - 1;
+  if (!Number.isFinite(idx) || idx < 0 || idx >= S.categories.length) { toast('Неверный номер'); return; }
+  const cid = S.categories[idx].id;
+  if (!confirm('Назначить ' + state.selected.size + ' источников категории "' + S.categories[idx].name + '"?')) return;
+  try {
+    await api('/api/assign', 'POST', { channel_ids: [...state.selected], category_id: cid });
+    toast('Назначено');
+    state.selected.clear();
+    await load();
+  } catch (e) { toast('Ошибка: ' + e.message); }
+}
+
+function copyId(id) {
+  const s = String(id);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(s).then(() => toast('ID скопирован')).catch(() => toast('ID: ' + s));
+  } else {
+    toast('ID: ' + s);
+  }
+}
+
+document.getElementById('sourcesList').addEventListener('click', (ev) => {
+  const sel = ev.target.closest('[data-sel]');
+  if (sel) {
+    state.selected = toggleSelected(state.selected, +sel.dataset.sel);
+    render();
+    return;
+  }
+  const copy = ev.target.closest('[data-copy]');
+  if (copy) { copyId(copy.dataset.copy); return; }
+});
+
+document.getElementById('sourcesList').addEventListener('change', (ev) => {
+  const a = ev.target.closest('[data-assign]');
+  if (a) assignSource(+a.dataset.assign, a.value ? +a.value : null);
+});
+
+document.getElementById('catsList').addEventListener('click', (ev) => {
+  const ed = ev.target.closest('[data-edit]');
+  if (ed) { openCatModal(catsById[+ed.dataset.edit]); return; }
+  const dl = ev.target.closest('[data-del]');
+  if (dl) deleteCat(+dl.dataset.del);
+});
+
+['fType', 'fAssigned', 'fCat', 'fSort'].forEach((id) => {
+  document.getElementById(id).addEventListener('change', render);
+});
+document.getElementById('q').addEventListener('input', render);
+document.getElementById('btnRefresh').addEventListener('click', doRefresh);
+document.getElementById('btnAddCat').addEventListener('click', () => openCatModal(null));
+document.getElementById('btnClearFilters').addEventListener('click', () => {
+  document.getElementById('q').value = '';
+  document.getElementById('fType').value = 'all';
+  document.getElementById('fAssigned').value = 'all';
+  document.getElementById('fCat').value = 'all';
+  document.getElementById('fSort').value = 'title-asc';
+  render();
+});
+document.getElementById('btnClearSel').addEventListener('click', () => { state.selected.clear(); render(); });
+document.getElementById('btnBulkAssign').addEventListener('click', bulkAssign);
+document.getElementById('btnBulkUnassign').addEventListener('click', bulkUnassign);
+
 load();
 </script>
 </body>

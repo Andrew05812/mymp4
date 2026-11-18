@@ -1,0 +1,101 @@
+"""Tests for the HTTP API layer (FastAPI TestClient, real auth + tmp DB)."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import time
+from urllib.parse import urlencode
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.db import Database
+from app.core import auth as authmod
+
+
+BOT = "TEST:BOT"
+OWNER = 123
+
+
+def init_data_for(bot_token: str = BOT, owner: int = OWNER) -> str:
+    data = {"user": f'{{"id":{owner}}}', "auth_date": str(int(time.time()))}
+    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
+    data["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(data)
+
+
+class FakeClient:
+    async def is_connected(self):
+        return True
+
+
+@pytest.fixture
+def client(db):
+    from app.api import build_app
+    auth = authmod.TelegramAuth(bot_token=BOT, owner_id=OWNER, max_age_seconds=3600)
+    app = build_app(database=db, auth=auth, tg_client=FakeClient())
+    return TestClient(app)
+
+
+def test_state_requires_auth(client) -> None:
+    assert client.get("/api/state").status_code == 401
+
+
+def test_state_returns_categories_and_sources(client) -> None:
+    h = {"X-Init-Data": init_data_for()}
+    r = client.get("/api/state", headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert "categories" in body and "sources" in body
+    assert "channels" not in body
+
+
+def test_create_category_and_assign(client, db) -> None:
+    h = {"X-Init-Data": init_data_for()}
+    r = client.post("/api/categories", json={"name": "X", "topic_id": 7, "min_seconds": 30}, headers=h)
+    assert r.status_code == 200
+    cid = r.json()["id"]
+    r = client.post("/api/assign", json={"channel_id": -1005, "category_id": cid}, headers=h)
+    assert r.status_code == 200
+    assert db.assignment_for(-1005) == cid
+
+
+def test_assign_unknown_category_404(client) -> None:
+    h = {"X-Init-Data": init_data_for()}
+    r = client.post("/api/assign", json={"channel_id": -1005, "category_id": 999}, headers=h)
+    assert r.status_code == 404
+
+
+def test_bulk_assign_and_unassign(client, db) -> None:
+    h = {"X-Init-Data": init_data_for()}
+    cid = client.post("/api/categories", json={"name": "B", "topic_id": 1, "min_seconds": 30}, headers=h).json()["id"]
+    r = client.post("/api/assign", json={"channel_ids": [-1001, -1002, -1003], "category_id": cid}, headers=h)
+    assert r.status_code == 200
+    assert db.assignment_for(-1002) == cid
+    r = client.post("/api/assign", json={"channel_ids": [-1001, -1003], "category_id": None}, headers=h)
+    assert r.status_code == 200
+    assert db.assignment_for(-1001) is None
+    assert db.assignment_for(-1002) == cid
+
+
+def test_delete_category_removes_assignments(client, db) -> None:
+    h = {"X-Init-Data": init_data_for()}
+    cid = client.post("/api/categories", json={"name": "D", "topic_id": 2, "min_seconds": 30}, headers=h).json()["id"]
+    client.post("/api/assign", json={"channel_id": -1009, "category_id": cid}, headers=h)
+    r = client.delete(f"/api/categories/{cid}", headers=h)
+    assert r.status_code == 200
+    assert db.get_category(cid) is None
+    assert db.assignment_for(-1009) is None
+
+
+def test_openapi_not_exposed(client) -> None:
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/docs").status_code == 404
+    assert client.get("/redoc").status_code == 404
+
+
+def test_healthz_public_and_minimal(client) -> None:
+    r = client.get("/healthz")
+    assert r.status_code == 200
+    assert set(r.json().keys()) == {"status", "telegram_connected"}
