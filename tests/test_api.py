@@ -99,3 +99,24 @@ def test_healthz_public_and_minimal(client) -> None:
     r = client.get("/healthz")
     assert r.status_code == 200
     assert set(r.json().keys()) == {"status", "telegram_connected"}
+
+
+def test_archive_and_restore_via_api(client, db) -> None:
+    h = {"X-Init-Data": init_data_for()}
+    # archive
+    r = client.post("/api/archive", json={"channel_ids": [-1005], "archived": True}, headers=h)
+    assert r.status_code == 200
+    assert db.is_archived(-1005) is True
+    # restore
+    r = client.post("/api/archive", json={"channel_ids": [-1005], "archived": False}, headers=h)
+    assert r.status_code == 200
+    assert db.is_archived(-1005) is False
+
+
+def test_archive_requires_auth(client) -> None:
+    assert client.post("/api/archive", json={"channel_ids": [-1], "archived": True}).status_code == 401
+
+
+def test_archive_empty_rejected(client) -> None:
+    h = {"X-Init-Data": init_data_for()}
+    assert client.post("/api/archive", json={"channel_ids": [], "archived": True}, headers=h).status_code == 400

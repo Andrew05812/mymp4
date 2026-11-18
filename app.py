@@ -78,6 +78,10 @@ _sink = TelegramSink()
 
 def _route_for(chat_id):
     with db_lock:
+        # Archive has higher priority than category: an archived source is
+        # never forwarded even if it has an assigned category.
+        if db.is_archived(chat_id):
+            return None
         row = db.conn.execute(
             "SELECT c.topic_id, c.min_seconds FROM sources s "
             "JOIN categories c ON c.id=s.category_id WHERE s.channel_id=?",

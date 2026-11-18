@@ -79,3 +79,39 @@ test('sort channel-first', () => {
   assert.equal(res[0].kind, 'channel');
   assert.equal(res[1].kind, 'channel');
 });
+
+test('splitByMode separates archived and active', () => {
+  const { splitByMode } = require('../../static/ui-logic.js');
+  const SRC = [
+    { id: -1, title: 'A', kind: 'channel', archived: false },
+    { id: -2, title: 'B', kind: 'group', archived: true },
+    { id: -3, title: 'C', kind: 'channel', archived: true },
+    { id: -4, title: 'D', kind: 'group', archived: false },
+  ];
+  assert.deepEqual(splitByMode(SRC, 'active').map((s) => s.id), [-1, -4]);
+  assert.deepEqual(splitByMode(SRC, 'archive').map((s) => s.id), [-2, -3]);
+});
+
+test('clearSelection empties selection but keeps filters', () => {
+  const { defaultState, clearSelection } = require('../../static/ui-logic.js');
+  let st = defaultState();
+  st.query = 'xyz';
+  st.selected.add(-1); st.selected.add(-2);
+  const next = clearSelection(st);
+  assert.equal(next.selected.size, 0);
+  assert.equal(next.query, 'xyz');
+  assert.ok(next.selected instanceof Set);
+});
+
+test('repeated clear and reselect works', () => {
+  const { defaultState, toggleSelected, clearSelection } = require('../../static/ui-logic.js');
+  let st = defaultState();
+  st = { ...st, selected: toggleSelected(st.selected, -1) };
+  st = { ...st, selected: toggleSelected(st.selected, -2) };
+  assert.equal(st.selected.size, 2);
+  st = clearSelection(st);
+  assert.equal(st.selected.size, 0);
+  // reselect after clear
+  st = { ...st, selected: toggleSelected(st.selected, -3) };
+  assert.equal(st.selected.size, 1);
+});

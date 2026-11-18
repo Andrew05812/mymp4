@@ -23,6 +23,11 @@ class AssignIn(BaseModel):
     category_id: int | None = None
 
 
+class ArchiveIn(BaseModel):
+    channel_ids: list[int]
+    archived: bool = True
+
+
 def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None):
     app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -40,11 +45,13 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None):
     async def state():
         cats = database.list_categories()
         assigns = database.all_assignments()
+        archived = database.archived_set()
         cached = source_cache.get() if source_cache else []
         items = []
         for src in cached:
             d = src.to_dict()
             d["category_id"] = assigns.get(src.id)
+            d["archived"] = src.id in archived
             items.append(d)
         return {"categories": cats, "sources": items}
 
@@ -88,6 +95,16 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None):
             except ValueError:
                 raise HTTPException(status_code=404, detail="category not found") from None
         return {"ok": True}
+
+    @app.post("/api/archive", dependencies=[Depends(auth_dep)])
+    def archive(a: ArchiveIn):
+        if not a.channel_ids:
+            raise HTTPException(status_code=400, detail="channel_ids required")
+        if a.archived:
+            database.bulk_archive(a.channel_ids)
+        else:
+            database.bulk_restore(a.channel_ids)
+        return {"ok": True, "archived": a.archived}
 
     if root_dir is not None:
         from fastapi.staticfiles import StaticFiles

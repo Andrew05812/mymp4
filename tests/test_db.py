@@ -122,3 +122,35 @@ def test_bulk_unassign(db: Database) -> None:
     db.bulk_unassign([-1001, -1003])
     assert db.assignment_for(-1002) == cid
     assert db.assignment_for(-1001) is None
+
+
+def test_migration_v3_creates_archived_table(db: Database) -> None:
+    tables = _tables(db.conn)
+    assert "archived" in tables
+    row = db.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    assert int(row["value"]) >= 3
+
+
+def test_archive_and_restore(db: Database) -> None:
+    db.archive(-100500)
+    assert db.is_archived(-100500) is True
+    assert -100500 in db.archived_set()
+    db.restore(-100500)
+    assert db.is_archived(-100500) is False
+    assert -100500 not in db.archived_set()
+
+
+def test_archive_preserves_category(db: Database) -> None:
+    cid = db.create_category("C", topic_id=9, min_seconds=30)
+    db.set_assignment(-100600, cid)
+    db.archive(-100600)
+    # category assignment preserved
+    assert db.assignment_for(-100600) == cid
+    assert db.is_archived(-100600) is True
+
+
+def test_bulk_archive_restore(db: Database) -> None:
+    db.bulk_archive([-1001, -1002, -1003])
+    assert db.archived_set() == {-1001, -1002, -1003}
+    db.bulk_restore([-1001, -1003])
+    assert db.archived_set() == {-1002}

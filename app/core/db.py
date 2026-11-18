@@ -6,8 +6,9 @@ Versioned, transactional, idempotent migrations preserve v1 data
 from __future__ import annotations
 
 import sqlite3
+import time
 
-CURRENT_VERSION = 2
+CURRENT_VERSION = 3
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -28,6 +29,10 @@ CREATE TABLE IF NOT EXISTS sent (
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS archived (
+    channel_id INTEGER PRIMARY KEY,
+    archived_at INTEGER NOT NULL
 );
 """
 
@@ -63,6 +68,16 @@ class Database:
                 conn.executescript(_SCHEMA_V2)
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','2') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 3:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS archived ("
+                    " channel_id INTEGER PRIMARY KEY,"
+                    " archived_at INTEGER NOT NULL)"
+                )
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','3') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             conn.commit()
@@ -157,7 +172,49 @@ class Database:
         self.conn.execute(f"DELETE FROM sources WHERE channel_id IN ({q})", channel_ids)
         self.conn.commit()
 
+    # -- archive -----------------------------------------------------------
+    def is_archived(self, channel_id: int) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM archived WHERE channel_id=?", (channel_id,)
+        ).fetchone() is not None
+
+    def archived_set(self) -> set[int]:
+        rows = self.conn.execute("SELECT channel_id FROM archived").fetchall()
+        return {int(r["channel_id"]) for r in rows}
+
+    def archive(self, channel_id: int) -> None:
+        self.conn.execute(
+            "INSERT INTO archived(channel_id, archived_at) VALUES(?,?) "
+            "ON CONFLICT(channel_id) DO UPDATE SET archived_at=excluded.archived_at",
+            (channel_id, int(time.time())),
+        )
+        self.conn.commit()
+
+    def restore(self, channel_id: int) -> None:
+        self.conn.execute("DELETE FROM archived WHERE channel_id=?", (channel_id,))
+        self.conn.commit()
+
+    def bulk_archive(self, channel_ids) -> None:
+        if not channel_ids:
+            return
+        now = int(time.time())
+        for cid in channel_ids:
+            self.conn.execute(
+                "INSERT INTO archived(channel_id, archived_at) VALUES(?,?) "
+                "ON CONFLICT(channel_id) DO UPDATE SET archived_at=excluded.archived_at",
+                (cid, now),
+            )
+        self.conn.commit()
+
+    def bulk_restore(self, channel_ids) -> None:
+        if not channel_ids:
+            return
+        q = ",".join("?" * len(channel_ids))
+        self.conn.execute(f"DELETE FROM archived WHERE channel_id IN ({q})", channel_ids)
+        self.conn.commit()
+
     # -- dedup ------------------------------------------------------------
+
     def is_sent(self, chat_id: int, msg_id: int) -> bool:
         return self.conn.execute(
             "SELECT 1 FROM sent WHERE chat_id=? AND msg_id=?", (chat_id, msg_id)

@@ -10,6 +10,7 @@ function defaultState() {
     categoryId: null,  // null or number
     sort: 'title-asc', // title-asc|title-desc|channel-first|group-first|assigned-first|unassigned-first|category
     selected: new Set(),
+    mode: 'active', // active | archive
   };
 }
 
@@ -77,9 +78,33 @@ function counts(sources) {
   return c;
 }
 
+function splitByMode(sources, mode) {
+  // mode 'active' -> not archived; mode 'archive' -> archived
+  return (sources || []).filter((s) => (mode === 'archive') ? !!s.archived : !s.archived);
+}
+
+function clearSelection(state) {
+  // Return a state with an empty selection, preserving filters/sort/mode.
+  const next = Object.assign({}, stateFrozen(state), { selected: new Set() });
+  return next;
+}
+
+function stateFrozen(state) {
+  const o = {};
+  for (const k of ['query','type','assigned','categoryId','sort','mode']) {
+    o[k] = state[k];
+  }
+  return o;
+}
+
+function filterAndSortInMode(sources, f, cats, mode) {
+  const inMode = splitByMode(sources, mode || (f && f.mode) || 'active');
+  return filterAndSort(inMode, f, cats || []);
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     defaultState, filterAndSort, sortSources, toggleSelected, selectMany, counts,
-    sourceMatchesFilters, sourceMatchesQuery,
+    sourceMatchesFilters, sourceMatchesQuery, splitByMode, clearSelection, filterAndSortInMode,
   };
 }
