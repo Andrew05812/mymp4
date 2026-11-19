@@ -231,29 +231,21 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     # -- monitoring -------------------------------------------------------
     @app.get("/api/monitoring", dependencies=[Depends(auth_dep)])
     def monitoring():
+        from app.core import monitoring as mon
         qcounts = queue.counts()
         sources_list = source_cache.get() if source_cache else []
-        assigns = database.all_assignments()
-        archived = database.archived_set()
-        paused = pause_store.paused_set()
+        health = mon.source_health(database, events, pause_store, sources_list)
         cats = database.list_categories()
         cat_names = {c["id"]: c["name"] for c in cats}
-        active = 0
-        for s in sources_list:
-            if s.id not in archived and s.id in assigns:
-                active += 1
         return {
             "queue": qcounts,
             "sources": {
                 "total": len(sources_list),
-                "assigned": len([s for s in sources_list if s.id in assigns]),
-                "active": active,
-                "archived": len([s for s in sources_list if s.id in archived]),
-                "paused": len(paused),
+                "health": health,
+                "by_status": mon.summarize(health),
             },
             "categories": len(cats),
             "category_names": cat_names,
-            "paused_ids": list(paused),
             "ts": time.time(),
         }
 

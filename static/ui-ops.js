@@ -78,16 +78,36 @@ function tgvRenderHistory(d) {
 // ---- monitoring ----
 function tgvRenderMonitor(d) {
   var s = d.sources;
+  var b = s.by_status || {};
+  var health = s.health || [];
+  var badge = function (st) {
+    var map = { active: 'ok', quiet: 'ok', paused: 'bad', archived: 'bad',
+                access_lost: 'bad', error: 'bad', unknown: 'bad' };
+    var cls = map[st] || 'bad';
+    return '<span class="pill ' + cls + '"><span class="dot ' + cls + '"></span>' +
+      tgvEsc(st) + '</span>';
+  };
+  var rows = health.map(function (h) {
+    return '<div class="card" style="margin:6px 0;padding:10px">' +
+      '<div style="display:flex;align-items:center;gap:8px">' +
+      '<b style="min-width:0;overflow-wrap:anywhere">' + tgvEsc(h.title) + '</b>' +
+      '<span style="margin-left:auto">' + badge(h.status) + '</span></div>' +
+      '<div style="color:var(--hint);font-size:12px;margin-top:4px">' +
+      'сообщ.24ч: ' + h.messages_24h + ' · видео: ' + h.videos_24h +
+      ' · доставок: ' + h.delivered_24h + ' · ошибок: ' + h.errors_24h +
+      (h.category ? ' · ' + tgvEsc(h.category) : '') + '</div>' +
+      '</div>';
+  }).join('');
   document.getElementById('ops-monitor').innerHTML =
     tgvHdr('Мониторинг') +
     '<div class="statgrid">' +
-    '<div class="stat"><div class="n">' + s.active + '</div><div class="l">активные</div></div>' +
-    '<div class="stat"><div class="n">' + s.assigned + '</div><div class="l">назначено</div></div>' +
-    '<div class="stat"><div class="n">' + s.archived + '</div><div class="l">в архиве</div></div>' +
-    '<div class="stat"><div class="n">' + s.paused + '</div><div class="l">на паузе</div></div>' +
+    '<div class="stat"><div class="n">' + (b.active || 0) + '</div><div class="l">активные</div></div>' +
+    '<div class="stat"><div class="n">' + (b.paused || 0) + '</div><div class="l">на паузе</div></div>' +
+    '<div class="stat"><div class="n">' + (b.archived || 0) + '</div><div class="l">в архиве</div></div>' +
+    '<div class="stat"><div class="n">' + (b.access_lost || 0) + '</div><div class="l">нет доступа</div></div>' +
     '<div class="stat"><div class="n">' + d.queue.pending + '</div><div class="l">в очереди</div></div>' +
     '<div class="stat"><div class="n">' + d.categories + '</div><div class="l">категорий</div></div>' +
-    '</div>';
+    '</div>' + (rows || '<div class="empty">Нет источников</div>');
 }
 
 // ---- backup ----

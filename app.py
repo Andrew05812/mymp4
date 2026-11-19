@@ -47,6 +47,8 @@ QUEUE_MAX_ATTEMPTS = config.int_env("QUEUE_MAX_ATTEMPTS", 3)
 QUEUE_BASE_BACKOFF = config.float_env("QUEUE_BASE_BACKOFF", 120.0)
 QUEUE_LEASE_SECONDS = config.float_env("QUEUE_LEASE_SECONDS", 600.0)
 QUEUE_POLL_INTERVAL = config.float_env("QUEUE_POLL_INTERVAL", 3.0)
+NOTIFY_ENABLED = (os.getenv("NOTIFY_ENABLED", "1").strip().lower() in ("1", "true", "yes", ""))
+NOTIFY_INTERVAL = config.float_env("NOTIFY_INTERVAL", 900.0)
 
 client = config.make_telegram_client()
 auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE)
@@ -208,6 +210,14 @@ async def main() -> None:
     telegram_task = asyncio.create_task(client.run_until_disconnected(),
                                         name="tg-video-telegram")
     worker_task = asyncio.create_task(queue_worker(), name="tg-video-worker")
+    monitor_task = None
+    if NOTIFY_ENABLED:
+        from app.core.notify import monitor_loop
+        monitor_task = asyncio.create_task(
+            monitor_loop(events=event_log, queue=work_queue, token=_bot,
+                         owner_id=OWNER_ID, interval=NOTIFY_INTERVAL,
+                         database=db, pause_store=pause_store, source_cache=cache),
+            name="tg-video-monitor")
     try:
         done, _pending = await asyncio.wait(
             {server_task, telegram_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -217,11 +227,13 @@ async def main() -> None:
             raise RuntimeError("Telethon disconnected unexpectedly")
     finally:
         server.should_exit = True
-        for task in (server_task, telegram_task, worker_task):
-            if not task.done():
+        for task in (server_task, telegram_task, worker_task, monitor_task):
+            if task is not None and not task.done():
                 task.cancel()
         await asyncio.gather(server_task, telegram_task, worker_task,
                              return_exceptions=True)
+        if monitor_task is not None:
+            await asyncio.gather(monitor_task, return_exceptions=True)
         if client.is_connected():
             await client.disconnect()
         event_log.record(Ev.SVC_STOP, detail="graceful")
