@@ -28,7 +28,8 @@ class ArchiveIn(BaseModel):
     archived: bool = True
 
 
-def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None, refresher=None):
+def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
+                refresher=None, avatar_cache=None):
     app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
@@ -111,6 +112,18 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None, re
         else:
             database.bulk_restore(a.channel_ids)
         return {"ok": True, "archived": a.archived}
+
+    @app.get("/api/sources/{channel_id}/avatar", dependencies=[Depends(auth_dep)])
+    async def source_avatar(channel_id: int):
+        if avatar_cache is None:
+            raise HTTPException(status_code=404, detail="avatars unavailable")
+        path = await avatar_cache.ensure(tg_client, channel_id)
+        if path is None:
+            raise HTTPException(status_code=404, detail="no avatar")
+        from fastapi.responses import FileResponse
+        etag = f'"{channel_id}-{path.stat().st_mtime_ns}"'
+        headers = {"ETag": etag, "Cache-Control": "public, max-age=86400"}
+        return FileResponse(str(path), media_type="image/jpeg", headers=headers)
 
     if root_dir is not None:
         from fastapi.staticfiles import StaticFiles

@@ -120,3 +120,8 @@ def test_archive_requires_auth(client) -> None:
 def test_archive_empty_rejected(client) -> None:
     h = {"X-Init-Data": init_data_for()}
     assert client.post("/api/archive", json={"channel_ids": [], "archived": True}, headers=h).status_code == 400
+
+
+def test_avatar_endpoint_requires_auth(client) -> None:
+    # no auth header -> 401 (auth checked before avatar availability)
+    assert client.get("/api/sources/-100123/avatar").status_code == 401

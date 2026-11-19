@@ -21,6 +21,7 @@ import config
 from app.api import build_app
 from app.core import forward, sources
 from app.core.auth import TelegramAuth
+from app.core.avatars import AvatarCache
 from app.core.db import Database
 
 logging.basicConfig(
@@ -44,6 +45,7 @@ db_lock = threading.RLock()
 db = Database(db_conn)
 
 cache = sources.SourceCache(ttl=300.0)
+avatar_cache = AvatarCache(config.DATA_DIR, max_concurrent=3)
 _refresh_lock = asyncio.Lock()
 
 async def refresh_sources() -> int:
@@ -57,7 +59,8 @@ async def refresh_sources() -> int:
         return len(items)
 
 app = build_app(database=db, auth=auth, tg_client=client,
-                root_dir=config.ROOT_DIR, source_cache=cache, refresher=refresh_sources)
+                root_dir=config.ROOT_DIR, source_cache=cache, refresher=refresh_sources,
+                avatar_cache=avatar_cache)
 
 
 @app.get("/api/refresh")

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>tg-video</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=2.3.0"></script>
+<script src="/static/ui-logic.js?v=2.4.0"></script>
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -54,7 +54,9 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 .src{display:grid;grid-template-columns:32px 44px minmax(0,1fr);align-items:start;gap:10px;width:100%;min-width:0;box-sizing:border-box;background:var(--sec);border-radius:var(--radius);padding:10px;margin:8px 0}
 .src .check{width:22px;height:22px;border-radius:6px;border:2px solid var(--hint);justify-self:center;margin-top:8px;display:flex;align-items:center;justify-content:center;font-size:14px}
 .src .check.on{background:var(--btn);border-color:var(--btn);color:var(--btnt)}
-.src .avatar{width:40px;height:40px;border-radius:50%;background:color-mix(in srgb,var(--hint) 20%,transparent);display:flex;align-items:center;justify-content:center;font-weight:700}
+.src .avatar{width:40px;height:40px;border-radius:50%;background:color-mix(in srgb,var(--hint) 20%,transparent);display:flex;align-items:center;justify-content:center;font-weight:700;overflow:hidden;position:relative}
+.src .avatar img.av-img{width:100%;height:100%;object-fit:cover;border-radius:50%}
+.src .avatar .av-initial{font-weight:700}
 .src .body{grid-column:3;min-width:0;width:100%}
 .src .name{display:block;font-weight:600;font-size:15px;width:100%;min-width:0;white-space:normal;word-break:normal;overflow-wrap:anywhere;line-height:1.35}
 .src .name.link{color:var(--accent);cursor:pointer}
@@ -231,6 +233,18 @@ function renderCats() {
       '<div class="act"><button class="ghost" data-edit="' + c.id + '">✎</button>' +
       '<button class="danger" data-del="' + c.id + '">✕</button></div>';
     el.appendChild(d);
+    (async () => {
+      const url = await loadAvatar(s);
+      if (url) {
+        const av = d.querySelector('.avatar');
+        if (av) {
+          const img = av.querySelector('.av-img');
+          const init = av.querySelector('.av-initial');
+          if (img) { img.src = url; img.hidden = false; }
+          if (init) init.hidden = true;
+        }
+      }
+    })();
   });
 }
 
@@ -244,6 +258,21 @@ function syncCatFilter() {
     sel.appendChild(o);
   });
   if (S.categories.some((c) => String(c.id) === cur)) sel.value = cur;
+}
+
+const avatarUrls = {};
+async function loadAvatar(src) {
+  if (avatarUrls[src.id]) return avatarUrls[src.id];
+  try {
+    const r = await fetch('/api/sources/' + src.id + '/avatar', {
+      headers: { 'X-Init-Data': tg.initData },
+    });
+    if (!r.ok) return null;
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    avatarUrls[src.id] = url;
+    return url;
+  } catch (e) { return null; }
 }
 
 function renderSources() {
@@ -271,7 +300,7 @@ function renderSources() {
     const nameClass = 'name' + (s.username ? ' link' : '');
     d.innerHTML =
       '<div class="check' + (checked ? ' on' : '') + '" data-sel="' + s.id + '">' + (checked ? '✓' : '') + '</div>' +
-      '<div class="avatar">' + esc((s.title || '?')[0].toUpperCase()) + '</div>' +
+      '<div class="avatar" data-av="' + s.id + '"><span class="av-initial">' + esc((s.title || '?')[0].toUpperCase()) + '</span><img alt="" class="av-img" hidden></div>' +
       '<div class="body">' +
         '<div class="' + nameClass + '"' + openAttr + '>' + esc(s.title) + kindBadge(s.kind) +
           (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') + '</div>' +
