@@ -214,7 +214,7 @@ async def main() -> None:
     if NOTIFY_ENABLED:
         from app.core.notify import monitor_loop
         monitor_task = asyncio.create_task(
-            monitor_loop(events=event_log, queue=work_queue, token=_bot,
+            monitor_loop(events=event_log, queue=work_queue, client=client,
                          owner_id=OWNER_ID, interval=NOTIFY_INTERVAL,
                          database=db, pause_store=pause_store, source_cache=cache),
             name="tg-video-monitor")

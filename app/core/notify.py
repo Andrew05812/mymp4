@@ -105,6 +105,21 @@ def evaluate(events, queue, *, database=None, pause_store=None,
     return issues
 
 
+
+
+async def send_message(client, chat_id: int, text: str) -> bool:
+    """Send a notification via the Telethon user session (MTProto/MTProxy).
+
+    api.telegram.org (Bot API) is not reachable from this network, so alerts
+    are delivered through the already-connected MTProto client.
+    """
+    try:
+        await client.send_message(chat_id, text)
+        return True
+    except Exception:
+        return False
+
+
 def send_telegram(token: str, chat_id: int, text: str) -> bool:
     """Send a message via the Telegram Bot API using stdlib urllib."""
     import json as _json
@@ -121,7 +136,7 @@ def send_telegram(token: str, chat_id: int, text: str) -> bool:
         return False
 
 
-async def monitor_loop(*, events, queue, token, owner_id, interval=900.0,
+async def monitor_loop(*, events, queue, client, owner_id, interval=900.0,
                        evaluate_fn=None, alert_center=None,
                        database=None, pause_store=None, source_cache=None):
     """Periodically evaluate system health and send alerts to the owner."""
@@ -137,16 +152,15 @@ async def monitor_loop(*, events, queue, token, owner_id, interval=900.0,
             # send recovery for resolved problems
             for key in list(center._active.keys()):
                 if key not in keys_now and center.recovery_due(key):
-                    if await asyncio.to_thread(
-                            send_telegram, token, owner_id,
-                            f"✅ Восстановлено: {key}"):
+                    if await send_message(client, owner_id,
+                                          f"✅ Восстановлено: {key}"):
                         center.record_recovered(key)
             # send new/repeated alerts respecting cooldown
             for issue in issues:
                 key = issue["key"]
                 if center.should_send(key):
                     text = f"⚠️ {issue['severity']} · {issue['text']}"
-                    ok = await asyncio.to_thread(send_telegram, token, owner_id, text)
+                    ok = await send_message(client, owner_id, text)
                     if ok:
                         center.mark_sent(key)
         except asyncio.CancelledError:
