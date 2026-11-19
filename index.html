@@ -90,6 +90,8 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
   <span class="pill" id="connPill"><span class="dot"></span><span id="connLabel">—</span></span>
 </div>
 
+<div id="view-srcs">
+
 <div class="statgrid">
   <div class="stat"><div class="n" id="sTotal">—</div><div class="l">источников</div></div>
   <div class="stat"><div class="n" id="sChannels">—</div><div class="l">каналов</div></div>
@@ -152,6 +154,20 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
   <button class="danger" id="btnBulkUnassign">Снять назнач.</button>
   <button class="plain" id="btnBulkArchive">В архив</button>
 </div>
+
+</div><!-- /view-srcs -->
+
+<div class="seg" id="tabnav" style="margin:10px 0">
+  <button data-tab="srcs" class="on">Источники</button>
+  <button data-tab="queue">Очередь</button>
+  <button data-tab="history">История</button>
+  <button data-tab="monitor">Мониторинг</button>
+  <button data-tab="backup">Резерв</button>
+</div>
+<div id="ops-queue" style="display:none"></div>
+<div id="ops-history" style="display:none"></div>
+<div id="ops-monitor" style="display:none"></div>
+<div id="ops-backup" style="display:none"></div>
 
 <div class="toast" id="toast"></div>
 <script>
@@ -565,5 +581,6 @@ document.getElementById('btnBulkArchive').addEventListener('click', () => {
 
 load();
 </script>
+<script src="/static/ui-ops.js?v=1.0"></script>
 </body>
 </html>

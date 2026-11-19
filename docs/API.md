@@ -88,3 +88,36 @@ Unknown category returns `404`; a bulk list with no `channel_id` returns
 - `topic_id` must be a positive integer.
 - `min_seconds` must be between 0 and 86400.
 - Source and category IDs are validated server-side, not only in the UI.
+
+## Operational endpoints (v3.0, all require owner initData auth)
+
+| Method & path | Purpose |
+|---|---|
+| GET `/api/events` | Paged history (etype, source_id, status, q, since, until, limit, offset) |
+| GET `/api/events/stats` | Event type list + last-24h counts |
+| GET `/api/events/types` | Distinct event types |
+| GET `/api/queue` | Queue items + status counts + paused flag |
+| POST `/api/queue/pause` / `/resume` | Pause / resume the queue worker |
+| POST `/api/queue/retry` | Retry `{task_ids}` or all failed/dead-letter |
+| POST `/api/queue/{id}/retry` | Retry one task |
+| POST `/api/queue/{id}/cancel` | Cancel a pending/retry task |
+| POST `/api/sources/pause` | Pause `{channel_ids, duration}` (indefinite/1h/6h/12h/24h) |
+| POST `/api/sources/resume` | Unpause `{channel_ids}` |
+| POST `/api/sources/{id}/pause` / `/resume` | Single source pause/resume |
+| GET `/api/pauses` | List paused sources |
+| GET `/api/rules/source/{id}` | Effective rules for a source |
+| PUT `/api/rules/source/{id}` | Set source-level rules |
+| GET `/api/rules/category/{id}` | Category rule overrides |
+| PUT `/api/rules/category/{id}` | Set category rules |
+| GET/PUT `/api/rules/global` | Global rules |
+| POST `/api/rules/preview` | Render a caption preview |
+| GET `/api/monitoring` | Sources/queue/category summary |
+| GET/PUT `/api/settings` | Read/write settings (queue tuning, ai flag) |
+| GET `/api/export` | JSON export of configuration (no secrets) |
+| POST `/api/import` | Import configuration (version-validated) |
+| POST `/api/add-source` | Resolve a username/url/id to a source |
+| GET `/api/backup` | Latest backup, integrity, free space |
+| GET `/api/audit` | Admin audit log |
+
+All routes require a valid, fresh `X-Init-Data` header signed by a trusted bot
+token and the owner allowlist. OpenAPI/docs stay disabled.
