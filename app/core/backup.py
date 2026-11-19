@@ -11,6 +11,7 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
+from config import DATA_DIR
 
 BACKUP_DIR = Path.home() / "backups" / "tg-video"
 
@@ -112,11 +113,11 @@ def restore_plan(database, backup_path: str) -> dict:
     safety = None
     try:
         db_path = _live_db_path(database)
-        d = 'data/restore-safety-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '.db'
+        d = DATA_DIR / ('restore-safety-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '.db')
         cur = sqlite3.connect(db_path)
-        b = sqlite3.connect(d)
+        b = sqlite3.connect(str(d))
         cur.backup(b); b.close(); cur.close()
-        safety = d
+        safety = str(d)
     except Exception as exc:
         return {"ok": False, "error": f"safety backup failed: {exc}"}
     return {
@@ -126,9 +127,9 @@ def restore_plan(database, backup_path: str) -> dict:
         "safety_backup": safety,
         "steps": [
             "systemctl stop tg-video.service",
-            f"cp {backup_path} data/data.db",
+            f"cp {backup_path} {DATA_DIR / 'data.db'}",
             "systemctl start tg-video.service",
         ],
-        "rollback": f"cp {safety} data/data.db",
+        "rollback": f"cp {safety} {DATA_DIR / 'data.db'}",
         "warning": "restore replaces the live database; only proceed after confirmation",
     }
