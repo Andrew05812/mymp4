@@ -6,7 +6,7 @@ import time
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.core import rules as rulesmod
+from app.core import importexport, rules as rulesmod
 
 
 def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
@@ -93,6 +93,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         ok = queue.cancel(task_id)
         if not ok:
             raise HTTPException(status_code=404, detail="task not cancellable")
+        return {"ok": True}
+
+    @app.post("/api/queue/{task_id}/verify-retry", dependencies=[Depends(auth_dep)])
+    def queue_verify_retry(task_id: int):
+        """Operator confirms a delivery_unknown task may be retried."""
+        ok = queue.verify_and_retry(task_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="task not retryable")
         return {"ok": True}
 
     # -- source pause -----------------------------------------------------
@@ -273,28 +281,27 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     # -- export -----------------------------------------------------------
     @app.get("/api/export", dependencies=[Depends(auth_dep)])
     def export():
-        payload = {
-            "version": 1,
-            "exported_at": time.time(),
-            "categories": database.list_categories(),
-            "sources": [{"channel_id": c, "category_id": a}
-                        for c, a in database.all_assignments().items()],
-            "source_settings": [dict(r) for r in database.conn.execute(
-                "SELECT * FROM source_settings").fetchall()],
-            "category_settings": [dict(r) for r in database.conn.execute(
-                "SELECT * FROM category_settings").fetchall()],
-            "pauses": pause_store.list_paused(),
-            "settings": {k: v for k, v in database.all_settings().items()
-                         if not k.startswith("secret.")},
-        }
-        return payload
+        return importexport.export_json(database, pause_store)
+
+    @app.get("/api/export/csv", dependencies=[Depends(auth_dep)])
+    def export_csv():
+        from fastapi.responses import Response
+        return Response(importexport.export_csv(database), media_type="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=sources.csv"})
 
     # -- import -----------------------------------------------------------
     @app.post("/api/import", dependencies=[Depends(auth_dep)])
     def do_import(payload: dict = Body(...)):
-        if not isinstance(payload, dict) or payload.get("version") != 1:
-            raise HTTPException(status_code=400, detail="unsupported import format")
-        return {"ok": True, "imported": 0, "note": "dry validation"}
+        try:
+            if db_lock is not None:
+                with db_lock:
+                    result = importexport.apply_import(database, payload)
+            else:
+                result = importexport.apply_import(database, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        database.audit("import", detail=str(result))
+        return result
 
     # -- quick add source -------------------------------------------------
     class AddSourceIn(BaseModel):
@@ -313,6 +320,22 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     def backup_info():
         from app.core import backup
         return backup.backup_info(database)
+
+    @app.post("/api/backup/create", dependencies=[Depends(auth_dep)])
+    def backup_create():
+        from app.core import backup
+        database.audit("backup.create")
+        return backup.create_backup()
+
+    class RestoreIn(BaseModel):
+        backup_path: str = Field(min_length=1)
+
+    @app.post("/api/backup/restore", dependencies=[Depends(auth_dep)])
+    def backup_restore(r: RestoreIn):
+        from app.core import backup
+        plan = backup.restore_plan(database, r.backup_path)
+        database.audit("backup.restore.plan", target=r.backup_path)
+        return plan
 
     # -- audit ------------------------------------------------------------
     @app.get("/api/audit", dependencies=[Depends(auth_dep)])

@@ -3,9 +3,17 @@ import assert from 'node:assert/strict';
 
 // Minimal document stub so the render functions can write innerHTML.
 const els = {};
+globalThis.api = async () => ({ rules: {} });
+
+function makeEl() {
+  return { innerHTML: '', textContent: '', style: {}, dataset: {}, value: '',
+    addEventListener: () => {}, querySelectorAll: () => [],
+    classList: { toggle: () => {}, add: () => {}, remove: () => {} } };
+}
 globalThis.document = {
+  addEventListener: () => {},
   getElementById: (id) => {
-    if (!els[id]) els[id] = { innerHTML: '' };
+    if (!els[id]) els[id] = makeEl();
     return els[id];
   },
 };
@@ -34,4 +42,13 @@ test('monitor render shows source stats', () => {
   u.tgvRenderMonitor(data);
   assert.match(els['ops-monitor'].innerHTML, /активные/);
   assert.match(els['ops-monitor'].innerHTML, /категорий/);
+});
+
+test('rules editor renders scope selector', async () => {
+  const state = { categories: [{ id: 1, name: 'C1' }], sources: [{ id: -100, title: 'Chan' }] };
+  u.tgvRenderRules(state);
+  assert.match(els['ops-rules'].innerHTML, /Правила обработки/);
+  assert.match(els['ops-rules'].innerHTML, /ruleScope/);
+  await Promise.resolve();
+  assert.match(els['ruleForm'].innerHTML, /Типы контента/);
 });

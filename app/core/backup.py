@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import sys
 from pathlib import Path
 
 BACKUP_DIR = Path.home() / "backups" / "tg-video"
@@ -58,4 +59,72 @@ def backup_info(database) -> dict:
         "last_integrity": _integrity(latest["path"]) if latest else None,
         "db_path": db_path,
         "disk": disk,
+    }
+
+def _live_db_path(database) -> str:
+    """Return the path of the live data.db."""
+    try:
+        for row in database.conn.execute("PRAGMA database_list").fetchall():
+            if row[1] == "main" and row[2]:
+                return row[2]
+    except Exception:
+        pass
+    return str(Path(__file__).resolve().parent.parent / "data" / "data.db")
+
+
+BACKUP_SCRIPT = Path.home() / "bin" / "backup_tg_video_db.py"
+
+
+def create_backup() -> dict:
+    """Run the existing backup script (same one the systemd timer calls)."""
+    import subprocess
+    if not BACKUP_SCRIPT.is_file():
+        return {"ok": False, "error": f"script not found: {BACKUP_SCRIPT}"}
+    try:
+        r = subprocess.run([sys.executable, str(BACKUP_SCRIPT)],
+                           capture_output=True, text=True, timeout=300)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": r.returncode == 0, "returncode": r.returncode,
+            "stdout": r.stdout[-500:], "stderr": r.stderr[-500:]}
+
+
+def restore_plan(database, backup_path: str) -> dict:
+    """Validate a backup and produce an atomic restore plan.
+
+    The running app cannot safely swap its own open data.db, so this prepares
+    everything and returns the exact operator commands. It also snapshots the
+    current DB as a safety net.
+    """
+    from pathlib import Path as _P
+    p = _P(backup_path)
+    if not p.is_file():
+        return {"ok": False, "error": "backup not found"}
+    integ = _integrity(str(p))
+    if integ != "ok":
+        return {"ok": False, "error": f"backup failed integrity: {integ}"}
+    # safety snapshot of the current DB (config.DATA_DIR / data.db)
+    import sqlite3, datetime
+    safety = None
+    try:
+        db_path = _live_db_path(database)
+        d = 'data/restore-safety-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '.db'
+        cur = sqlite3.connect(db_path)
+        b = sqlite3.connect(d)
+        cur.backup(b); b.close(); cur.close()
+        safety = d
+    except Exception as exc:
+        return {"ok": False, "error": f"safety backup failed: {exc}"}
+    return {
+        "ok": True,
+        "backup": backup_path,
+        "integrity": integ,
+        "safety_backup": safety,
+        "steps": [
+            "systemctl stop tg-video.service",
+            f"cp {backup_path} data/data.db",
+            "systemctl start tg-video.service",
+        ],
+        "rollback": f"cp {safety} data/data.db",
+        "warning": "restore replaces the live database; only proceed after confirmation",
     }

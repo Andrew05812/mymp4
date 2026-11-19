@@ -10,7 +10,7 @@ import time
 
 from app.core import schema_v5
 
-CURRENT_VERSION = 5
+CURRENT_VERSION = 6
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -93,6 +93,18 @@ class Database:
             if version < 5:
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','5') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 6:
+                # Delivery state machine: operation + delivered message id.
+                cols = conn.execute("PRAGMA table_info(queue)").fetchall()
+                names = {r[1] for r in cols}
+                if "operation_id" not in names:
+                    conn.execute("ALTER TABLE queue ADD COLUMN operation_id TEXT")
+                if "delivered_msg_id" not in names:
+                    conn.execute("ALTER TABLE queue ADD COLUMN delivered_msg_id INTEGER")
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','6') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             conn.commit()

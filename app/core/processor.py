@@ -129,9 +129,12 @@ class VideoProcessor:
                            category_id, topic_id) -> str:
         tid = int(task["id"])
         caption = self._caption(msg, source_id, category_id)
+        # Enter the `sending` phase; if we crash mid-send, recovery will move
+        # this task to delivery_unknown instead of blindly re-sending.
+        queue.start_delivery(tid)
         try:
-            await self.sink.send_file(self.target_chat, msg.media,
-                                      caption=caption, reply_to=topic_id)
+            res = await self.sink.send_file(self.target_chat, msg.media,
+                                            caption=caption, reply_to=topic_id)
         except FloodWaitError as exc:
             queue.fail(tid, error=f"FloodWait {exc.seconds}")
             self._emit(Ev.VIDEO_RETRY, source_id=source_id,
@@ -144,12 +147,15 @@ class VideoProcessor:
                        tg_msg_id=int(task["tg_msg_id"]), queue_task_id=tid,
                        status="retry_wait", error=str(exc)[:200])
             return "retry_wait"
+        delivered_id = getattr(res, "id", None)
         self.mark_sent(source_id, int(task["tg_msg_id"]))
-        queue.complete(tid, destination=self.target_chat)
+        queue.complete(tid, destination=self.target_chat,
+                       delivered_msg_id=delivered_id)
         self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,
                    tg_msg_id=int(task["tg_msg_id"]),
                    source_title=self._title(source_id), queue_task_id=tid,
-                   dest_chat=self.target_chat, status="delivered")
+                   dest_chat=self.target_chat, status="delivered",
+                   detail=f"dest_msg={delivered_id}" if delivered_id else None)
         return "succeeded"
 
     async def _send_album(self, client, queue, task, anchor, album, source_id,
@@ -157,6 +163,7 @@ class VideoProcessor:
         tid = int(task["id"])
         caption = self._caption(anchor, source_id, category_id)
         media = [m.media for m in album if m.media is not None]
+        queue.start_delivery(tid)
         try:
             await self.sink.send_album(self.target_chat, media,
                                        caption=caption, reply_to=topic_id)

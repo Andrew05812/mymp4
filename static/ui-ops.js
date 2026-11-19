@@ -29,7 +29,9 @@ function tgvRenderQueue(d) {
     '<div class="stat"><div class="n">' + c.processing + '</div><div class="l">обработка</div></div>' +
     '<div class="stat"><div class="n">' + c.succeeded + '</div><div class="l">успешно</div></div>' +
     '<div class="stat"><div class="n">' + c.retry_wait + '</div><div class="l">повторы</div></div>' +
+    '<div class="stat"><div class="n">' + c.sending + '</div><div class="l">отправка</div></div>' +
     '<div class="stat"><div class="n">' + c.dead_letter + '</div><div class="l">dead-letter</div></div>' +
+    '<div class="stat"><div class="n">' + c.unknown + '</div><div class="l">доставка?</div></div>' +
     '<div class="stat"><div class="n">' + c.cancelled + '</div><div class="l">отменено</div></div>' +
     '</div>';
   var paus = d.paused ? '<span class="pill bad"><span class="dot bad"></span>пауза</span>' :
@@ -42,7 +44,9 @@ function tgvRenderQueue(d) {
       (t.last_error ? '<div style="color:var(--dest);font-size:12px;margin-top:4px">' + tgvEsc(t.last_error) + '</div>' : '') +
       '<div class="act" style="margin-top:8px">' +
       '<button class="ghost" data-retry="' + t.id + '">повтор</button>' +
-      '<button class="ghost" data-cancel="' + t.id + '">отмена</button>' +
+      (t.status === 'delivery_unknown'
+        ? '<button class="danger" data-verify="' + t.id + '">проверить и повтор</button>'
+        : '<button class="ghost" data-cancel="' + t.id + '">отмена</button>') +
       '</div></div>';
   }).join('');
   document.getElementById('ops-queue').innerHTML = tgvHdr('Очередь') + paus + cards +
@@ -101,7 +105,8 @@ function tgvRenderBackup(d) {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { tgvRenderQueue: tgvRenderQueue, tgvRenderHistory: tgvRenderHistory,
-    tgvRenderMonitor: tgvRenderMonitor, tgvRenderBackup: tgvRenderBackup };
+    tgvRenderMonitor: tgvRenderMonitor, tgvRenderBackup: tgvRenderBackup,
+    tgvRenderRules: tgvRenderRules };
 }
 
 // ---- tab wiring (runs in the Mini App browser) ----
@@ -110,13 +115,17 @@ if (typeof module !== 'undefined' && module.exports) {
   var nav = document.getElementById('tabnav');
   if (!nav) return;
   var panels = { queue: 'ops-queue', history: 'ops-history',
-                 monitor: 'ops-monitor', backup: 'ops-backup' };
+                 monitor: 'ops-monitor', rules: 'ops-rules', backup: 'ops-backup' };
   var eps = { queue: '/api/queue', history: '/api/events',
               monitor: '/api/monitoring', backup: '/api/backup' };
   var render = { queue: tgvRenderQueue, history: tgvRenderHistory,
                  monitor: tgvRenderMonitor, backup: tgvRenderBackup };
 
   function loadOps(k) {
+    if (k === 'rules') {
+      api('/api/state').then(tgvRenderRules).catch(function () {});
+      return;
+    }
     api(eps[k]).then(render[k]).catch(function () {});
   }
   function show(tab) {
@@ -139,7 +148,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
   // delegated actions inside ops panels
   document.addEventListener('click', function (ev) {
-    var t = ev.target.closest('[data-qpause],[data-qretryall],[data-retry],[data-cancel],[data-oprefresh]');
+    var t = ev.target.closest('[data-qpause],[data-qretryall],[data-retry],[data-cancel],[data-verify],[data-oprefresh]');
     if (!t) return;
     var nav2 = document.getElementById('tabnav');
     var cur = nav2 && nav2.querySelector('button.on') ? nav2.querySelector('button.on').dataset.tab : 'srcs';
@@ -160,6 +169,157 @@ if (typeof module !== 'undefined' && module.exports) {
     if (t.dataset.cancel) {
       api('/api/queue/' + t.dataset.cancel + '/cancel', 'POST').then(function () { show('queue'); });
     }
+    if (t.dataset.verify) {
+      if (confirm('Подтвердить повторную отправку (доставка не подтверждена)?')) {
+        api('/api/queue/' + t.dataset.verify + '/verify-retry', 'POST').then(function () { show('queue'); });
+      }
+    }
   });
 
 })();
+
+// ---- rules editor ----
+function tgvRenderRules(state) {
+  var el = document.getElementById('ops-rules');
+  var cats = state.categories || [];
+  var srcs = state.sources || [];
+  el.innerHTML = tgvHdr('Правила обработки') +
+    '<div class="card" style="margin:8px 0">' +
+    '<label style="font-size:13px;color:var(--hint)">Уровень</label>' +
+    '<select id="ruleScope" style="width:100%;margin-top:6px">' +
+    '<option value="global">Глобальные</option>' +
+    '<option value="category">Категория…</option>' +
+    '<option value="source">Источник…</option>' +
+    '</select>' +
+    '<div id="ruleScopeSel" style="margin-top:8px"></div>' +
+    '</div>' +
+    '<div id="ruleForm"><div class="empty">Выберите уровень правил</div></div>';
+  var scope = document.getElementById('ruleScope');
+  scope.onchange = function () { tgvRulesScope(scope.value, cats, srcs); };
+  tgvRulesScope(scope.value, cats, srcs);
+}
+
+function tgvRulesScope(v, cats, srcs) {
+  var sel = document.getElementById('ruleScopeSel');
+  if (v === 'category') {
+    sel.innerHTML = '<select id="ruleCat" style="width:100%">' +
+      '<option value="">Выберите категорию</option>' + cats.map(function (c) {
+        return '<option value="' + c.id + '">' + tgvEsc(c.name) + '</option>';
+      }).join('') + '</select>';
+    document.getElementById('ruleCat').onchange = function () {
+      var id = this.value; if (id) tgvLoadRules('category', id);
+    };
+  } else if (v === 'source') {
+    sel.innerHTML = '<select id="ruleSrc" style="width:100%">' +
+      '<option value="">Выберите источник</option>' + srcs.map(function (s) {
+        return '<option value="' + s.id + '">' + tgvEsc(s.title) + '</option>';
+      }).join('') + '</select>';
+    document.getElementById('ruleSrc').onchange = function () {
+      var id = this.value; if (id) tgvLoadRules('source', id);
+    };
+  } else {
+    sel.innerHTML = '';
+    tgvLoadRules('global', null);
+  }
+}
+
+function tgvLoadRules(scope, id) {
+  var path = scope === 'global' ? '/api/rules/global'
+    : scope === 'category' ? '/api/rules/category/' + id
+    : '/api/rules/source/' + id;
+  api(path).then(function (d) {
+    tgvRulesForm(scope, id, d.rules || d);
+  }).catch(function () {
+    document.getElementById('ruleForm').innerHTML =
+      '<div class="empty">Не удалось загрузить правила</div>';
+  });
+}
+
+function tgvRulesForm(scope, id, r) {
+  r = r || {};
+  function chk(k) { return r[k] ? 'checked' : ''; }
+  function num(k, ph) {
+    return '<input type="number" style="width:90px" data-k="' + k + '" placeholder="' + ph + '" value="' +
+      (r[k] != null ? r[k] : '') + '">';
+  }
+  var types = [['allow_video', 'Видео'], ['allow_video_note', 'Кружок'],
+    ['allow_animation', 'GIF'], ['allow_photo', 'Фото'],
+    ['allow_document', 'Документ'], ['allow_album', 'Альбом']];
+  var typeHTML = types.map(function (t) {
+    return '<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0">' +
+      '<input type="checkbox" data-k="' + t[0] + '" ' + chk(t[0]) + '> ' + t[1] + '</label>';
+  }).join('');
+  var kwModes = [['any', 'Любое'], ['all', 'Все'], ['phrase', 'Точная фраза'], ['regex', 'Рег.выр.']];
+  var capModes = [['keep', 'Сохранить'], ['replace', 'Заменить'], ['prepend', 'До'],
+    ['append', 'После'], ['remove', 'Удалить']];
+  document.getElementById('ruleForm').innerHTML =
+    '<div class="card" style="margin:8px 0"><b>Типы контента</b><div style="margin-top:4px">' + typeHTML + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Длительность (сек)</b><div style="display:flex;gap:8px;margin-top:4px">мин ' + num('min_duration', '—') + ' макс ' + num('max_duration', '—') + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Размер (байт)</b><div style="display:flex;gap:8px;margin-top:4px">мин ' + num('min_size', '—') + ' макс ' + num('max_size', '—') + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Разрешение (макс. сторона)</b><div style="display:flex;gap:8px;margin-top:4px">мин ' + num('min_resolution', '—') + ' макс ' + num('max_resolution', '—') + '</div></div>';
+
+  // keywords + caption + actions
+  var kwModes = [['any', 'Любое'], ['all', 'Все'], ['phrase', 'Точная фраза'], ['regex', 'Рег.выр.']];
+  var capModes = [['keep', 'Сохранить'], ['replace', 'Заменить'], ['prepend', 'До'],
+    ['append', 'После'], ['remove', 'Удалить']];
+  document.getElementById('ruleForm').innerHTML +=
+    '<div class="card" style="margin:8px 0"><b>Ключевые слова</b>' +
+    '<div style="margin-top:4px"><label style="font-size:12px;color:var(--hint)">Include</label>' +
+    '<input type="text" data-k="include_keywords" style="width:100%" value="' + tgvEsc(r.include_keywords || '') + '"></div>' +
+    '<div style="margin-top:6px"><label style="font-size:12px;color:var(--hint)">Exclude</label>' +
+    '<input type="text" data-k="exclude_keywords" style="width:100%" value="' + tgvEsc(r.exclude_keywords || '') + '"></div>' +
+    '<div style="margin-top:6px">Режим <select data-k="keyword_mode">' + kwModes.map(function (m) {
+      return '<option value="' + m[0] + '"' + (r.keyword_mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>';
+    }).join('') + '</select></div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Подпись</b>' +
+    '<div style="margin-top:4px">Режим <select data-k="caption_mode">' + capModes.map(function (m) {
+      return '<option value="' + m[0] + '"' + (r.caption_mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>';
+    }).join('') + '</select></div>' +
+    '<div style="margin-top:6px"><label style="font-size:12px;color:var(--hint)">Шаблон (доступны: {source_title} {source_username} {date} {time} {original_caption} {category} {source_link})</label>' +
+    '<input type="text" data-k="caption_template" style="width:100%" value="' + tgvEsc(r.caption_template || '') + '"></div>' +
+    '<div style="margin-top:6px" id="rulePreview" style="font-size:12px;color:var(--hint)">Предпросмотр</div></div>' +
+    '<div class="toolbar"><button class="ghost" id="rulePreviewBtn">Предпросмотр</button>' +
+    '<button id="ruleSaveBtn">Сохранить</button></div>';
+  document.getElementById('rulePreviewBtn').onclick = function () { tgvRulesPreview(scope); };
+  document.getElementById('ruleSaveBtn').onclick = function () { tgvRulesSave(scope, id); };
+}
+
+function tgvCollectRules() {
+  var form = document.getElementById('ruleForm');
+  var out = {};
+  form.querySelectorAll('[data-k]').forEach(function (n) {
+    var k = n.dataset.k;
+    if (n.type === 'checkbox') out[k] = n.checked;
+    else out[k] = n.value;
+  });
+  return out;
+}
+
+function tgvRulesPreview(scope) {
+  var r = tgvCollectRules();
+  var body = { caption_mode: r.caption_mode, caption_template: r.caption_template,
+    original: 'Текст исходной подписи', source_title: 'ПримерКанал',
+    source_username: 'example', category: 'Категория' };
+  api('/api/rules/preview', 'POST', body).then(function (d) {
+    var el = document.getElementById('rulePreview');
+    el.textContent = 'Итог: ' + d.preview;
+    el.style.color = 'var(--accent)';
+  }).catch(function () {});
+}
+
+function tgvRulesSave(scope, id) {
+  var body = tgvCollectRules();
+  // numeric fields: convert empty to null
+  ['min_duration', 'max_duration', 'min_size', 'max_size',
+   'min_resolution', 'max_resolution'].forEach(function (k) {
+    if (body[k] === '' || body[k] == null) body[k] = null;
+    else body[k] = parseInt(body[k], 10) || null;
+  });
+  var path = scope === 'global' ? '/api/rules/global'
+    : scope === 'category' ? '/api/rules/category/' + id
+    : '/api/rules/source/' + id;
+  api(path, 'PUT', body).then(function () {
+    toast('Правила сохранены');
+    tgvLoadRules(scope, id);
+  }).catch(function () { toast('Ошибка сохранения'); });
+}

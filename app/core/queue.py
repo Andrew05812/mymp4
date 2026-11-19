@@ -14,16 +14,18 @@ from app.core.events import Ev
 
 STATUS_PENDING = "pending"
 STATUS_PROCESSING = "processing"
+STATUS_SENDING = "sending"
 STATUS_SUCCEEDED = "succeeded"
 STATUS_RETRY = "retry_wait"
 STATUS_FAILED = "failed"
+STATUS_UNKNOWN = "delivery_unknown"
 STATUS_DEAD_LETTER = "dead_letter"
 STATUS_CANCELLED = "cancelled"
 
 # Statuses that count as "still live" (a new event must not duplicate them).
-_ACTIVE = {STATUS_PENDING, STATUS_PROCESSING, STATUS_RETRY}
+_ACTIVE = {STATUS_PENDING, STATUS_PROCESSING, STATUS_SENDING, STATUS_RETRY}
 # Statuses from which a task may be reset back to pending.
-_RECLAIMABLE = {STATUS_FAILED, STATUS_DEAD_LETTER, STATUS_CANCELLED}
+_RECLAIMABLE = {STATUS_FAILED, STATUS_DEAD_LETTER, STATUS_CANCELLED, STATUS_UNKNOWN}
 
 
 class Queue:
@@ -117,12 +119,14 @@ class Queue:
         rows = self.conn.execute(f"SELECT * FROM queue WHERE id IN ({q})", ids).fetchall()
         return [dict(r) for r in rows]
 
-    def complete(self, task_id: int, *, destination: int | None = None) -> bool:
+    def complete(self, task_id: int, *, destination: int | None = None,
+                 delivered_msg_id: int | None = None) -> bool:
         now = self._now_ts()
         cur = self.conn.execute(
             "UPDATE queue SET status=?, completed_at=?, destination=COALESCE(?, destination), "
+            "delivered_msg_id=COALESCE(?, delivered_msg_id), "
             "lease_until=NULL, lease_owner=NULL, last_error=NULL WHERE id=?",
-            (STATUS_SUCCEEDED, now, destination, task_id))
+            (STATUS_SUCCEEDED, now, destination, delivered_msg_id, task_id))
         self.conn.commit()
         ok = cur.rowcount > 0
         if ok:
@@ -157,6 +161,40 @@ class Queue:
         self._emit(etype, source_id=row.get("source_id"), tg_msg_id=row.get("tg_msg_id"),
                    queue_task_id=task_id, status=new_status, error=error[:300])
         return new_status
+
+    # -- delivery state machine -------------------------------------------
+    def start_delivery(self, task_id: int, *, operation_id: str | None = None) -> None:
+        """Enter the `sending` phase just before the network send."""
+        now = self._now_ts()
+        op = operation_id or f"{task_id}-{int(now)}"
+        self.conn.execute(
+            "UPDATE queue SET status=?, operation_id=COALESCE(?, operation_id), "
+            "lease_until=? WHERE id=?",
+            (STATUS_SENDING, op, now + self.lease_seconds, task_id))
+        self.conn.commit()
+
+    def mark_unknown(self, task_id: int, *, reason: str) -> bool:
+        cur = self.conn.execute(
+            "UPDATE queue SET status=?, lease_until=NULL, lease_owner=NULL, "
+            "last_error=? WHERE id=?",
+            (STATUS_UNKNOWN, reason[:500], task_id))
+        self.conn.commit()
+        ok = cur.rowcount > 0
+        if ok:
+            row = self.get(task_id)
+            self._emit(Ev.VIDEO_RETRY, source_id=row.get("source_id"),
+                       tg_msg_id=row.get("tg_msg_id"), queue_task_id=task_id,
+                       status=STATUS_UNKNOWN, error=reason[:200])
+        return ok
+
+    def verify_and_retry(self, task_id: int) -> bool:
+        """Operator confirms a delivery_unknown task may be retried."""
+        cur = self.conn.execute(
+            "UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
+            "last_error=NULL, lease_until=NULL, lease_owner=NULL WHERE id=?",
+            (STATUS_PENDING, self._now_ts(), task_id))
+        self.conn.commit()
+        return cur.rowcount > 0
 
     # -- manual operations -----------------------------------------------
     def cancel(self, task_id: int) -> bool:
@@ -221,6 +259,13 @@ class Queue:
                 "next_attempt_at=? WHERE status=?",
                 (STATUS_PENDING, now, STATUS_PROCESSING))
             counts["processing"] = cur.rowcount
+        # Tasks stuck in the delivery phase: we cannot prove whether Telegram
+        # received them -> delivery_unknown (never blindly re-sent).
+        cur = self.conn.execute(
+            "UPDATE queue SET status=?, lease_until=NULL, lease_owner=NULL, "
+            "last_error=? WHERE status=?",
+            (STATUS_UNKNOWN, "result unconfirmed after restart", STATUS_SENDING))
+        counts["sending"] = cur.rowcount
         cur = self.conn.execute(
             "UPDATE queue SET status=?, next_attempt_at=NULL WHERE status=? "
             "AND next_attempt_at<=?", (STATUS_PENDING, STATUS_RETRY, now))
@@ -235,9 +280,9 @@ class Queue:
     def counts(self) -> dict[str, int]:
         rows = self.conn.execute(
             "SELECT status, COUNT(*) n FROM queue GROUP BY status").fetchall()
-        out = {STATUS_PENDING: 0, STATUS_PROCESSING: 0, STATUS_SUCCEEDED: 0,
-               STATUS_RETRY: 0, STATUS_FAILED: 0, STATUS_DEAD_LETTER: 0,
-               STATUS_CANCELLED: 0}
+        out = {STATUS_PENDING: 0, STATUS_PROCESSING: 0, STATUS_SENDING: 0,
+               STATUS_SUCCEEDED: 0, STATUS_RETRY: 0, STATUS_FAILED: 0,
+               STATUS_UNKNOWN: 0, STATUS_DEAD_LETTER: 0, STATUS_CANCELLED: 0}
         for r in rows:
             out[r["status"]] = int(r["n"])
         return out

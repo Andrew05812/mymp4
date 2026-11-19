@@ -121,3 +121,48 @@ def test_list_pagination(db):
     items = q.list(limit=2)
     assert len(items) == 2
     assert q.counts()[STATUS_PENDING] == 5
+
+
+def test_start_delivery_sets_sending(db):
+    q = make_queue(db)
+    tid, _ = q.enqueue(1001, 1)
+    q.claim("w1", limit=1)
+    q.start_delivery(tid)
+    assert q.get(tid)["status"] == "sending"
+    assert q.get(tid)["operation_id"]
+
+
+def test_recover_sending_to_delivery_unknown(db):
+    q = make_queue(db)
+    tid, _ = q.enqueue(1001, 1)
+    q.claim("w1", limit=1)
+    q.start_delivery(tid)  # simulate crash mid-send
+    assert q.counts()["sending"] == 1
+    rec = q.recover()
+    assert rec["sending"] == 1
+    assert q.get(tid)["status"] == "delivery_unknown"
+    # delivery_unknown is never auto-claimed/resumed
+    assert q.claim("w1", limit=1) == []
+    assert q.counts()["delivery_unknown"] == 1
+
+
+def test_complete_stores_delivered_msg_id(db):
+    q = make_queue(db)
+    tid, _ = q.enqueue(1001, 1)
+    q.claim("w1", limit=1)
+    q.start_delivery(tid)
+    assert q.complete(tid, destination=5, delivered_msg_id=777)
+    row = q.get(tid)
+    assert row["status"] == "succeeded"
+    assert row["delivered_msg_id"] == 777
+
+
+def test_verify_and_retry_delivery_unknown(db):
+    q = make_queue(db)
+    tid, _ = q.enqueue(1001, 1)
+    q.claim("w1", limit=1)
+    q.start_delivery(tid)
+    q.recover()
+    assert q.get(tid)["status"] == "delivery_unknown"
+    assert q.verify_and_retry(tid) is True
+    assert q.get(tid)["status"] == "pending"

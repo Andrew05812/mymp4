@@ -100,3 +100,24 @@ def test_message_not_found_dead_letter(db):
     st = _run(make_processor(db, sink), FakeClient(None), q)
     assert st == "dead_letter"
     assert q.counts()["dead_letter"] == 1
+
+
+class _SentMsg:
+    def __init__(self, id):
+        self.id = id
+
+
+def test_delivered_msg_id_captured(db):
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    q = Queue(db.conn)
+    q.enqueue(1001, 5)
+    sink = FakeSink()
+    sink.send_file = _async_send_returns_id
+    st = _run(make_processor(db, sink), FakeClient(_msg(duration=60)), q)
+    assert st == "succeeded"
+    row = q.get(1)
+    assert row["delivered_msg_id"] == 9001
+
+
+async def _async_send_returns_id(chat, media, *, caption, reply_to):
+    return _SentMsg(9001)
