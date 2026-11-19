@@ -16,14 +16,18 @@ BACKUP_DIR = Path.home() / "backups" / "tg-video"
 
 
 def _list_backups() -> list[dict]:
+    """List valid backup files (*.db or *.sqlite3), newest first.
+
+    Excludes SQLite WAL sidecars (they end in -wal/-shm and are not matched).
+    """
     if not BACKUP_DIR.is_dir():
         return []
     out = []
-    for p in sorted(BACKUP_DIR.glob("*.db"), key=lambda x: x.stat().st_mtime,
-                    reverse=True):
-        out.append({"path": str(p), "size": p.stat().st_size,
-                    "mtime": p.stat().st_mtime,
-                    "name": p.name})
+    for pattern in ("*.sqlite3", "*.db"):
+        for p in BACKUP_DIR.glob(pattern):
+            out.append({"path": str(p), "size": p.stat().st_size,
+                        "mtime": p.stat().st_mtime, "name": p.name})
+    out.sort(key=lambda x: x["mtime"], reverse=True)
     return out
 
 
