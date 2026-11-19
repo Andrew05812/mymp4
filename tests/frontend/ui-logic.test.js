@@ -115,3 +115,21 @@ test('repeated clear and reselect works', () => {
   st = { ...st, selected: toggleSelected(st.selected, -3) };
   assert.equal(st.selected.size, 1);
 });
+
+test('visibleSourceIds respects filters and mode (select-all by filter)', () => {
+  const { visibleSourceIds, defaultState } = require('../../static/ui-logic.js');
+  const SRC = [
+    { id: -1, title: 'Alpha News', kind: 'channel', category_id: 1, archived: false },
+    { id: -2, title: 'Beta Group', kind: 'group', category_id: null, archived: false },
+    { id: -3, title: 'Gamma', kind: 'channel', category_id: null, archived: true },
+  ];
+  // active only
+  assert.deepEqual(visibleSourceIds(SRC, defaultState(), [], 'active'), [-1, -2]);
+  // filter type=channel, active
+  const f = { ...defaultState(), type: 'channel' };
+  assert.deepEqual(visibleSourceIds(SRC, f, [], 'active'), [-1]);
+  // archive mode
+  assert.deepEqual(visibleSourceIds(SRC, defaultState(), [], 'archive'), [-3]);
+  // hidden (archived) not selected in active mode
+  assert.ok(!visibleSourceIds(SRC, defaultState(), [], 'active').includes(-3));
+});

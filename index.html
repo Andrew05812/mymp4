@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>tg-video</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=2.2.0"></script>
+<script src="/static/ui-logic.js?v=2.3.0"></script>
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -57,6 +57,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 .src .avatar{width:40px;height:40px;border-radius:50%;background:color-mix(in srgb,var(--hint) 20%,transparent);display:flex;align-items:center;justify-content:center;font-weight:700}
 .src .body{grid-column:3;min-width:0;width:100%}
 .src .name{display:block;font-weight:600;font-size:15px;width:100%;min-width:0;white-space:normal;word-break:normal;overflow-wrap:anywhere;line-height:1.35}
+.src .name.link{color:var(--accent);cursor:pointer}
 .src .meta{font-size:12px;color:var(--hint);margin-top:2px;min-width:0;overflow-wrap:anywhere}
 .badge{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;padding:2px 7px;border-radius:6px;margin-left:6px;vertical-align:middle;white-space:nowrap}
 .badge.ch{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
@@ -70,11 +71,11 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 <style>
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 80px);transform:translateX(-50%) translateY(20px);background:var(--txt);color:var(--bg);padding:11px 18px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;z-index:99;max-width:90vw;text-align:center}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-.bulkbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 12px);width:calc(100% - 28px);max-width:530px;background:var(--txt);color:var(--bg);border-radius:var(--radius);padding:12px;display:none;gap:8px;flex-wrap:wrap;box-shadow:0 6px 24px rgba(0,0,0,.25);z-index:50;align-items:center}
+.bulkbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 12px);width:calc(100% - 28px);max-width:530px;background:var(--sec);color:var(--txt);border:1px solid color-mix(in srgb,var(--hint) 30%,transparent);border-radius:14px;padding:8px 10px;display:none;gap:6px;flex-wrap:wrap;box-shadow:0 4px 16px rgba(0,0,0,.22);z-index:50;align-items:center;backdrop-filter:blur(6px)}
 .bulkbar.show{display:flex}
-.bulkbar .cnt{font-weight:700;flex:1;min-width:80px}
-.bulkbar button{min-height:40px;padding:8px 12px}
-.bulkbar button.plain{background:color-mix(in srgb,var(--hint) 22%,transparent);color:var(--txt)}
+.bulkbar .cnt{font-weight:700;font-size:13px;flex:1;min-width:60px;white-space:nowrap}
+.bulkbar button{min-height:36px;padding:6px 10px;font-size:13px}
+.bulkbar button.plain{background:color-mix(in srgb,var(--hint) 20%,transparent);color:var(--txt)}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--hint);border-top-color:transparent;border-radius:50%;animation:rot 1s linear infinite;vertical-align:-2px}
 @keyframes rot{to{transform:rotate(360deg)}}
 @media(max-width:360px){.statgrid{grid-template-columns:repeat(2,1fr)}}
@@ -143,7 +144,8 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 
 <div class="bulkbar" id="bulkbar">
   <span class="cnt" id="bulkCount">0</span>
-  <button class="plain" id="btnClearSel">Снять выбор</button>
+  <button class="plain" id="btnSelectAll">Выбрать все</button>
+  <button class="plain" id="btnClearSel">Снять</button>
   <button class="ghost" id="btnBulkAssign">Назначить…</button>
   <button class="danger" id="btnBulkUnassign">Снять назнач.</button>
   <button class="plain" id="btnBulkArchive">В архив</button>
@@ -153,7 +155,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 <script>
 const tg = Telegram.WebApp;
 tg.ready(); tg.expand();
-const state = defaultState();
+let state = defaultState();
 let S = { categories: [], sources: [], telegram: false, lastRefresh: 0 };
 let catsById = {};
 
@@ -265,30 +267,35 @@ function renderSources() {
     const checked = state.selected.has(s.id);
     const d = document.createElement('div');
     d.className = 'src';
+    const openAttr = s.username ? ' data-open="' + esc(s.username) + '"' : '';
+    const nameClass = 'name' + (s.username ? ' link' : '');
     d.innerHTML =
       '<div class="check' + (checked ? ' on' : '') + '" data-sel="' + s.id + '">' + (checked ? '✓' : '') + '</div>' +
       '<div class="avatar">' + esc((s.title || '?')[0].toUpperCase()) + '</div>' +
       '<div class="body">' +
-        '<div class="name">' + esc(s.title) + kindBadge(s.kind) +
+        '<div class="' + nameClass + '"' + openAttr + '>' + esc(s.title) + kindBadge(s.kind) +
           (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') + '</div>' +
         '<div class="meta">ID ' + s.id +
           (s.members != null ? ' · ' + s.members + ' уч.' : '') + '</div>' +
         (s.username ? '<div class="meta">@' + esc(s.username) + '</div>' : '') +
       '</div>' +
       '<div class="act">' +
-        (mode === 'archive'
-          ? '<button class="ghost" data-restore="' + s.id + '" title="Восстановить">↩</button>'
-          : '<button class="ghost" data-arch="' + s.id + '" title="В архив">🗄</button>') +
-        '<button class="ghost" data-copy="' + s.id + '" title="Копировать ID">⧉</button>' +
         '<select data-assign="' + s.id + '">' + catOptions(s.category_id) + '</select>' +
+        (mode === 'archive'
+          ? '<button class="ghost" data-restore="' + s.id + '" title="Восстановить" aria-label="Восстановить">↩</button>'
+          : '<button class="ghost" data-arch="' + s.id + '" title="В архив" aria-label="В архив">🗄</button>') +
+        '<button class="ghost" data-copy="' + s.id + '" title="Копировать ID" aria-label="Копировать ID">⧉</button>' +
       '</div>';
     el.appendChild(d);
   });
 }
 
 function catOptions(selId) {
+  const sorted = S.categories.slice().sort((a, b) =>
+    String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base' })
+  );
   let h = '<option value="">— не назначено —</option>';
-  S.categories.forEach((c) => {
+  sorted.forEach((c) => {
     const sel = c.id === selId ? ' selected' : '';
     h += '<option value="' + c.id + '"' + sel + '>' + esc(c.name) + '</option>';
   });
@@ -416,6 +423,14 @@ async function bulkUnassign() {
   } catch (e) { toast('Ошибка: ' + e.message); }
 }
 
+function selectAllVisible() {
+  const f = readFilters();
+  const mode = state.mode === 'archive' ? 'archive' : 'active';
+  const ids = visibleSourceIds(S.sources, f, S.categories, mode);
+  ids.forEach((id) => state.selected.add(id));
+  render();
+}
+
 async function bulkAssign() {
   if (!state.selected.size) return;
   if (!S.categories.length) { toast('Сначала создайте категорию'); return; }
@@ -456,6 +471,14 @@ async function archiveSources(ids, archived) {
 }
 
 document.getElementById('sourcesList').addEventListener('click', (ev) => {
+  const open = ev.target.closest('[data-open]');
+  if (open) {
+    const u = open.dataset.open;
+    if (u) {
+      try { if (window.Telegram && Telegram.WebApp && Telegram.WebApp.openTelegramLink) { Telegram.WebApp.openTelegramLink('https://t.me/' + u); } else { window.open('https://t.me/' + u, '_blank'); } } catch (e) {}
+    }
+    return;
+  }
   const arch = ev.target.closest('[data-arch]');
   if (arch) { archiveSources([+arch.dataset.arch], true); return; }
   const rest = ev.target.closest('[data-restore]');
@@ -501,6 +524,7 @@ document.getElementById('btnClearFilters').addEventListener('click', () => {
   document.getElementById('fSort').value = 'title-asc';
   render();
 });
+document.getElementById('btnSelectAll').addEventListener('click', selectAllVisible);
 document.getElementById('btnClearSel').addEventListener('click', () => { state = clearSelection(state); render(); });
 document.getElementById('btnBulkAssign').addEventListener('click', bulkAssign);
 document.getElementById('btnBulkUnassign').addEventListener('click', bulkUnassign);

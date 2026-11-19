@@ -57,7 +57,7 @@ async def refresh_sources() -> int:
         return len(items)
 
 app = build_app(database=db, auth=auth, tg_client=client,
-                root_dir=config.ROOT_DIR, source_cache=cache)
+                root_dir=config.ROOT_DIR, source_cache=cache, refresher=refresh_sources)
 
 
 @app.get("/api/refresh")

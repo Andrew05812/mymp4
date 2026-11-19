@@ -102,9 +102,14 @@ function filterAndSortInMode(sources, f, cats, mode) {
   return filterAndSort(inMode, f, cats || []);
 }
 
+function visibleSourceIds(sources, f, cats, mode) {
+  const inMode = splitByMode(sources, mode || 'active');
+  return filterAndSort(inMode, f, cats || []).map((s) => s.id);
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     defaultState, filterAndSort, sortSources, toggleSelected, selectMany, counts,
-    sourceMatchesFilters, sourceMatchesQuery, splitByMode, clearSelection, filterAndSortInMode,
+    sourceMatchesFilters, sourceMatchesQuery, splitByMode, clearSelection, filterAndSortInMode, visibleSourceIds,
   };
 }

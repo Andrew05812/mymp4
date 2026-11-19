@@ -28,7 +28,7 @@ class ArchiveIn(BaseModel):
     archived: bool = True
 
 
-def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None):
+def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None, refresher=None):
     app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
@@ -43,6 +43,12 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None):
 
     @app.get("/api/state", dependencies=[Depends(auth_dep)])
     async def state():
+        # Refresh the dialog cache on demand so both bots always see the same,
+        # current source list (not 0 sources just because the cache is cold).
+        if source_cache is not None and refresher is not None and source_cache.is_stale():
+            import contextlib
+            with contextlib.suppress(Exception):
+                await refresher()
         cats = database.list_categories()
         assigns = database.all_assignments()
         archived = database.archived_set()
