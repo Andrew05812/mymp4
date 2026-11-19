@@ -1,14 +1,16 @@
-"""tg-video: FastAPI Mini App + Telethon source watcher.
+"""tg-video: FastAPI Mini App + Telethon source watcher with a durable queue.
 
-Wires the injected API factory together with a live Telegram client:
-  * enumerates channels and groups (sources) on demand,
-  * forwards qualifying videos from assigned sources into forum topics,
-  * serves the Mini App control panel on loopback :8080.
+The NewMessage handler enqueues qualifying media into a persistent queue; a
+background worker re-fetches each message, applies the effective rules,
+enforces dedup and forwards to the destination topic. Event history, pause
+state and admin audit are recorded in SQLite. On startup the queue recovers
+any tasks left mid-flight from a previous run.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -23,19 +25,28 @@ from app.core import forward, sources
 from app.core.auth import TelegramAuth
 from app.core.avatars import AvatarCache
 from app.core.db import Database
+from app.core.events import Ev, EventLog
+from app.core.pause import PauseStore
+from app.core.processor import VideoProcessor
+from app.core.queue import Queue
+from app.core.rules import RuleResolver
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-)
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("tg-video")
 
 _bot = config.required_env("BOT_TOKEN")
-_bot_tokens = [*[_bot], *config.optional_env_list("BOT_TOKENS_EXTRA")]
+_bot_tokens = [_bot, *config.optional_env_list("BOT_TOKENS_EXTRA")]
 OWNER_ID = int(config.required_env("OWNER_ID"))
 TARGET_CHAT = int(config.required_env("TARGET_CHAT"))
 PORT = config.int_env("PORT", 8080)
 INIT_DATA_MAX_AGE = config.int_env("INIT_DATA_MAX_AGE_SECONDS", 3600)
+
+QUEUE_MAX_PARALLEL = config.int_env("QUEUE_MAX_PARALLEL", 2)
+QUEUE_MAX_ATTEMPTS = config.int_env("QUEUE_MAX_ATTEMPTS", 3)
+QUEUE_BASE_BACKOFF = config.float_env("QUEUE_BASE_BACKOFF", 120.0)
+QUEUE_LEASE_SECONDS = config.float_env("QUEUE_LEASE_SECONDS", 600.0)
+QUEUE_POLL_INTERVAL = config.float_env("QUEUE_POLL_INTERVAL", 3.0)
 
 client = config.make_telegram_client()
 auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE)
@@ -44,12 +55,19 @@ db_conn = sqlite3.connect(config.DATA_DIR / "data.db", check_same_thread=False, 
 db_lock = threading.RLock()
 db = Database(db_conn)
 
+event_log = EventLog(db_conn)
+work_queue = Queue(db_conn, eventlog=event_log, worker_id="worker1",
+                   max_attempts=QUEUE_MAX_ATTEMPTS, base_backoff=QUEUE_BASE_BACKOFF,
+                   lease_seconds=QUEUE_LEASE_SECONDS)
+pause_store = PauseStore(db_conn)
+rule_resolver = RuleResolver(db_conn)
+
 cache = sources.SourceCache(ttl=300.0)
 avatar_cache = AvatarCache(config.DATA_DIR, max_concurrent=3)
 _refresh_lock = asyncio.Lock()
 
+
 async def refresh_sources() -> int:
-    """Enumerate dialogs and rebuild the source cache. Returns item count."""
     if _refresh_lock.locked():
         return len(cache.get())
     async with _refresh_lock:
@@ -58,9 +76,12 @@ async def refresh_sources() -> int:
         log.info("Sources refreshed: %s items", len(items))
         return len(items)
 
+
 app = build_app(database=db, auth=auth, tg_client=client,
-                root_dir=config.ROOT_DIR, source_cache=cache, refresher=refresh_sources,
-                avatar_cache=avatar_cache)
+                root_dir=config.ROOT_DIR, source_cache=cache,
+                refresher=refresh_sources, avatar_cache=avatar_cache,
+                events=event_log, queue=work_queue, pause_store=pause_store,
+                rule_resolver=rule_resolver, db_lock=db_lock)
 
 
 @app.get("/api/refresh")
@@ -71,42 +92,100 @@ async def api_refresh(x_init_data: str = Header(default="", alias="X-Init-Data")
 
 
 class TelegramSink:
-    """Adapter from forward logic to the live Telethon client."""
     async def send_file(self, chat, media, *, caption, reply_to):
-        return await client.send_file(
-            chat, media, caption=caption, reply_to=reply_to)
+        return await client.send_file(chat, media, caption=caption, reply_to=reply_to)
+
+    async def send_album(self, chat, media, *, caption, reply_to):
+        if not media:
+            return None
+        return await client.send_file(chat, media, caption=caption, reply_to=reply_to)
 
 
 _sink = TelegramSink()
 
 
-def _route_for(chat_id):
+def _category_of(source_id):
     with db_lock:
-        # Archive has higher priority than category: an archived source is
-        # never forwarded even if it has an assigned category.
+        return db.assignment_for(source_id)
+
+
+def _category_topic(category_id):
+    with db_lock:
+        c = db.get_category(category_id)
+        return c["topic_id"] if c else None
+
+
+def _category_name(category_id):
+    with db_lock:
+        c = db.get_category(category_id)
+        return c["name"] if c else None
+
+
+def _source_info(source_id):
+    for s in cache.get():
+        if s.id == source_id:
+            return s.title, s.username
+    return None
+
+
+_tg_processor = VideoProcessor(
+    resolver=rule_resolver, is_sent=db.is_sent, mark_sent=db.mark_sent,
+    events=event_log, target_chat=TARGET_CHAT, category_of=_category_of,
+    category_topic=_category_topic, category_name=_category_name,
+    source_info=_source_info, sink=_sink)
+
+
+def _route_exists(chat_id):
+    with db_lock:
         if db.is_archived(chat_id):
-            return None
-        row = db.conn.execute(
-            "SELECT c.topic_id, c.min_seconds FROM sources s "
-            "JOIN categories c ON c.id=s.category_id WHERE s.channel_id=?",
-            (chat_id,),
-        ).fetchone()
-    if row is None:
-        return None
-    return {"topic_id": row["topic_id"], "min_seconds": row["min_seconds"],
-            "_target_chat": TARGET_CHAT}
+            return False
+        return db.assignment_for(chat_id) is not None
 
 
 @client.on(events.NewMessage())
 async def on_new_message(event):
-    """Forward qualifying videos from assigned channels and groups."""
-    route = _route_for(event.chat_id)
-    if route is None:
+    if getattr(event, "outgoing", False) or getattr(event, "is_private", None) is True:
         return
-    await forward.forward_video_event(
-        event, route, sink=_sink,
-        is_sent=db.is_sent, mark_sent=db.mark_sent,
-    )
+    chat_id = event.chat_id
+    if not _route_exists(chat_id):
+        return
+    if pause_store.is_paused(chat_id):
+        return
+    message = event.message
+    if not forward.is_video_message(message):
+        return
+    msg_id = getattr(message, "id", None) or 0
+    if db.is_sent(chat_id, msg_id):
+        return
+    grouped = getattr(message, "grouped_id", None)
+    tid, created = work_queue.enqueue(
+        chat_id, msg_id, grouped_id=grouped, media_type="video",
+        destination=TARGET_CHAT)
+    info = _source_info(chat_id)
+    event_log.record(Ev.VIDEO_ENQUEUED, source_id=chat_id, tg_msg_id=msg_id,
+                  source_title=info[0] if info else None,
+                  queue_task_id=tid, status="pending",
+                  detail="created" if created else "existing")
+
+
+async def queue_worker() -> None:
+    log.info("Queue worker started (parallel=%s)", QUEUE_MAX_PARALLEL)
+    while True:
+        try:
+            if work_queue.is_paused():
+                await asyncio.sleep(QUEUE_POLL_INTERVAL)
+                continue
+            tasks = work_queue.claim(worker_id="worker1", limit=QUEUE_MAX_PARALLEL)
+            if not tasks:
+                await asyncio.sleep(QUEUE_POLL_INTERVAL)
+                continue
+            await asyncio.gather(*[
+                _tg_processor.process(client, work_queue, t) for t in tasks])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("queue worker iteration error")
+            await asyncio.sleep(QUEUE_POLL_INTERVAL)
 
 
 async def main() -> None:
@@ -114,35 +193,38 @@ async def main() -> None:
     await client.connect()
     if not await client.is_user_authorized():
         await client.disconnect()
-        raise RuntimeError(
-            "Telegram session is not authorized. Run 'python login_qr.py' once."
-        )
+        raise RuntimeError("Telegram session not authorized; run 'python login_qr.py' once.")
     me = await client.get_me()
     log.info("Telegram user session authorized (user_id=%s)", me.id)
 
-    server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="info", access_log=False)
-    )
+    recovered = work_queue.recover()
+    event_log.record(Ev.QUEUE_RECOVERED,
+                  detail=f"processing={recovered['processing']} retry={recovered['retry_wait']}")
+    event_log.record(Ev.SVC_START, detail=f"pid={os.getpid()}")
+
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT,
+                                           log_level="info", access_log=False))
     server_task = asyncio.create_task(server.serve(), name="tg-video-api")
-    telegram_task = asyncio.create_task(
-        client.run_until_disconnected(), name="tg-video-telegram"
-    )
+    telegram_task = asyncio.create_task(client.run_until_disconnected(),
+                                        name="tg-video-telegram")
+    worker_task = asyncio.create_task(queue_worker(), name="tg-video-worker")
     try:
         done, _pending = await asyncio.wait(
-            {server_task, telegram_task}, return_when=asyncio.FIRST_COMPLETED
-        )
+            {server_task, telegram_task}, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             await task
         if telegram_task in done and not server_task.done():
             raise RuntimeError("Telethon disconnected unexpectedly")
     finally:
         server.should_exit = True
-        for task in (server_task, telegram_task):
+        for task in (server_task, telegram_task, worker_task):
             if not task.done():
                 task.cancel()
-        await asyncio.gather(server_task, telegram_task, return_exceptions=True)
+        await asyncio.gather(server_task, telegram_task, worker_task,
+                             return_exceptions=True)
         if client.is_connected():
             await client.disconnect()
+        event_log.record(Ev.SVC_STOP, detail="graceful")
 
 
 if __name__ == "__main__":

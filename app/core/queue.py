@@ -1,0 +1,269 @@
+"""Durable processing queue for tg-video.
+
+A task is created for each accepted media event and and survives restarts,
+crashes and Telegram outages. Uses SQLite as the store, with leases so a
+crashed worker's task is re-claimed on startup, explicit retry/backoff and a
+dead-letter state. Idempotency is enforced by a unique (source_id, tg_msg_id)
+key plus the existing `sent` dedup ledger before any network send.
+"""
+from __future__ import annotations
+
+import time
+
+from app.core.events import Ev
+
+STATUS_PENDING = "pending"
+STATUS_PROCESSING = "processing"
+STATUS_SUCCEEDED = "succeeded"
+STATUS_RETRY = "retry_wait"
+STATUS_FAILED = "failed"
+STATUS_DEAD_LETTER = "dead_letter"
+STATUS_CANCELLED = "cancelled"
+
+# Statuses that count as "still live" (a new event must not duplicate them).
+_ACTIVE = {STATUS_PENDING, STATUS_PROCESSING, STATUS_RETRY}
+# Statuses from which a task may be reset back to pending.
+_RECLAIMABLE = {STATUS_FAILED, STATUS_DEAD_LETTER, STATUS_CANCELLED}
+
+
+class Queue:
+    def __init__(self, conn, *, eventlog=None, worker_id: str = "w1",
+                 max_attempts: int = 3, base_backoff: float = 60.0,
+                 lease_seconds: float = 300.0, now_fn=time.time):
+        self.conn = conn
+        self.events = eventlog
+        self.worker_id = worker_id
+        self.max_attempts = int(max_attempts)
+        self.base_backoff = float(base_backoff)
+        self.lease_seconds = float(lease_seconds)
+        self._now = now_fn
+
+    # -- helpers ----------------------------------------------------------
+    def _now_ts(self) -> float:
+        return self._now()
+
+    def _emit(self, etype, **kw):
+        if self.events is not None:
+            try:
+                self.events.record(etype, **kw)
+            except Exception:
+                pass
+
+    def _idempotency(self, source_id: int, tg_msg_id: int,
+                     correlation: str | None) -> str:
+        return correlation or f"{source_id}:{tg_msg_id}"
+
+    # -- enqueue ----------------------------------------------------------
+    def enqueue(self, source_id: int, tg_msg_id: int, *,
+                grouped_id: int | None = None, media_type: str = "video",
+                destination: int | None = None, correlation: str | None = None,
+                attempts: int = 0) -> tuple[int, bool]:
+        """Create a task or return an existing live one. Returns (id, created)."""
+        now = self._now_ts()
+        idem = self._idempotency(source_id, tg_msg_id, correlation)
+        existing = self.conn.execute(
+            "SELECT id, status FROM queue WHERE source_id=? AND tg_msg_id=?",
+            (source_id, tg_msg_id)).fetchone()
+        if existing is not None:
+            if existing["status"] in _ACTIVE or existing["status"] == STATUS_SUCCEEDED:
+                return int(existing["id"]), False
+            # Terminal failure -> reset so it can be retried.
+            self.conn.execute(
+                "UPDATE queue SET status=?, next_attempt_at=?, attempts=?, "
+                "last_error=NULL, lease_until=NULL, lease_owner=NULL WHERE id=?",
+                (STATUS_PENDING, now, attempts, int(existing["id"])))
+            self.conn.commit()
+            self._emit(Ev.VIDEO_ENQUEUED, source_id=source_id, tg_msg_id=tg_msg_id,
+                       queue_task_id=int(existing["id"]), detail="reclaimed")
+            return int(existing["id"]), True
+        cur = self.conn.execute(
+            "INSERT INTO queue(source_id, tg_msg_id, grouped_id, media_type, "
+            "detected_at, enqueued_at, attempts, status, destination, correlation, idempotency) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (source_id, tg_msg_id, grouped_id, media_type, now, now, attempts,
+             STATUS_PENDING, destination, correlation, idem))
+        self.conn.commit()
+        return int(cur.lastrowid), True
+
+    # -- claim / lifecycle ------------------------------------------------
+    def claim(self, worker_id: str | None = None, limit: int = 1) -> list[dict]:
+        """Atomically claim up to `limit` due tasks as `processing`."""
+        worker = worker_id or self.worker_id
+        now = self._now_ts()
+        rows = self.conn.execute(
+            "SELECT id FROM queue WHERE status IN (?,?) "
+            "AND (next_attempt_at IS NULL OR next_attempt_at<=?) "
+            "ORDER BY id LIMIT ?",
+            (STATUS_PENDING, STATUS_RETRY, now, limit)).fetchall()
+        if not rows:
+            return []
+        ids = [int(r["id"]) for r in rows]
+        q = ",".join("?" * len(ids))
+        self.conn.execute(
+            f"UPDATE queue SET status=?, started_at=?, attempts=attempts+1, "
+            f"lease_until=?, lease_owner=?, next_attempt_at=NULL WHERE id IN ({q})",
+            [STATUS_PROCESSING, now, now + self.lease_seconds, worker] + ids)
+        self.conn.commit()
+        return self.get_many(ids)
+
+    def get(self, task_id: int) -> dict | None:
+        row = self.conn.execute("SELECT * FROM queue WHERE id=?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def get_many(self, ids) -> list[dict]:
+        if not ids:
+            return []
+        q = ",".join("?" * len(ids))
+        rows = self.conn.execute(f"SELECT * FROM queue WHERE id IN ({q})", ids).fetchall()
+        return [dict(r) for r in rows]
+
+    def complete(self, task_id: int, *, destination: int | None = None) -> bool:
+        now = self._now_ts()
+        cur = self.conn.execute(
+            "UPDATE queue SET status=?, completed_at=?, destination=COALESCE(?, destination), "
+            "lease_until=NULL, lease_owner=NULL, last_error=NULL WHERE id=?",
+            (STATUS_SUCCEEDED, now, destination, task_id))
+        self.conn.commit()
+        ok = cur.rowcount > 0
+        if ok:
+            row = self.get(task_id)
+            self._emit(Ev.VIDEO_PROCESSED, source_id=row.get("source_id"),
+                       tg_msg_id=row.get("tg_msg_id"), queue_task_id=task_id,
+                       dest_chat=row.get("destination"), status=STATUS_SUCCEEDED)
+        return ok
+
+    def fail(self, task_id: int, *, error: str, permanent: bool = False) -> str:
+        row = self.get(task_id)
+        now = self._now_ts()
+        if row is None:
+            return STATUS_FAILED
+        attempts = int(row.get("attempts") or 0)
+        if permanent or attempts >= self.max_attempts:
+            self.conn.execute(
+                "UPDATE queue SET status=?, completed_at=?, last_error=?, "
+                "lease_until=NULL, lease_owner=NULL WHERE id=?",
+                (STATUS_DEAD_LETTER, now, error[:500], task_id))
+            new_status = STATUS_DEAD_LETTER
+            etype = Ev.VIDEO_DEAD_LETTER
+        else:
+            backoff = self.base_backoff * (2 ** (attempts - 1))
+            self.conn.execute(
+                "UPDATE queue SET status=?, next_attempt_at=?, last_error=?, "
+                "lease_until=NULL, lease_owner=NULL WHERE id=?",
+                (STATUS_RETRY, now + backoff, error[:500], task_id))
+            new_status = STATUS_RETRY
+            etype = Ev.VIDEO_RETRY
+        self.conn.commit()
+        self._emit(etype, source_id=row.get("source_id"), tg_msg_id=row.get("tg_msg_id"),
+                   queue_task_id=task_id, status=new_status, error=error[:300])
+        return new_status
+
+    # -- manual operations -----------------------------------------------
+    def cancel(self, task_id: int) -> bool:
+        cur = self.conn.execute(
+            "UPDATE queue SET status=?, completed_at=?, lease_until=NULL, "
+            "lease_owner=NULL WHERE id=? AND status IN (?,?)",
+            (STATUS_CANCELLED, self._now_ts(), task_id, STATUS_PENDING, STATUS_RETRY))
+        self.conn.commit()
+        ok = cur.rowcount > 0
+        if ok:
+            row = self.get(task_id)
+            self._emit(Ev.VIDEO_CANCELLED, source_id=row.get("source_id"),
+                       tg_msg_id=row.get("tg_msg_id"), queue_task_id=task_id)
+        return ok
+
+    def retry(self, task_id: int) -> bool:
+        cur = self.conn.execute(
+            "UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
+            "last_error=NULL, lease_until=NULL, lease_owner=NULL WHERE id=?",
+            (STATUS_PENDING, self._now_ts(), task_id))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def retry_many(self, task_ids) -> int:
+        if not task_ids:
+            return 0
+        q = ",".join("?" * len(task_ids))
+        cur = self.conn.execute(
+            f"UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
+            f"last_error=NULL WHERE id IN ({q})",
+            [STATUS_PENDING, self._now_ts()] + task_ids)
+        self.conn.commit()
+        return cur.rowcount
+
+    def retry_all(self, statuses=(STATUS_FAILED, STATUS_DEAD_LETTER)) -> int:
+        cur = self.conn.execute(
+            "UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
+            "last_error=NULL WHERE status IN (%s)" % ",".join("?" * len(statuses)),
+            [STATUS_PENDING, self._now_ts(), *statuses])
+        self.conn.commit()
+        return cur.rowcount
+
+    def set_paused(self, paused: bool) -> None:
+        self.conn.execute(
+            "INSERT INTO settings(key,value) VALUES('queue_paused',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("1" if paused else "0",))
+        self.conn.commit()
+
+    def is_paused(self) -> bool:
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key='queue_paused'").fetchone()
+        return bool(row and row["value"] == "1")
+
+    # -- recovery ---------------------------------------------------------
+    def recover(self, *, reclaim_processing: bool = True) -> dict:
+        now = self._now_ts()
+        counts = {"processing": 0, "retry_wait": 0}
+        if reclaim_processing:
+            cur = self.conn.execute(
+                "UPDATE queue SET status=?, lease_until=NULL, lease_owner=NULL, "
+                "next_attempt_at=? WHERE status=?",
+                (STATUS_PENDING, now, STATUS_PROCESSING))
+            counts["processing"] = cur.rowcount
+        cur = self.conn.execute(
+            "UPDATE queue SET status=?, next_attempt_at=NULL WHERE status=? "
+            "AND next_attempt_at<=?", (STATUS_PENDING, STATUS_RETRY, now))
+        counts["retry_wait"] = cur.rowcount
+        self.conn.commit()
+        if self.events is not None and (counts["processing"] or counts["retry_wait"]):
+            self._emit(Ev.QUEUE_RECOVERED,
+                       detail=f"processing={counts['processing']} retry={counts['retry_wait']}")
+        return counts
+
+    # -- monitoring -------------------------------------------------------
+    def counts(self) -> dict[str, int]:
+        rows = self.conn.execute(
+            "SELECT status, COUNT(*) n FROM queue GROUP BY status").fetchall()
+        out = {STATUS_PENDING: 0, STATUS_PROCESSING: 0, STATUS_SUCCEEDED: 0,
+               STATUS_RETRY: 0, STATUS_FAILED: 0, STATUS_DEAD_LETTER: 0,
+               STATUS_CANCELLED: 0}
+        for r in rows:
+            out[r["status"]] = int(r["n"])
+        return out
+
+    def list(self, *, status: str | None = None, limit: int = 50,
+             offset: int = 0) -> list[dict]:
+        where, params = [], []
+        if status:
+            where.append("status=?"); params.append(status)
+        sql = "SELECT * FROM queue"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
+        params += [int(limit), int(offset)]
+        rows = self.conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def prune(self, keep: int = 5000) -> int:
+        """Delete oldest terminal rows beyond `keep` per status."""
+        total = 0
+        for status in (STATUS_SUCCEEDED, STATUS_FAILED, STATUS_DEAD_LETTER,
+                       STATUS_CANCELLED):
+            cur = self.conn.execute(
+                "DELETE FROM queue WHERE status=? AND id NOT IN ("
+                "SELECT id FROM queue WHERE status=? ORDER BY id DESC LIMIT ?)",
+                (status, status, keep))
+            total += cur.rowcount
+        self.conn.commit()
+        return total

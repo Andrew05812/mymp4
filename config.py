@@ -41,6 +41,16 @@ def int_env(name: str, default: int) -> int:
         raise RuntimeError(f"Переменная {name} должна быть целым числом") from exc
 
 
+def float_env(name: str, default: float) -> float:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise RuntimeError(f"Переменная {name} должна быть числом") from exc
+
+
 def optional_env_list(name: str) -> list[str]:
     """Read a comma-separated env var into a list of non-empty trimmed values."""
     raw = os.getenv(name, "")

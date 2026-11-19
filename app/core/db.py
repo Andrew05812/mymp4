@@ -8,7 +8,9 @@ from __future__ import annotations
 import sqlite3
 import time
 
-CURRENT_VERSION = 3
+from app.core import schema_v5
+
+CURRENT_VERSION = 5
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -80,10 +82,55 @@ class Database:
                     "INSERT INTO meta(key,value) VALUES('schema_version','3') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
+            if version < 4:
+                conn.executescript(schema_v5.EVENTS_SQL)
+                conn.executescript(schema_v5.QUEUE_SQL)
+                conn.executescript(schema_v5.RULES_SQL)
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','4') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 5:
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','5') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+
+    # -- generic settings -------------------------------------------------
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return str(row["value"]) if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+        self.conn.commit()
+
+    def all_settings(self) -> dict[str, str]:
+        rows = self.conn.execute("SELECT key, value FROM settings").fetchall()
+        return {str(r["key"]): str(r["value"]) for r in rows}
+
+    # -- admin audit ------------------------------------------------------
+    def audit(self, action: str, *, target: str | None = None,
+              user_id: int | None = None, detail: str | None = None) -> None:
+        self.conn.execute(
+            "INSERT INTO admin_audit(ts, action, target, user_id, detail) VALUES(?,?,?,?,?)",
+            (time.time(), action, target, user_id, detail),
+        )
+        self.conn.commit()
+
+    def recent_audit(self, limit: int = 100) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM admin_audit ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     # -- categories -------------------------------------------------------
     def list_categories(self) -> list[dict]:
@@ -120,6 +167,7 @@ class Database:
 
     def delete_category(self, category_id: int) -> int:
         self.conn.execute("DELETE FROM sources WHERE category_id=?", (category_id,))
+        self.conn.execute("DELETE FROM category_settings WHERE category_id=?", (category_id,))
         cur = self.conn.execute("DELETE FROM categories WHERE id=?", (category_id,))
         self.conn.commit()
         return cur.rowcount

@@ -29,7 +29,8 @@ class ArchiveIn(BaseModel):
 
 
 def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
-                refresher=None, avatar_cache=None):
+                refresher=None, avatar_cache=None, events=None, queue=None,
+                pause_store=None, rule_resolver=None, db_lock=None):
     app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
@@ -134,5 +135,12 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
         @app.get("/")
         def index():
             return FileResponse(root_dir / "index.html")
+
+    if events is not None:
+        from app.api import ops
+        ops.register_ops(app, database=database, auth=auth, tg_client=tg_client,
+                         events=events, queue=queue, pause_store=pause_store,
+                         rule_resolver=rule_resolver, db_lock=db_lock,
+                         source_cache=source_cache, refresher=refresher)
 
     return app
