@@ -2,7 +2,7 @@
 
 Runtime database: `data/data.db` (SQLite, WAL mode). It stays on the mini
 PC and is git-ignored. The schema is managed by `app/core/db.py` with
-versioned, idempotent, transactional migrations. Current version is **5**.
+versioned, idempotent, transactional migrations. Current version is **6**.
 
 ## Core tables (v1-v3)
 
@@ -62,8 +62,8 @@ operations.
 
 On startup `Database` reads `schema_version` and applies missing migrations
 transactionally. v1->v2 renames `channels` to `sources`; v3 adds `archived`;
-v4 adds the reliability tables; v5 adds monitoring indexes. Re-running is a
-no-op. Before a destructive change take a consistent SQLite backup (see
+v4 adds the reliability tables; v5 adds monitoring indexes; v6 adds `operation_id` and
+`delivered_msg_id` for the delivery state machine. Re-running is a no-op. Before a destructive change take a consistent SQLite backup (see
 below) and test on a copy.
 
 ## Backup / restore
