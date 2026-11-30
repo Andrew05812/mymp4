@@ -1,0 +1,229 @@
+"""Deterministic fixture instance of the tg-video Mini App for E2E / visual QA.
+
+The fixture runs the real FastAPI app (app.api.build_app) and the real
+frontend (index.html plus static/*.js) against a throwaway SQLite database
+filled with synthetic data. Auth uses the real TelegramAuth HMAC check but a
+dedicated fixture bot token, so production secrets, the production database
+and the Telegram network are never touched.
+
+Usage from the repository root:
+    .venv/bin/python tests/e2e/fixture_app.py --port 8091 --workdir /tmp/qa340
+    .venv/bin/python tests/e2e/fixture_app.py --print-initdata
+
+Helpers used by visual_qa.py: seed(conn), build_fixture(workdir), init_data().
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import shutil
+import sqlite3
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.api import build_app
+from app.core.auth import TelegramAuth
+from app.core.db import Database
+from app.core.events import EventLog
+from app.core.pause import PauseStore
+from app.core.queue import Queue
+from app.core.rules import RuleResolver
+from app.core.sources import Source, SourceCache, SourceKind
+
+FIXTURE_TOKEN = "1000000001:e2e-visual-qa-token"
+OWNER_ID = 424242100
+
+
+class FakeClient:
+    """Telethon client stand-in: reports connected, performs no network I/O."""
+
+    def is_connected(self) -> bool:
+        return True
+
+
+def init_data(token: str = FIXTURE_TOKEN, owner_id: int = OWNER_ID,
+              auth_date: int | None = None, **extra) -> str:
+    """Build a Telegram-signed initData string for the fixture owner."""
+    auth_date = int(auth_date if auth_date is not None else time.time())
+    user = {"id": owner_id, "first_name": "QA", "last_name": "Fixture",
+            "username": "qa_fixture", "language_code": "ru"}
+    fields = {
+        "auth_date": str(auth_date),
+        "query_id": "AAFqa-fixture-query",
+        "user": json.dumps(user, separators=(",", ":"), ensure_ascii=False),
+    }
+    fields.update(extra)
+    check_string = "\n".join("%s=%s" % (k, v) for k, v in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", token.encode("utf-8"), hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, check_string.encode("utf-8"),
+                              hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+CATEGORIES = [
+    ("Новости", 101, 15),
+    ("Кино", 102, 60),
+    ("Музыка", 103, 0),
+    ("Документалистика", 104, 120),
+]
+
+# id, title, kind, username, members, category index, archived
+SOURCES = [
+    (1001, "ТехноОбзор", SourceKind.CHANNEL, "technoreview", 184500, 0, False),
+    (1002, "КиноНаходки", SourceKind.CHANNEL, "kinonahodki", 92300, 1, False),
+    (1003, "Музыкальный архив", SourceKind.CHANNEL, None, 12045, 2, True),
+    (1004, "Документалки HD", SourceKind.CHANNEL, "docuhd", 48900, 3, False),
+    (1005, "Видеочат Кухня", SourceKind.GROUP, "kitchen_chat", 3412, None, False),
+    (1006, "Очень длинное название канала для проверки переноса строк и обрезки "
+           "текста на узком экране", SourceKind.CHANNEL, "long_name_channel",
+     1204500, 0, False),
+    (1007, "Ретро-клипы", SourceKind.GROUP, "retro_clips", 812, 2, True),
+    (1008, "Природа 4K", SourceKind.CHANNEL, None, 77000, 3, False),
+    (-1009, "Форум: обсуждение видео", SourceKind.GROUP, "video_forum", 5601, None, True),
+    (1010, "Ночные сериалы", SourceKind.CHANNEL, "night_series", 31200, 1, False),
+    (1011, "Соседи: объявления", SourceKind.GROUP, None, 214, None, False),
+    (1012, "Аниме-дайджест", SourceKind.CHANNEL, "anime_digest", 263780, 0, False),
+]
+
+PAUSED = [1008, 1010]
+
+EVENTS = [
+    ("video.delivered", 1001, "ТехноОбзор", 41, "ok", None, "1080p, 42 MB"),
+    ("video.filtered", 1002, "КиноНаходки", 38, "ok", None, "12s < 60s"),
+    ("video.retry", 1002, "КиноНаходки", 39, "error", "FloodWait 120s", None),
+    ("source.access_lost", 1008, "Природа 4K", 40, "error", "private channel", None),
+    ("video.duplicate", 1012, "Аниме-дайджест", 41, "ok", None, "already sent"),
+    ("video.dead_letter", 1010, "Ночные сериалы", 42, "error", "3 attempts", None),
+]
+
+# status, source_id, tg_msg_id, attempts, last_error
+QUEUE_ROWS = [
+    ("pending", 1001, 5001, 0, None),
+    ("pending", 1012, 5002, 0, None),
+    ("processing", 1002, 5003, 1, None),
+    ("sending", 1004, 5004, 2, None),
+    ("retry_wait", 1010, 5005, 2, "FloodWait 120s"),
+    ("dead_letter", 1008, 5006, 3, "3 attempts"),
+    ("delivery_unknown", 1006, 5007, 1, "timeout"),
+    ("succeeded", 1001, 5008, 0, None),
+    ("cancelled", 1011, 5009, 0, None),
+]
+
+
+def seed(conn: sqlite3.Connection) -> Database:
+    """Fill a fresh database with categories, assignments, archive, pauses,
+    events and queue rows covering every UI state."""
+    database = Database(conn)
+    cat_ids = [database.create_category(name, topic, mins)
+               for name, topic, mins in CATEGORIES]
+    for sid, _title, _kind, _user, _members, cat_idx, archived in SOURCES:
+        if cat_idx is not None:
+            database.set_assignment(sid, cat_ids[cat_idx])
+        if archived:
+            database.archive(sid)
+    database.bulk_archive([s[0] for s in SOURCES if s[6]])
+    return database
+
+
+
+
+def seed_queue(conn: sqlite3.Connection) -> None:
+    now = time.time()
+    for status, source_id, msg_id, attempts, err in QUEUE_ROWS:
+        conn.execute(
+            "INSERT INTO queue(source_id, tg_msg_id, media_type, detected_at,"
+            " enqueued_at, attempts, status, last_error, idempotency)"
+            " VALUES(?,?,'video',?,?,?,?,?,?)",
+            (source_id, msg_id, now, now, attempts, status, err,
+             "%s:%s" % (source_id, msg_id)))
+    conn.commit()
+
+
+def seed_events(conn) -> None:
+    log = EventLog(conn)
+    for etype, sid, title, msg_id, status, err, detail in EVENTS:
+        log.record(etype, source_id=sid, source_title=title, tg_msg_id=msg_id,
+                   status=status, error=err, detail=detail,
+                   dest_chat=-100999000111, correlation="fixture")
+
+
+def build_fixture(workdir: Path):
+    """Create the throwaway DB and return the objects the app factory needs."""
+    workdir = Path(workdir)
+    if workdir.exists():
+        shutil.rmtree(workdir)
+    (workdir / "data").mkdir(parents=True)
+    backups = workdir / "backups"
+    backups.mkdir(parents=True)
+
+    conn = sqlite3.connect(workdir / "data" / "data.db",
+                           check_same_thread=False, timeout=30)
+    conn.row_factory = sqlite3.Row
+    database = seed(conn)
+    seed_queue(conn)
+    seed_events(conn)
+    pause_store = PauseStore(conn)
+    for sid in PAUSED:
+        pause_store.pause(sid, reason="fixture")
+    return conn, database, pause_store, backups
+
+
+def make_app(workdir: Path, *, backup_dir: Path | None = None):
+    """Build the real FastAPI app around a fresh fixture database."""
+    conn, database, pause_store, backups = build_fixture(workdir)
+
+    from app.core import backup as backup_mod
+    backup_mod.BACKUP_DIR = backup_dir or backups
+    (backup_mod.BACKUP_DIR / "data-20261125-030000.sqlite3").write_bytes(b"fixture")
+
+    cache = SourceCache(ttl=3600.0)
+    cache.set([Source(id=sid, title=title, kind=kind, username=user, members=mem)
+               for sid, title, kind, user, mem, _c, _a in SOURCES])
+    events = EventLog(conn)
+    queue = Queue(conn, eventlog=events, worker_id="fixture")
+    rules = RuleResolver(conn)
+    app = build_app(database=database, auth=TelegramAuth(FIXTURE_TOKEN, OWNER_ID),
+                     tg_client=FakeClient(), root_dir=ROOT, source_cache=cache,
+                     refresher=None, avatar_cache=None, events=events, queue=queue,
+                     pause_store=pause_store, rule_resolver=rules, db_lock=None)
+
+    from fastapi.responses import HTMLResponse
+    import telegram_mock
+
+    index_html = (ROOT / 'index.html').read_text(encoding='utf-8')
+    sdk_tag = '<script src="https://telegram.org/js/telegram-web-app.js"></script>'
+
+    @app.get('/qa', include_in_schema=False)
+    def qa(theme: str = 'light', initdata: str = ''):
+        js = telegram_mock.mock_js(theme, initdata or init_data())
+        html = index_html.replace(sdk_tag, '<script>' + js + '</script>', 1)
+        return HTMLResponse(html)
+
+    return app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8091)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--workdir", default="/tmp/qa340-fixture")
+    parser.add_argument("--print-initdata", action="store_true")
+    args = parser.parse_args()
+    if args.print_initdata:
+        print(init_data())
+        return
+    import uvicorn
+    app = make_app(Path(args.workdir))
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

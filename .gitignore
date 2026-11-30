@@ -20,3 +20,12 @@ login-qr.png
 .vscode/
 .DS_Store
 Thumbs.db
+
+# QA artifacts: keep curated evidence and reports, not bulk runs
+.qa-out/
+static/qa-preview-*/
+docs/qa/3.4.0/baseline/
+docs/qa/3.4.0/after/
+docs/qa/3.4.0/final/
+docs/qa/3.4.0/v34/
+*.mysw-bak-*

@@ -1,0 +1,2214 @@
+{
+ "generated_at": "2026-11-25T06:46:26",
+ "base": "http://127.0.0.1:8091",
+ "mode": "headless Chromium, emulated Telegram WebApp bridge from /qa",
+ "checks": 204,
+ "failed": 74,
+ "failures": [
+  {
+   "name": "320x568-small/light fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/light touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/light/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/light/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/light/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -89,
+     "right": 12,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 310,
+     "right": 395,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 399,
+     "right": 473,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/light/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -260,
+     "right": -159,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -155,
+     "right": -70,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -66,
+     "right": 18,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/light/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -260,
+     "right": -159,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -155,
+     "right": -70,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -66,
+     "right": 18,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/dark fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/dark touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/dark/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/dark/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/dark/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -89,
+     "right": 12,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 310,
+     "right": 395,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 399,
+     "right": 473,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/dark/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -260,
+     "right": -159,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -155,
+     "right": -70,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -66,
+     "right": 18,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "320x568-small/dark/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -260,
+     "right": -159,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -155,
+     "right": -70,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -66,
+     "right": 18,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/light fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/light touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/light/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/light/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/light/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -49,
+     "right": 52,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 350,
+     "right": 435,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 439,
+     "right": 513,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/light/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -220,
+     "right": -119,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -115,
+     "right": -30,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -26,
+     "right": 58,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/light/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -220,
+     "right": -119,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -115,
+     "right": -30,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -26,
+     "right": 58,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/dark fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/dark touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/dark/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/dark/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/dark/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -49,
+     "right": 52,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 350,
+     "right": 435,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 439,
+     "right": 513,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/dark/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -220,
+     "right": -119,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -115,
+     "right": -30,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -26,
+     "right": 58,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "360x640-android/dark/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -220,
+     "right": -119,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -115,
+     "right": -30,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -26,
+     "right": 58,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/light fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/light touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/light/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/light/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/light/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -34,
+     "right": 67,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 365,
+     "right": 450,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 454,
+     "right": 528,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/light/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -205,
+     "right": -104,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -100,
+     "right": -15,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -11,
+     "right": 73,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/light/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -205,
+     "right": -104,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -100,
+     "right": -15,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -11,
+     "right": 73,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/dark fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/dark touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/dark/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/dark/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/dark/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -34,
+     "right": 67,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 365,
+     "right": 450,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 454,
+     "right": 528,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/dark/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -205,
+     "right": -104,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -100,
+     "right": -15,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -11,
+     "right": 73,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "375x812-iphone/dark/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -205,
+     "right": -104,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -100,
+     "right": -15,
+     "text": "Очередь"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -11,
+     "right": 73,
+     "text": "История"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/light fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/light touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/light/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/light/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/light/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -19,
+     "right": 82,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 380,
+     "right": 465,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 469,
+     "right": 543,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/light/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -190,
+     "right": -89,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -85,
+     "right": -0.0,
+     "text": "Очередь"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/light/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -190,
+     "right": -89,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -85,
+     "right": -0.0,
+     "text": "Очередь"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/dark fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/dark touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/dark/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/dark/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 300,
+     "right": 413,
+     "text": "Мониторинг"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/dark/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -19,
+     "right": 82,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 380,
+     "right": 465,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 469,
+     "right": 543,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/dark/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -190,
+     "right": -89,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -85,
+     "right": -0.0,
+     "text": "Очередь"
+    }
+   ]
+  },
+  {
+   "name": "390x844-iphone14/dark/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -190,
+     "right": -89,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -85,
+     "right": -0.0,
+     "text": "Очередь"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/light fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/light touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/light/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/light/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/light/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/light/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -150,
+     "right": -49,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -45,
+     "right": 40,
+     "text": "Очередь"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/light/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -150,
+     "right": -49,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -45,
+     "right": 40,
+     "text": "Очередь"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/dark fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/dark touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/dark/queue fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/dark/history fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/dark/monitor fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 417,
+     "right": 502,
+     "text": "Правила"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": 506,
+     "right": 580,
+     "text": "Резерв"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/dark/rules fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -150,
+     "right": -49,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -45,
+     "right": 40,
+     "text": "Очередь"
+    }
+   ]
+  },
+  {
+   "name": "430x932-iphone-max/dark/backup fits",
+   "ok": false,
+   "detail": [
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -150,
+     "right": -49,
+     "text": "Источники"
+    },
+    {
+     "tag": "button",
+     "cls": "",
+     "left": -45,
+     "right": 40,
+     "text": "Очередь"
+    }
+   ]
+  },
+  {
+   "name": "768x1024-tablet/light touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "768x1024-tablet/dark touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "1280x800-desktop/light touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  },
+  {
+   "name": "1280x800-desktop/dark touch",
+   "ok": false,
+   "detail": [
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    },
+    {
+     "text": "DIV",
+     "w": 22,
+     "h": 22
+    }
+   ]
+  }
+ ],
+ "console": [
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined",
+  "pageerror s is not defined"
+ ],
+ "shots": [
+  "320x568-small/light/sources.png",
+  "320x568-small/light/tab-queue.png",
+  "320x568-small/light/tab-history.png",
+  "320x568-small/light/tab-monitor.png",
+  "320x568-small/light/tab-rules.png",
+  "320x568-small/light/tab-backup.png",
+  "320x568-small/dark/sources.png",
+  "320x568-small/dark/tab-queue.png",
+  "320x568-small/dark/tab-history.png",
+  "320x568-small/dark/tab-monitor.png",
+  "320x568-small/dark/tab-rules.png",
+  "320x568-small/dark/tab-backup.png",
+  "360x640-android/light/sources.png",
+  "360x640-android/light/tab-queue.png",
+  "360x640-android/light/tab-history.png",
+  "360x640-android/light/tab-monitor.png",
+  "360x640-android/light/tab-rules.png",
+  "360x640-android/light/tab-backup.png",
+  "360x640-android/dark/sources.png",
+  "360x640-android/dark/tab-queue.png",
+  "360x640-android/dark/tab-history.png",
+  "360x640-android/dark/tab-monitor.png",
+  "360x640-android/dark/tab-rules.png",
+  "360x640-android/dark/tab-backup.png",
+  "375x812-iphone/light/sources.png",
+  "375x812-iphone/light/tab-queue.png",
+  "375x812-iphone/light/tab-history.png",
+  "375x812-iphone/light/tab-monitor.png",
+  "375x812-iphone/light/tab-rules.png",
+  "375x812-iphone/light/tab-backup.png",
+  "375x812-iphone/dark/sources.png",
+  "375x812-iphone/dark/tab-queue.png",
+  "375x812-iphone/dark/tab-history.png",
+  "375x812-iphone/dark/tab-monitor.png",
+  "375x812-iphone/dark/tab-rules.png",
+  "375x812-iphone/dark/tab-backup.png",
+  "390x844-iphone14/light/sources.png",
+  "390x844-iphone14/light/tab-queue.png",
+  "390x844-iphone14/light/tab-history.png",
+  "390x844-iphone14/light/tab-monitor.png",
+  "390x844-iphone14/light/tab-rules.png",
+  "390x844-iphone14/light/tab-backup.png",
+  "390x844-iphone14/dark/sources.png",
+  "390x844-iphone14/dark/tab-queue.png",
+  "390x844-iphone14/dark/tab-history.png",
+  "390x844-iphone14/dark/tab-monitor.png",
+  "390x844-iphone14/dark/tab-rules.png",
+  "390x844-iphone14/dark/tab-backup.png",
+  "430x932-iphone-max/light/sources.png",
+  "430x932-iphone-max/light/tab-queue.png",
+  "430x932-iphone-max/light/tab-history.png",
+  "430x932-iphone-max/light/tab-monitor.png",
+  "430x932-iphone-max/light/tab-rules.png",
+  "430x932-iphone-max/light/tab-backup.png",
+  "430x932-iphone-max/dark/sources.png",
+  "430x932-iphone-max/dark/tab-queue.png",
+  "430x932-iphone-max/dark/tab-history.png",
+  "430x932-iphone-max/dark/tab-monitor.png",
+  "430x932-iphone-max/dark/tab-rules.png",
+  "430x932-iphone-max/dark/tab-backup.png",
+  "768x1024-tablet/light/sources.png",
+  "768x1024-tablet/light/tab-queue.png",
+  "768x1024-tablet/light/tab-history.png",
+  "768x1024-tablet/light/tab-monitor.png",
+  "768x1024-tablet/light/tab-rules.png",
+  "768x1024-tablet/light/tab-backup.png",
+  "768x1024-tablet/dark/sources.png",
+  "768x1024-tablet/dark/tab-queue.png",
+  "768x1024-tablet/dark/tab-history.png",
+  "768x1024-tablet/dark/tab-monitor.png",
+  "768x1024-tablet/dark/tab-rules.png",
+  "768x1024-tablet/dark/tab-backup.png",
+  "1280x800-desktop/light/sources.png",
+  "1280x800-desktop/light/tab-queue.png",
+  "1280x800-desktop/light/tab-history.png",
+  "1280x800-desktop/light/tab-monitor.png",
+  "1280x800-desktop/light/tab-rules.png",
+  "1280x800-desktop/light/tab-backup.png",
+  "1280x800-desktop/dark/sources.png",
+  "1280x800-desktop/dark/tab-queue.png",
+  "1280x800-desktop/dark/tab-history.png",
+  "1280x800-desktop/dark/tab-monitor.png",
+  "1280x800-desktop/dark/tab-rules.png",
+  "1280x800-desktop/dark/tab-backup.png",
+  "390x844-flow/light/01-sources.png",
+  "390x844-flow/light/02-search.png",
+  "390x844-flow/light/03-filter-groups.png",
+  "390x844-flow/light/04-bulkbar.png",
+  "390x844-flow/light/05-archive.png"
+ ]
+}
