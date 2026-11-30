@@ -1,0 +1,11 @@
+# tg-video-proxy - reference source for the published Mini App proxy.
+# Deploy with: npx wrangler deploy
+name = "tg-video-proxy"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+workers_dev = true
+
+# Public upstream (Tailscale Funnel). Not a secret: the Mini App enforces
+# Telegram initData auth itself on every API call.
+[vars]
+TARGET = "https://mysw.taildbba3c.ts.net"
