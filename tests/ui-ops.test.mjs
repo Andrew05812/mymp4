@@ -6,10 +6,16 @@ const els = {};
 globalThis.api = async () => ({ rules: {} });
 
 function makeEl() {
-  return { innerHTML: '', textContent: '', style: {}, dataset: {}, value: '',
-    addEventListener: () => {}, querySelectorAll: () => [],
-    classList: { toggle: () => {}, add: () => {}, remove: () => {} } };
+  return {
+    innerHTML: '', textContent: '', hidden: false,
+    style: {}, dataset: {}, value: '', type: '',
+    addEventListener: () => {},
+    querySelectorAll: () => [],
+    classList: { toggle: () => {}, add: () => {}, remove: () => {} },
+    setAttribute: () => {},
+  };
 }
+
 globalThis.document = {
   addEventListener: () => {},
   getElementById: (id) => {
@@ -19,36 +25,117 @@ globalThis.document = {
 };
 
 const mod = await import('../static/ui-ops.js');
-// ui-ops.js is CJS; re-expose through its exports
 const u = mod.default || mod;
 
-test('queue render shows counts and actions', () => {
-  const data = { counts: { pending: 2, processing: 1, succeeded: 5, retry_wait: 1, dead_letter: 1, cancelled: 0 }, paused: false, items: [{ id: 3, source_id: -100, tg_msg_id: 4, status: 'pending', attempts: 1, last_error: null }] };
-  u.tgvRenderQueue(data);
-  assert.match(els['ops-queue'].innerHTML, /2/);
-  assert.match(els['ops-queue'].innerHTML, /dead-letter/);
-  assert.match(els['ops-queue'].innerHTML, /data-retry="3"/);
+const QUEUE = {
+  counts: {
+    pending: 2, processing: 1, sending: 1, retry_wait: 1, succeeded: 5,
+    delivery_unknown: 1, dead_letter: 1, failed: 0, cancelled: 3,
+  },
+  paused: false,
+  items: [
+    { id: 3, source_id: -100, tg_msg_id: 4, status: 'pending', attempts: 1, last_error: null },
+    { id: 4, source_id: -100, tg_msg_id: 5, status: 'delivery_unknown', attempts: 2, last_error: '<timeout>' },
+  ],
+};
+
+test('queue render uses Russian labels and shows every state', () => {
+  u.tgvRenderQueue(QUEUE);
+  const html = els['ops-queue'].innerHTML;
+  assert.match(html, /В очереди/);
+  assert.match(html, /Очередь/);
+  assert.match(html, /неясно/);
+  assert.match(html, /отправлено/);
+  assert.match(html, /Технические детали/);
+  assert.doesNotMatch(html, /undefined/);
+  assert.doesNotMatch(html, /dead-letter/);
 });
 
-test('history render escapes and lists events', () => {
-  const data = { total: 1, items: [{ etype: 'video.delivered', status: 'delivered', ts: 1700000000, source_title: '<Chan>', detail: 'ok' }] };
+test('queue render keeps actions wired and escapes errors', () => {
+  u.tgvRenderQueue(QUEUE);
+  const html = els['ops-queue'].innerHTML;
+  assert.match(html, /data-retry="3"/);
+  assert.match(html, /data-cancel="3"/);
+  assert.match(html, /data-verify="4"/);
+  assert.ok(!html.includes('<timeout>'));
+  assert.match(html, /&lt;timeout&gt;/);
+});
+
+test('queue render reports an empty queue', () => {
+  u.tgvRenderQueue({ counts: {}, paused: true, items: [] });
+  const html = els['ops-queue'].innerHTML;
+  assert.match(html, /пауза/);
+  assert.match(html, /Очередь пуста/);
+});
+
+test('event labels are translated with a readable fallback', () => {
+  assert.equal(u.tgvEventLabel('video.delivered'), 'Видео доставлено');
+  assert.equal(u.tgvEventLabel('source.access_lost'), 'Нет доступа к источнику');
+  assert.equal(u.tgvEventLabel('video.some_new_thing'), 'Видео · some new thing');
+});
+
+test('history render escapes titles and keeps the raw code', () => {
+  const data = {
+    total: 1,
+    items: [{
+      etype: 'video.delivered', status: 'ok', ts: 1700000000,
+      source_title: '<Chan>', detail: 'ok',
+    }],
+  };
   u.tgvRenderHistory(data);
-  assert.match(els['ops-history'].innerHTML, /video\.delivered/);
-  assert.ok(!els['ops-history'].innerHTML.includes('<Chan>'));
+  const html = els['ops-history'].innerHTML;
+  assert.match(html, /Видео доставлено/);
+  assert.match(html, /video\.delivered/);
+  assert.ok(!html.includes('<Chan>'));
+  assert.match(html, /История \(1\)/);
+  assert.match(html, /Видео отправлено в тему/);
+  assert.match(html, /Технические детали/);
 });
 
-test('monitor render shows source stats', () => {
-  const data = { sources: { active: 4, assigned: 4, archived: 1, paused: 2 }, queue: { pending: 3 }, categories: 2 };
+test('monitor render shows localized health and counters', () => {
+  const data = {
+    sources: {
+      by_status: { active: 1, quiet: 1, archived: 2, paused: 1 },
+      health: [
+        { id: 1, title: 'A', status: 'quiet', videos_24h: 0, delivered_24h: 0, errors_24h: 0 },
+        { id: 2, title: 'B', status: 'active', videos_24h: 3, delivered_24h: 3, errors_24h: 0,  },
+      ],
+    },
+    queue: { pending: 4 },
+    categories: 5,
+  };
   u.tgvRenderMonitor(data);
-  assert.match(els['ops-monitor'].innerHTML, /активные/);
-  assert.match(els['ops-monitor'].innerHTML, /категорий/);
+  const html = els['ops-monitor'].innerHTML;
+  assert.match(html, /активные/);
+  assert.match(html, /категорий/);
+  assert.match(html, /активен/);
+  assert.match(html, /без уведомлений/);
+  assert.doesNotMatch(html, /undefined/);
+  assert.match(html, /за 24 ч/);
 });
 
-test('rules editor renders scope selector', async () => {
+test('backup render formats size and integrity', () => {
+  u.tgvRenderBackup({
+    backup_dir: '/backups', count: 1,
+    latest: { name: 'data-1.sqlite3', size: 2048, mtime: 1700000000 },
+    last_integrity: 'ok',
+    disk: { free: 1048576, total: 2097152 },
+  });
+  const html = els['ops-backup'].innerHTML;
+  assert.match(html, /data-1\.sqlite3/);
+  assert.match(html, /2\.0 КБ/);
+  assert.match(html, /в порядке/);
+  assert.match(html, /data-backupcreate/);
+});
+
+test('rules editor renders scope selector and content types', async () => {
   const state = { categories: [{ id: 1, name: 'C1' }], sources: [{ id: -100, title: 'Chan' }] };
   u.tgvRenderRules(state);
   assert.match(els['ops-rules'].innerHTML, /Правила обработки/);
   assert.match(els['ops-rules'].innerHTML, /ruleScope/);
   await Promise.resolve();
+  await Promise.resolve();
   assert.match(els['ruleForm'].innerHTML, /Типы контента/);
+  assert.match(els['ruleForm'].innerHTML, /Включать/);
+  assert.match(els['ruleForm'].innerHTML, /Исключать/);
 });

@@ -1,219 +1,521 @@
-// Ops views for tg-video: queue, history, monitoring, backup.
-// Loaded by index.html. Fetches the new /api/* endpoints.
+// tg-video 3.4.0 - operations screens: queue, history, monitoring, backups and
+// the rules editor. All user-facing text is Russian; raw API codes are kept as
+// small technical hints so a screen can be traced back to a log line.
 'use strict';
 
-var tgv = tgv || {};
+var TGV_QUEUE_LABEL = {
+  pending: 'В очереди',
+  processing: 'Обработка',
+  sending: 'Отправка',
+  retry_wait: 'Ждёт повтора',
+  delivery_unknown: 'Доставка неясна',
+  dead_letter: 'Не доставлено',
+  succeeded: 'Отправлено',
+  cancelled: 'Отменено',
+  failed: 'Ошибка'
+};
+
+var TGV_QUEUE_TONE = {
+  pending: 'muted',
+  processing: 'warn',
+  sending: 'warn',
+  retry_wait: 'warn',
+  delivery_unknown: 'bad',
+  dead_letter: 'bad',
+  failed: 'bad',
+  succeeded: 'ok',
+  cancelled: 'muted'
+};
+
+var TGV_EVENT_LABEL = {
+  'video.found': 'Найдено видео',
+  'video.enqueued': 'Видео в очереди',
+  'video.processed': 'Видео обработано',
+  'video.delivered': 'Видео доставлено',
+  'video.delivery_failed': 'Ошибка доставки',
+  'video.retry': 'Повтор отправки',
+  'video.retried': 'Повтор отправки',
+  'video.filtered': 'Отфильтровано',
+  'video.duplicate': 'Дубликат пропущен',
+  'video.dead_letter': 'Видео потеряно',
+  'source.access_lost': 'Нет доступа к источнику',
+  'source.paused': 'Источник на паузе',
+  'source.resumed': 'Источник возобновлён',
+  'source.archived': 'Источник в архиве',
+  'source.restored': 'Источник восстановлен',
+  'source.assigned': 'Назначена категория',
+  'queue.paused': 'Очередь на паузе',
+  'queue.resumed': 'Очередь возобновлена',
+  'telegram.error': 'Ошибка Telegram',
+  'telegram.connected': 'Telegram подключён',
+  'source.added': 'Источник добавлен',
+  'source.discovered': 'Найден источник',
+  'source.error': 'Ошибка источника',
+  'source.recategorized': 'Категория изменена',
+  'source.unassigned': 'Категория снята',
+  'video.accepted': 'Видео принято',
+  'video.processing': 'Идёт обработка',
+  'video.cancelled': 'Отправка отменена',
+  'queue.recovered': 'Очередь восстановлена',
+  'backup.created': 'Создана резервная копия',
+  'backup.create': 'Создана резервная копия',
+  'backup.restored': 'База восстановлена',
+  'admin.action': 'Действие администратора',
+  'ai.analysis': 'ИИ-анализ',
+  'settings.update': 'Изменены настройки'
+};
+
+var TGV_EVENT_TONE = {
+  'video.dead_letter': 'bad',
+  'video.delivery_failed': 'bad',
+  'source.access_lost': 'bad',
+  'source.error': 'bad',
+  'telegram.error': 'bad',
+  'video.retry': 'warn',
+  'video.cancelled': 'warn',
+  'queue.paused': 'warn',
+  'video.delivered': 'ok',
+  'video.processed': 'ok',
+  'backup.created': 'ok',
+  'backup.create': 'ok',
+  'queue.resumed': 'ok',
+  'queue.recovered': 'ok'
+};
+
+var TGV_EVENT_HINT = {
+  'video.delivered': 'Видео отправлено в тему.',
+  'video.dead_letter': 'Отправка не удалась после всех попыток. Задача осталась в очереди.',
+  'video.delivery_failed': 'Telegram отклонил отправку. Проверьте источник и права.',
+  'video.retry': 'Отправка отложена и будет повторена автоматически.',
+  'video.duplicate': 'Это видео уже было отправлено раньше.',
+  'video.filtered': 'Видео не прошло правила обработки.',
+  'video.delivered': 'Видео отправлено в тему.',
+  'source.access_lost': 'Канал больше не отвечает. Проверьте доступ и права аккаунта.',
+  'source.error': 'Ошибка при обращении к источнику.',
+  'telegram.error': 'Сбой соединения с Telegram.',
+  'queue.paused': 'Новые видео не отправляются.',
+  'queue.resumed': 'Отправка видео возобновлена.',
+  'queue.recovered': 'Зависшие задачи возвращены в работу.',
+  'backup.created': 'Копия создана и проверена.',
+  'backup.create': 'Копия создана и проверена.'
+};
+
+var TGV_SCOPE_LABEL = {
+  video: 'Видео',
+  source: 'Источник',
+  queue: 'Очередь',
+  telegram: 'Telegram',
+  backup: 'Резерв',
+  settings: 'Настройки'
+};
+
+// Source health states from app/core/monitoring.py
+var TGV_MON = {
+  active: { label: 'активен', tone: 'ok' },
+  quiet: { label: 'без уведомлений', tone: 'muted' },
+  paused: { label: 'на паузе', tone: 'warn' },
+  archived: { label: 'в архиве', tone: 'muted' },
+  access_lost: { label: 'нет доступа', tone: 'bad' },
+  error: { label: 'ошибка', tone: 'bad' },
+  unknown: { label: 'неизвестно', tone: 'muted' }
+};
+
+var TGV_MON_ORDER = ['error', 'access_lost', 'paused', 'active', 'quiet',
+  'unknown', 'archived'];
 
 function tgvEsc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g,
-    function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+function tgvPlural(n, one, few, many) {
+  var m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
 }
 
 function tgvFmt(ts) {
   if (!ts) return '—';
   var d = new Date(ts * 1000);
-  return d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  if (isNaN(d.getTime())) return '—';
+  var out = d.toLocaleString('ru-RU', {
+    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
+  });
+  return out.replace(',', ' ·');
 }
 
-function tgvHdr(label) {
-  return '<div style="display:flex;align-items:center;gap:8px;margin:14px 0 6px"><b>' +
-    tgvEsc(label) + '</b><button class="ghost" style="margin-left:auto" data-oprefresh>⟳</button></div>';
+function tgvSize(bytes) {
+  var n = Number(bytes);
+  if (!isFinite(n) || n <= 0) return '0 Б';
+  if (n < 1024) return n + ' Б';
+  if (n < 1048576) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' КБ';
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' МБ';
+  return (n / 1073741824).toFixed(2) + ' ГБ';
 }
 
-// ---- queue ----
+function tgvPill(text, tone) {
+  var t = tone || 'muted';
+  return '<span class="pill ' + t + '"><span class="dot ' + t + '"></span>' +
+    tgvEsc(text) + '</span>';
+}
+
+function tgvEventLabel(etype) {
+  var code = String(etype == null ? '' : etype);
+  if (TGV_EVENT_LABEL[code]) return TGV_EVENT_LABEL[code];
+  var parts = code.split('.');
+  var scope = TGV_SCOPE_LABEL[parts[0]] || parts[0] || 'Событие';
+  var action = String(parts[1] || '').replace(/_/g, ' ');
+  return action ? scope + ' · ' + action : scope;
+}
+
+function tgvEventHint(etype) {
+  return TGV_EVENT_HINT[String(etype == null ? '' : etype)] || '';
+}
+
+function tgvEventTone(etype, status) {
+  if (String(status) === 'error') return 'bad';
+  return TGV_EVENT_TONE[String(etype)] || 'muted';
+}
+
+function tgvHumanLine(value) {
+  var s = String(value == null ? '' : value).trim();
+  var m;
+  if (!s) return '';
+  if ((m = s.match(/^(\d+)\s+attempts?$/i))) return 'Попыток: ' + m[1];
+  if (/^private channel$/i.test(s)) return 'Закрытый канал';
+  if ((m = s.match(/^FloodWait\s+(\d+)/i))) return 'Лимит Telegram: повтор через ' + m[1] + ' с';
+  if ((m = s.match(/^(\d+)\s*s\s*<\s*(\d+)\s*s$/i))) {
+    return 'Длительность ' + m[1] + ' с меньше минимума ' + m[2] + ' с';
+  }
+  if ((m = s.match(/^(\d+)\s*s\s*>\s*(\d+)\s*s$/i))) {
+    return 'Длительность ' + m[1] + ' с больше максимума ' + m[2] + ' с';
+  }
+  return '';
+}
+
+function tgvQueueLabel(status) {
+  var key = String(status == null ? '' : status);
+  return TGV_QUEUE_LABEL[key] || key.replace(/_/g, ' ');
+}
+
+function tgvQueueTone(status) {
+  return TGV_QUEUE_TONE[String(status == null ? '' : status)] || 'muted';
+}
+
+function tgvMon(status) {
+  return TGV_MON[String(status == null ? '' : status)] || { label: String(status || 'неизвестно'), tone: 'muted' };
+}
+
+function tgvSkeleton(rows) {
+  if (typeof window !== 'undefined' && window.tgvUI && tgvUI.skeleton) {
+    return tgvUI.skeleton(rows || 3);
+  }
+  return '<div class="empty">Загрузка…</div>';
+}
+
+function tgvEmpty(text) {
+  return '<div class="empty">' + tgvEsc(text) + '</div>';
+}
+
+function tgvPaneHead(paneId, title) {
+  return '<div class="panehead"><b>' + tgvEsc(title) + '</b>' +
+    '<button type="button" class="iconbtn" data-oprefresh="' + paneId +
+    '" aria-label="Обновить раздел" title="Обновить">⟳</button></div>';
+}
+// -- queue -----------------------------------------------------------------
+function tgvStat(value, label, hint) {
+  return '<div class="stat"' + (hint ? ' title="' + tgvEsc(hint) + '"' : '') +
+    '><div class="n">' + tgvEsc(value == null ? 0 : value) +
+    '</div><div class="l">' + tgvEsc(label) + '</div></div>';
+}
+
+function tgvQueueRow(t) {
+  var status = String(t.status || '');
+  var retryable = status !== 'succeeded' && status !== 'cancelled' &&
+    status !== 'processing' && status !== 'sending' && status !== 'delivery_unknown';
+  var cancellable = status === 'pending' || status === 'retry_wait';
+  var act = '';
+  if (retryable) {
+    act += '<button type="button" class="ghost" data-retry="' + t.id + '">Повторить</button>';
+  }
+  if (status === 'delivery_unknown') {
+    act += '<button type="button" class="ghost" data-verify="' + t.id + '">Отправить ещё раз</button>';
+  }
+  if (cancellable) {
+    act += '<button type="button" class="ghost" data-cancel="' + t.id + '">Отменить</button>';
+  }
+  var err = t.last_error
+    ? '<div class="qerr">' + tgvEsc(tgvHumanLine(t.last_error) || t.last_error) + '</div>' : '';
+  var tries = t.attempts == null ? 0 : t.attempts;
+  return '<article class="qrow" data-testid="queue-row">' +
+    '<div class="qtop">' +
+    '<span class="qid">#' + tgvEsc(t.id) + '</span>' +
+    '<span class="pill ' + tgvQueueTone(status) + '">' +
+    tgvEsc(tgvQueueLabel(status)) + '</span></div>' +
+    '<div class="qsub">источник ' + tgvEsc(t.source_id) +
+    ' · сообщение ' + tgvEsc(t.tg_msg_id) +
+    ' · попыток ' + tgvEsc(tries) + '</div>' + err +
+    (act ? '<div class="qact">' + act + '</div>' : '') +
+    '<details class="hmore"><summary>Технические детали</summary>' +
+    '<div class="hcode">статус: ' + tgvEsc(status) + '</div></details>' +
+    '</article>';
+}
+
 function tgvRenderQueue(d) {
-  var c = d.counts;
-  var cards =
-    '<div class="statgrid">' +
-    '<div class="stat"><div class="n">' + c.pending + '</div><div class="l">в очереди</div></div>' +
-    '<div class="stat"><div class="n">' + c.processing + '</div><div class="l">обработка</div></div>' +
-    '<div class="stat"><div class="n">' + c.succeeded + '</div><div class="l">успешно</div></div>' +
-    '<div class="stat"><div class="n">' + c.retry_wait + '</div><div class="l">повторы</div></div>' +
-    '<div class="stat"><div class="n">' + c.sending + '</div><div class="l">отправка</div></div>' +
-    '<div class="stat"><div class="n">' + c.dead_letter + '</div><div class="l">dead-letter</div></div>' +
-    '<div class="stat"><div class="n">' + c.unknown + '</div><div class="l">доставка?</div></div>' +
-    '<div class="stat"><div class="n">' + c.cancelled + '</div><div class="l">отменено</div></div>' +
+  d = d || {};
+  var c = d.counts || {};
+  var items = d.items || [];
+  var stats = '<div class="statgrid">' +
+    tgvStat(c.pending, 'в очереди') +
+    tgvStat(c.processing, 'обработка') +
+    tgvStat(c.sending, 'отправка') +
+    tgvStat(c.retry_wait, 'ждут', 'Задачи ждут следующей попытки') +
+    tgvStat(c.delivery_unknown, 'неясно', 'Доставка не подтверждена Telegram') +
+    tgvStat(c.succeeded, 'отправлено') +
+    tgvStat(c.dead_letter, 'потеряно') +
+    tgvStat(c.cancelled, 'отменено') +
     '</div>';
-  var paus = d.paused ? '<span class="pill bad"><span class="dot bad"></span>пауза</span>' :
-    '<span class="pill ok"><span class="dot ok"></span>активна</span>';
-  var rows = d.items.map(function (t) {
-    return '<div class="card" style="margin:6px 0">' +
-      '<div><b>#' + t.id + '</b> · ' + tgvEsc(t.source_id) + '/' + tgvEsc(t.tg_msg_id) +
-      ' <span class="badge cat">' + tgvEsc(t.status) + '</span>' +
-      '<span style="float:right;color:var(--hint);font-size:12px">поп. ' + t.attempts + '</span></div>' +
-      (t.last_error ? '<div style="color:var(--dest);font-size:12px;margin-top:4px">' + tgvEsc(t.last_error) + '</div>' : '') +
-      '<div class="act" style="margin-top:8px">' +
-      '<button class="ghost" data-retry="' + t.id + '">повтор</button>' +
-      (t.status === 'delivery_unknown'
-        ? '<button class="danger" data-verify="' + t.id + '">проверить и повтор</button>'
-        : '<button class="ghost" data-cancel="' + t.id + '">отмена</button>') +
-      '</div></div>';
-  }).join('');
-  document.getElementById('ops-queue').innerHTML = tgvHdr('Очередь') + paus + cards +
-    '<div class="toolbar"><button class="ghost" data-qpause>' +
-    (d.paused ? '▶ продолжить' : '⏸ пауза') + '</button>' +
-    '<button class="danger" data-qretryall>повторить ошибки</button></div>' + rows;
+  var state = d.paused
+    ? '<div class="statrow">' + tgvPill('пауза', 'bad') +
+      '<span>Новые видео не отправляются, пока очередь на паузе</span></div>'
+    : '<div class="statrow">' + tgvPill('активна', 'ok') +
+      '<span>Очередь отправляет видео автоматически</span></div>';
+  var rows = items.map(tgvQueueRow).join('');
+  if (!rows) rows = tgvEmpty('Очередь пуста. Новые видео появятся здесь автоматически.');
+  var actions = '<div class="toolbar">' +
+    '<button type="button" class="ghost" data-qpause="' + (d.paused ? 'resume' : 'pause') + '">' +
+    (d.paused ? 'Возобновить очередь' : 'Приостановить очередь') + '</button>' +
+    (c.dead_letter || c.failed
+      ? '<button type="button" class="ghost" data-qretryall>Повторить ошибки (' +
+        ((c.dead_letter || 0) + (c.failed || 0)) + ')</button>'
+      : '') +
+    '</div>';
+  document.getElementById('ops-queue').innerHTML =
+    tgvPaneHead('queue', 'Очередь') + state + stats + actions + rows;
 }
 
-// ---- history ----
+// -- history ---------------------------------------------------------------
+function tgvHistoryRow(e) {
+  var tone = tgvEventTone(e.etype, e.status);
+  var hint = tgvEventHint(e.etype);
+  var human = tgvHumanLine(e.detail) || tgvHumanLine(e.error);
+  var raw = '';
+  if (e.detail) raw += '<div class="hdetail">' + tgvEsc(e.detail) + '</div>';
+  if (e.error) raw += '<div class="herror">' + tgvEsc(e.error) + '</div>';
+  if (e.etype) raw += '<div class="hcode">' + tgvEsc(e.etype) + '</div>';
+  var details = raw
+    ? '<details class="hmore"><summary>Технические детали</summary>' + raw + '</details>'
+    : '';
+  return '<article class="hrow" data-testid="history-row">' +
+    '<div class="htop"><span class="pill ' + tone + '"><span class="dot ' + tone +
+    '"></span>' + tgvEsc(tgvEventLabel(e.etype)) + '</span>' +
+    '<span class="htime">' + tgvFmt(e.ts) + '</span></div>' +
+    (e.source_title ? '<div class="htitle">' + tgvEsc(e.source_title) + '</div>' : '') +
+    (hint ? '<div class="hint">' + tgvEsc(hint) + '</div>' : '') +
+    (human ? '<div class="hdetail">' + tgvEsc(human) + '</div>' : '') +
+    details +
+    '</article>';
+}
+
 function tgvRenderHistory(d) {
-  var rows = d.items.map(function (e) {
-    var isBad = e.status === 'error' || /error|failed|dead_letter/.test(e.etype || '');
-    var badge = isBad ? 'bad' : 'ok';
-    return '<div class="card" style="margin:6px 0;padding:10px">' +
-      '<div style="display:flex;gap:8px;align-items:center">' +
-      '<span class="pill ' + badge + '"><span class="dot ' + badge + '"></span>' +
-      tgvEsc(e.etype) + '</span>' +
-      '<span style="color:var(--hint);font-size:12px;margin-left:auto">' + tgvFmt(e.ts) + '</span></div>' +
-      (e.source_title ? '<div style="margin-top:6px;font-weight:600">' + tgvEsc(e.source_title) + '</div>' : '') +
-      (e.detail ? '<div style="color:var(--hint);font-size:12px;margin-top:2px">' + tgvEsc(e.detail) + '</div>' : '') +
-      (e.error ? '<div style="color:var(--dest);font-size:12px">' + tgvEsc(e.error) + '</div>' : '') +
-      '</div>';
-  }).join('');
-  document.getElementById('ops-history').innerHTML =
-    tgvHdr('История (' + d.total + ')') +
-    (rows ? rows : '<div class="empty">Событий пока нет</div>');
+  d = d || {};
+  var items = d.items || [];
+  var rows = items.map(tgvHistoryRow).join('');
+  var shown = items.length;
+  var counter = 'История (' + (d.total != null ? d.total : shown) + ')';
+  if (d.total != null && d.total > shown) {
+    counter += ' <span class="muted small">· последние ' + shown + '</span>';
+  }
+  document.getElementById('ops-history').innerHTML = tgvPaneHead('history', counter) +
+    (rows || tgvEmpty('Событий пока нет. Они появятся после первого видео.'));
+}
+// -- monitoring ------------------------------------------------------------
+function tgvMonRow(h) {
+  var info = tgvMon(h.status);
+  var cat = h.category ? '<span class="badge cat">' + tgvEsc(h.category) + '</span>' : '';
+  return '<article class="mrow" data-testid="monitor-row">' +
+    '<div class="mtop"><span class="mtitle">' + tgvEsc(h.title) + '</span>' +
+    '<span class="pill ' + info.tone + '"><span class="dot ' + info.tone + '"></span>' +
+    tgvEsc(info.label) + '</span></div>' +
+    '<div class="mstats">за 24 ч · видео ' + tgvEsc(h.videos_24h == null ? 0 : h.videos_24h) +
+    ' · доставлено ' + tgvEsc(h.delivered_24h == null ? 0 : h.delivered_24h) +
+    ' · ошибок ' + tgvEsc(h.errors_24h == null ? 0 : h.errors_24h) +
+    (cat ? ' ' + cat : '') + '</div></article>';
 }
 
-// ---- monitoring ----
 function tgvRenderMonitor(d) {
-  var s = d.sources;
+  d = d || {};
+  var s = d.sources || {};
   var b = s.by_status || {};
-  var health = s.health || [];
-  var badge = function (st) {
-    var map = { active: 'ok', quiet: 'ok', paused: 'bad', archived: 'bad',
-                access_lost: 'bad', error: 'bad', unknown: 'bad' };
-    var cls = map[st] || 'bad';
-    return '<span class="pill ' + cls + '"><span class="dot ' + cls + '"></span>' +
-      tgvEsc(st) + '</span>';
+  var health = (s.health || []).slice();
+  var rank = function (h) {
+    var i = TGV_MON_ORDER.indexOf(String(h.status));
+    return i === -1 ? TGV_MON_ORDER.length : i;
   };
-  var rows = health.map(function (h) {
-    return '<div class="card" style="margin:6px 0;padding:10px">' +
-      '<div style="display:flex;align-items:center;gap:8px">' +
-      '<b style="min-width:0;overflow-wrap:anywhere">' + tgvEsc(h.title) + '</b>' +
-      '<span style="margin-left:auto">' + badge(h.status) + '</span></div>' +
-      '<div style="color:var(--hint);font-size:12px;margin-top:4px">' +
-      'сообщ.24ч: ' + h.messages_24h + ' · видео: ' + h.videos_24h +
-      ' · доставок: ' + h.delivered_24h + ' · ошибок: ' + h.errors_24h +
-      (h.category ? ' · ' + tgvEsc(h.category) : '') + '</div>' +
-      '</div>';
-  }).join('');
+  health.sort(function (a, b2) {
+    return rank(a) - rank(b2) ||
+      String(a.title).localeCompare(String(b2.title), 'ru');
+  });
+  var rows = health.map(tgvMonRow).join('');
+  var queuePending = (d.queue && d.queue.pending != null) ? d.queue.pending : 0;
   document.getElementById('ops-monitor').innerHTML =
-    tgvHdr('Мониторинг') +
+    tgvPaneHead('monitor', 'Мониторинг') +
     '<div class="statgrid">' +
-    '<div class="stat"><div class="n">' + (b.active || 0) + '</div><div class="l">активные</div></div>' +
-    '<div class="stat"><div class="n">' + (b.paused || 0) + '</div><div class="l">на паузе</div></div>' +
-    '<div class="stat"><div class="n">' + (b.archived || 0) + '</div><div class="l">в архиве</div></div>' +
-    '<div class="stat"><div class="n">' + (b.access_lost || 0) + '</div><div class="l">нет доступа</div></div>' +
-    '<div class="stat"><div class="n">' + d.queue.pending + '</div><div class="l">в очереди</div></div>' +
-    '<div class="stat"><div class="n">' + d.categories + '</div><div class="l">категорий</div></div>' +
-    '</div>' + (rows || '<div class="empty">Нет источников</div>');
+    tgvStat(b.active || 0, 'активные') +
+    tgvStat(b.paused || 0, 'на паузе') +
+    tgvStat(b.archived || 0, 'в архиве') +
+    tgvStat(b.access_lost || 0, 'нет доступа') +
+    tgvStat(queuePending, 'в очереди') +
+    tgvStat(d.categories || 0, 'категорий') +
+    '</div>' +
+    (rows || tgvEmpty('Нет источников: сначала добавьте канал или группу.'));
 }
 
-// ---- backup ----
+// -- backups ---------------------------------------------------------------
+function tgvIntegrity(text) {
+  if (text == null || text === '') return { label: 'не проверялась', tone: 'muted' };
+  if (text === 'ok') return { label: 'в порядке', tone: 'ok' };
+  if (/not a database|corrupt|disk image/i.test(text)) {
+    return { label: 'копия повреждена', tone: 'bad' };
+  }
+  return { label: 'проверка не удалась', tone: 'bad' };
+}
+
 function tgvRenderBackup(d) {
-  var rows = d.latest ? '<div class="card"><b>Последняя копия</b><br>' +
-    '<span style="color:var(--hint);font-size:13px">' + tgvEsc(d.latest.name) + '</span><br>' +
-    '<span style="font-size:13px">' + (d.latest.size / 1024).toFixed(0) + ' KB · ' +
-    tgvFmt(d.latest.mtime) + '</span><br>целостность: <b>' + tgvEsc(d.last_integrity) +
-    '</b></div>' : '<div class="empty">Копий пока нет</div>';
+  d = d || {};
+  var body;
+  if (d.latest) {
+    var integ = tgvIntegrity(d.last_integrity);
+    body = '<article class="card" data-testid="backup-card" style="margin:8px 0">' +
+      '<div class="qhead"><span class="qid" style="font-size:15px">' +
+      tgvEsc(d.latest.name) + '</span><span class="pill ' + integ.tone + '">' +
+      tgvEsc(integ.label) + '</span></div>' +
+      '<div class="mstats">Последняя копия · ' + tgvSize(d.latest.size) + ' · ' +
+      tgvFmt(d.latest.mtime) + '</div>' +
+      (integ.tone === 'ok' ? '' :
+        '<div class="hint">Целостность не подтверждена. Для восстановления выберите другую копию.</div>') +
+      '</article>';
+  } else {
+    body = tgvEmpty('Копий пока нет. Создайте первую резервную копию.');
+  }
+  var disk = '';
+  if (d.disk && isFinite(d.disk.free)) {
+    var total = isFinite(d.disk.total) && d.disk.total > 0 ? d.disk.total : 0;
+    disk = '<div class="mstats">Свободно ' + tgvSize(d.disk.free) +
+      (total ? ' из ' + tgvSize(total) : '') + '</div>';
+  }
   document.getElementById('ops-backup').innerHTML =
-    tgvHdr('Резервные копии (' + d.count + ')') + rows +
-    '<div class="card"><b>Каталог</b><br><span style="color:var(--hint);font-size:12px">' +
-    tgvEsc(d.backup_dir) + '</span></div>';
+    tgvPaneHead('backup', 'Резервные копии (' + (d.count || 0) + ')') + body +
+    '<div class="toolbar"><button type="button" data-backupcreate>' +
+    'Создать копию</button>' +
+    '<button type="button" class="ghost" data-oprefresh="backup">Обновить</button></div>' +
+    '<div class="card" style="margin:8px 0"><b>Куда сохраняются</b>' +
+    '<div class="mstats">' + tgvEsc(d.backup_dir) + '</div>' + disk + '</div>';
+}
+// -- rules editor ----------------------------------------------------------
+var TGV_RULE_TYPES = [
+  ['allow_video', 'Видео'],
+  ['allow_video_note', 'Кружок'],
+  ['allow_animation', 'GIF'],
+  ['allow_photo', 'Фото'],
+  ['allow_document', 'Документ'],
+  ['allow_album', 'Альбом']
+];
+
+var TGV_KW_MODES = [
+  ['any', 'Любое'],
+  ['all', 'Все'],
+  ['phrase', 'Точная фраза'],
+  ['regex', 'Рег. выражение']
+];
+
+var TGV_CAP_MODES = [
+  ['keep', 'Сохранить'],
+  ['replace', 'Заменить'],
+  ['prepend', 'Добавить в начало'],
+  ['append', 'Добавить в конец'],
+  ['remove', 'Удалить подпись']
+];
+
+function tgvOptions(pairs, current) {
+  return pairs.map(function (p) {
+    return '<option value="' + p[0] + '"' +
+      (String(current) === p[0] ? ' selected' : '') + '>' + p[1] + '</option>';
+  }).join('');
 }
 
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { tgvRenderQueue: tgvRenderQueue, tgvRenderHistory: tgvRenderHistory,
-    tgvRenderMonitor: tgvRenderMonitor, tgvRenderBackup: tgvRenderBackup,
-    tgvRenderRules: tgvRenderRules };
+function tgvNumField(key, label, valueRev, extra) {
+  var v = valueRev == null ? '' : valueRev;
+  return '<label class="numfield"><span>' + tgvEsc(label) + '</span>' +
+    '<input type="number" inputmode="numeric" data-k="' + key + '"' +
+    (extra ? ' ' + extra : '') + ' value="' + tgvEsc(v) + '" placeholder="—"></label>';
 }
 
-// ---- tab wiring (runs in the Mini App browser) ----
-(function initOps() {
-  if (typeof api !== 'function') return;
-  var nav = document.getElementById('tabnav');
-  if (!nav) return;
-  var panels = { queue: 'ops-queue', history: 'ops-history',
-                 monitor: 'ops-monitor', rules: 'ops-rules', backup: 'ops-backup' };
-  var eps = { queue: '/api/queue', history: '/api/events',
-              monitor: '/api/monitoring', backup: '/api/backup' };
-  var render = { queue: tgvRenderQueue, history: tgvRenderHistory,
-                 monitor: tgvRenderMonitor, backup: tgvRenderBackup };
+function tgvRulesFormHtml(r) {
+  r = r || {};
+  var typeHTML = TGV_RULE_TYPES.map(function (t) {
+    return '<label class="chk"><input type="checkbox" data-k="' + t[0] + '"' +
+      (r[t[0]] ? ' checked' : '') + '><span>' + t[1] + '</span></label>';
+  }).join('');
+  return '<div class="card" style="margin:8px 0"><b>Типы контента</b>' +
+      '<div class="chkgrid">' + typeHTML + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Длительность (сек)</b>' +
+      '<div class="numgrid">' + tgvNumField('min_duration', 'мин', r.min_duration) +
+      tgvNumField('max_duration', 'макс', r.max_duration) + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Размер (байт)</b>' +
+      '<div class="numgrid">' + tgvNumField('min_size', 'мин', r.min_size) +
+      tgvNumField('max_size', 'макс', r.max_size) + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Разрешение (макс. сторона)</b>' +
+      '<div class="numgrid">' + tgvNumField('min_resolution', 'мин', r.min_resolution) +
+      tgvNumField('max_resolution', 'макс', r.max_resolution) + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Ключевые слова</b>' +
+      '<div class="fieldrow"><span>Включать</span>' +
+      '<input type="text" data-k="include_keywords" value="' +
+      tgvEsc(r.include_keywords || '') + '" placeholder="через запятую"></div>' +
+      '<div class="fieldrow"><span>Исключать</span>' +
+      '<input type="text" data-k="exclude_keywords" value="' +
+      tgvEsc(r.exclude_keywords || '') + '" placeholder="через запятую"></div>' +
+      '<div class="fieldrow"><span>Режим</span>' +
+      '<select data-k="keyword_mode">' + tgvOptions(TGV_KW_MODES, r.keyword_mode) +
+      '</select></div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Подпись</b>' +
+      '<div class="fieldrow"><span>Режим</span>' +
+      '<select data-k="caption_mode">' + tgvOptions(TGV_CAP_MODES, r.caption_mode) +
+      '</select></div>' +
+      '<div class="fieldrow"><span>Шаблон</span>' +
+      '<textarea data-k="caption_template" rows="2" ' +
+      'placeholder="{source_title} · {date}">' +
+      tgvEsc(r.caption_template || '') + '</textarea></div>' +
+      '<div class="hint" id="rulePreview">Предпросмотр появится после нажатия кнопки</div>' +
+      '</div>' +
+    '<div class="toolbar"><button type="button" class="ghost" id="rulePreviewBtn">' +
+      'Предпросмотр</button><button type="button" id="ruleSaveBtn">Сохранить</button></div>';
+}
 
-  function loadOps(k) {
-    if (k === 'rules') {
-      api('/api/state').then(tgvRenderRules).catch(function () {});
-      return;
-    }
-    api(eps[k]).then(render[k]).catch(function () {});
-  }
-  function show(tab) {
-    var srcs = document.getElementById('view-srcs');
-    if (srcs) srcs.style.display = (tab === 'srcs') ? '' : 'none';
-    nav.querySelectorAll('button').forEach(function (b) {
-      b.classList.toggle('on', b.dataset.tab === tab);
-    });
-    for (var k in panels) {
-      var el = document.getElementById(panels[k]);
-      var on = (tab === k);
-      el.style.display = on ? '' : 'none';
-      if (on) loadOps(k);
-    }
-  }
-  nav.addEventListener('click', function (ev) {
-    var b = ev.target.closest('button');
-    if (b) show(b.dataset.tab);
-  });
+function tgvRulesPaneHtml() {
+  return tgvPaneHead('rules', 'Правила обработки') +
+    '<div class="card" style="margin:8px 0">' +
+      '<div class="fieldrow"><span>Уровень правил</span>' +
+      '<select id="ruleScope">' +
+        '<option value="global">Все источники</option>' +
+        '<option value="category">Одна категория</option>' +
+        '<option value="source">Один источник</option>' +
+      '</select></div>' +
+      '<div id="ruleScopeSel" class="fieldrow"></div>' +
+      '<div class="hint">Правила источника главнее правил категории, ' +
+      'категория главнее глобальных.</div>' +
+    '</div>' +
+    '<div id="ruleForm"><div class="empty">Загрузка правил…</div></div>';
+}
 
-  // delegated actions inside ops panels
-  document.addEventListener('click', function (ev) {
-    var t = ev.target.closest('[data-qpause],[data-qretryall],[data-retry],[data-cancel],[data-verify],[data-oprefresh]');
-    if (!t) return;
-    var nav2 = document.getElementById('tabnav');
-    var cur = nav2 && nav2.querySelector('button.on') ? nav2.querySelector('button.on').dataset.tab : 'srcs';
-    if (t.dataset.oprefresh) { if (cur !== 'srcs') show(cur); return; }
-    if (t.dataset.qpause) {
-      api(t.dataset.qpause === 'resume' ? '/api/queue/resume' : '/api/queue/pause', 'POST')
-        .then(function () { show('queue'); });
-      return;
-    }
-    if (t.dataset.qretryall) {
-      api('/api/queue/retry', 'POST', {}).then(function () { show('queue'); });
-      return;
-    }
-    if (t.dataset.retry) {
-      api('/api/queue/' + t.dataset.retry + '/retry', 'POST').then(function () { show('queue'); });
-      return;
-    }
-    if (t.dataset.cancel) {
-      api('/api/queue/' + t.dataset.cancel + '/cancel', 'POST').then(function () { show('queue'); });
-    }
-    if (t.dataset.verify) {
-      if (confirm('Подтвердить повторную отправку (доставка не подтверждена)?')) {
-        api('/api/queue/' + t.dataset.verify + '/verify-retry', 'POST').then(function () { show('queue'); });
-      }
-    }
-  });
-
-})();
-
-// ---- rules editor ----
 function tgvRenderRules(state) {
-  var el = document.getElementById('ops-rules');
+  state = state || {};
   var cats = state.categories || [];
   var srcs = state.sources || [];
-  el.innerHTML = tgvHdr('Правила обработки') +
-    '<div class="card" style="margin:8px 0">' +
-    '<label style="font-size:13px;color:var(--hint)">Уровень</label>' +
-    '<select id="ruleScope" style="width:100%;margin-top:6px">' +
-    '<option value="global">Глобальные</option>' +
-    '<option value="category">Категория…</option>' +
-    '<option value="source">Источник…</option>' +
-    '</select>' +
-    '<div id="ruleScopeSel" style="margin-top:8px"></div>' +
-    '</div>' +
-    '<div id="ruleForm"><div class="empty">Выберите уровень правил</div></div>';
+  var el = document.getElementById('ops-rules');
+  el.innerHTML = tgvRulesPaneHtml();
   var scope = document.getElementById('ruleScope');
   scope.onchange = function () { tgvRulesScope(scope.value, cats, srcs); };
   tgvRulesScope(scope.value, cats, srcs);
@@ -221,21 +523,22 @@ function tgvRenderRules(state) {
 
 function tgvRulesScope(v, cats, srcs) {
   var sel = document.getElementById('ruleScopeSel');
+  if (!sel) return;
   if (v === 'category') {
-    sel.innerHTML = '<select id="ruleCat" style="width:100%">' +
-      '<option value="">Выберите категорию</option>' + cats.map(function (c) {
+    sel.innerHTML = '<select id="ruleCat"><option value="">Выберите категорию</option>' +
+      cats.map(function (c) {
         return '<option value="' + c.id + '">' + tgvEsc(c.name) + '</option>';
       }).join('') + '</select>';
     document.getElementById('ruleCat').onchange = function () {
-      var id = this.value; if (id) tgvLoadRules('category', id);
+      if (this.value) tgvLoadRules('category', this.value);
     };
   } else if (v === 'source') {
-    sel.innerHTML = '<select id="ruleSrc" style="width:100%">' +
-      '<option value="">Выберите источник</option>' + srcs.map(function (s) {
+    sel.innerHTML = '<select id="ruleSrc"><option value="">Выберите источник</option>' +
+      srcs.map(function (s) {
         return '<option value="' + s.id + '">' + tgvEsc(s.title) + '</option>';
       }).join('') + '</select>';
     document.getElementById('ruleSrc').onchange = function () {
-      var id = this.value; if (id) tgvLoadRules('source', id);
+      if (this.value) tgvLoadRules('source', this.value);
     };
   } else {
     sel.innerHTML = '';
@@ -247,91 +550,62 @@ function tgvLoadRules(scope, id) {
   var path = scope === 'global' ? '/api/rules/global'
     : scope === 'category' ? '/api/rules/category/' + id
     : '/api/rules/source/' + id;
+  var form = document.getElementById('ruleForm');
+  form.innerHTML = tgvSkeleton(2);
   api(path).then(function (d) {
-    tgvRulesForm(scope, id, d.rules || d);
-  }).catch(function () {
-    document.getElementById('ruleForm').innerHTML =
-      '<div class="empty">Не удалось загрузить правила</div>';
+    tgvRulesForm(scope, id, (d && d.rules) ? d.rules : d);
+  }).catch(function (e) {
+    form.innerHTML = '<div class="tgv-state" data-testid="rules-error">' +
+      '<span class="tgv-ico">⚠️</span><b>Не удалось загрузить правила</b>' +
+      '<p>' + tgvEsc(e.message) + '</p></div>';
   });
 }
 
 function tgvRulesForm(scope, id, r) {
-  r = r || {};
-  function chk(k) { return r[k] ? 'checked' : ''; }
-  function num(k, ph) {
-    return '<input type="number" style="width:90px" data-k="' + k + '" placeholder="' + ph + '" value="' +
-      (r[k] != null ? r[k] : '') + '">';
-  }
-  var types = [['allow_video', 'Видео'], ['allow_video_note', 'Кружок'],
-    ['allow_animation', 'GIF'], ['allow_photo', 'Фото'],
-    ['allow_document', 'Документ'], ['allow_album', 'Альбом']];
-  var typeHTML = types.map(function (t) {
-    return '<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0">' +
-      '<input type="checkbox" data-k="' + t[0] + '" ' + chk(t[0]) + '> ' + t[1] + '</label>';
-  }).join('');
-  var kwModes = [['any', 'Любое'], ['all', 'Все'], ['phrase', 'Точная фраза'], ['regex', 'Рег.выр.']];
-  var capModes = [['keep', 'Сохранить'], ['replace', 'Заменить'], ['prepend', 'До'],
-    ['append', 'После'], ['remove', 'Удалить']];
-  document.getElementById('ruleForm').innerHTML =
-    '<div class="card" style="margin:8px 0"><b>Типы контента</b><div style="margin-top:4px">' + typeHTML + '</div></div>' +
-    '<div class="card" style="margin:8px 0"><b>Длительность (сек)</b><div style="display:flex;gap:8px;margin-top:4px">мин ' + num('min_duration', '—') + ' макс ' + num('max_duration', '—') + '</div></div>' +
-    '<div class="card" style="margin:8px 0"><b>Размер (байт)</b><div style="display:flex;gap:8px;margin-top:4px">мин ' + num('min_size', '—') + ' макс ' + num('max_size', '—') + '</div></div>' +
-    '<div class="card" style="margin:8px 0"><b>Разрешение (макс. сторона)</b><div style="display:flex;gap:8px;margin-top:4px">мин ' + num('min_resolution', '—') + ' макс ' + num('max_resolution', '—') + '</div></div>';
-
-  // keywords + caption + actions
-  var kwModes = [['any', 'Любое'], ['all', 'Все'], ['phrase', 'Точная фраза'], ['regex', 'Рег.выр.']];
-  var capModes = [['keep', 'Сохранить'], ['replace', 'Заменить'], ['prepend', 'До'],
-    ['append', 'После'], ['remove', 'Удалить']];
-  document.getElementById('ruleForm').innerHTML +=
-    '<div class="card" style="margin:8px 0"><b>Ключевые слова</b>' +
-    '<div style="margin-top:4px"><label style="font-size:12px;color:var(--hint)">Include</label>' +
-    '<input type="text" data-k="include_keywords" style="width:100%" value="' + tgvEsc(r.include_keywords || '') + '"></div>' +
-    '<div style="margin-top:6px"><label style="font-size:12px;color:var(--hint)">Exclude</label>' +
-    '<input type="text" data-k="exclude_keywords" style="width:100%" value="' + tgvEsc(r.exclude_keywords || '') + '"></div>' +
-    '<div style="margin-top:6px">Режим <select data-k="keyword_mode">' + kwModes.map(function (m) {
-      return '<option value="' + m[0] + '"' + (r.keyword_mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>';
-    }).join('') + '</select></div></div>' +
-    '<div class="card" style="margin:8px 0"><b>Подпись</b>' +
-    '<div style="margin-top:4px">Режим <select data-k="caption_mode">' + capModes.map(function (m) {
-      return '<option value="' + m[0] + '"' + (r.caption_mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>';
-    }).join('') + '</select></div>' +
-    '<div style="margin-top:6px"><label style="font-size:12px;color:var(--hint)">Шаблон (доступны: {source_title} {source_username} {date} {time} {original_caption} {category} {source_link})</label>' +
-    '<input type="text" data-k="caption_template" style="width:100%" value="' + tgvEsc(r.caption_template || '') + '"></div>' +
-    '<div style="margin-top:6px" id="rulePreview" style="font-size:12px;color:var(--hint)">Предпросмотр</div></div>' +
-    '<div class="toolbar"><button class="ghost" id="rulePreviewBtn">Предпросмотр</button>' +
-    '<button id="ruleSaveBtn">Сохранить</button></div>';
-  document.getElementById('rulePreviewBtn').onclick = function () { tgvRulesPreview(scope); };
-  document.getElementById('ruleSaveBtn').onclick = function () { tgvRulesSave(scope, id); };
+  var form = document.getElementById('ruleForm');
+  form.innerHTML = tgvRulesFormHtml(r);
+  document.getElementById('rulePreviewBtn').addEventListener('click', function () {
+    tgvRulesPreview();
+  });
+  document.getElementById('ruleSaveBtn').addEventListener('click', function () {
+    tgvRulesSave(scope, id);
+  });
 }
 
 function tgvCollectRules() {
   var form = document.getElementById('ruleForm');
   var out = {};
-  form.querySelectorAll('[data-k]').forEach(function (n) {
-    var k = n.dataset.k;
-    if (n.type === 'checkbox') out[k] = n.checked;
-    else out[k] = n.value;
-  });
+  var nodes = form.querySelectorAll('[data-k]');
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i];
+    if (n.type === 'checkbox') out[n.dataset.k] = n.checked;
+    else out[n.dataset.k] = n.value;
+  }
   return out;
 }
 
-function tgvRulesPreview(scope) {
+function tgvRulesPreview() {
   var r = tgvCollectRules();
-  var body = { caption_mode: r.caption_mode, caption_template: r.caption_template,
-    original: 'Текст исходной подписи', source_title: 'ПримерКанал',
-    source_username: 'example', category: 'Категория' };
+  var body = {
+    caption_mode: r.caption_mode,
+    caption_template: r.caption_template,
+    original: 'Текст исходной подписи',
+    source_title: 'ПримерКанал',
+    source_username: 'example',
+    category: 'Категория'
+  };
   api('/api/rules/preview', 'POST', body).then(function (d) {
     var el = document.getElementById('rulePreview');
-    el.textContent = 'Итог: ' + d.preview;
-    el.style.color = 'var(--accent)';
-  }).catch(function () {});
+    if (!el) return;
+    el.textContent = 'Итог: ' + (d.preview || '—');
+    el.style.color = 'var(--txt)';
+  }).catch(function () { toast('Не удалось построить предпросмотр', 'error'); });
 }
 
 function tgvRulesSave(scope, id) {
   var body = tgvCollectRules();
-  // numeric fields: convert empty to null
   ['min_duration', 'max_duration', 'min_size', 'max_size',
-   'min_resolution', 'max_resolution'].forEach(function (k) {
+    'min_resolution', 'max_resolution'].forEach(function (k) {
     if (body[k] === '' || body[k] == null) body[k] = null;
     else body[k] = parseInt(body[k], 10) || null;
   });
@@ -341,5 +615,164 @@ function tgvRulesSave(scope, id) {
   api(path, 'PUT', body).then(function () {
     toast('Правила сохранены');
     tgvLoadRules(scope, id);
-  }).catch(function () { toast('Ошибка сохранения'); });
+  }).catch(function (e) { toast('Ошибка сохранения: ' + e.message, 'error'); });
+}
+// -- panes and interaction --------------------------------------------------
+var TGV_PANES = {
+  queue: { title: 'Очередь', path: '/api/queue', render: tgvRenderQueue },
+  history: { title: 'История', path: '/api/events?limit=50', render: tgvRenderHistory },
+  monitor: { title: 'Мониторинг', path: '/api/monitoring', render: tgvRenderMonitor },
+  rules: { title: 'Правила обработки', path: null, render: null },
+  backup: { title: 'Резервные копии', path: '/api/backup', render: tgvRenderBackup }
+};
+
+function tgvToast(msg, kind) {
+  if (typeof toast === 'function') { toast(msg, kind); return; }
+  if (typeof window !== 'undefined' && window.tgvUI && tgvUI.toast) tgvUI.toast(msg, kind);
+}
+
+function tgvPaneEl(id) {
+  return document.getElementById('ops-' + id);
+}
+
+function tgvPaneHeadHtml(id, title) {
+  return '<div class="panehead"><b>' + tgvEsc(title) + '</b>' +
+    '<button type="button" class="iconbtn" data-oprefresh="' + id +
+    '" aria-label="Обновить раздел" title="Обновить">⟳</button></div>';
+}
+
+function tgvLoad(id) {
+  var conf = TGV_PANES[id];
+  var el = tgvPaneEl(id);
+  if (!conf || !el) return;
+  if (!conf.path) {
+    var bareState = (typeof window !== 'undefined' && window.tgvState) || {};
+    tgvRenderRules(bareState);
+    return;
+  }
+  el.innerHTML = tgvPaneHeadHtml(id, conf.title) + tgvSkeleton(3);
+  api(conf.path).then(function (d) {
+    conf.render(d);
+  }).catch(function (e) {
+    el.innerHTML = tgvPaneHeadHtml(id, conf.title) +
+      '<div class="tgv-state" data-testid="pane-error">' +
+      '<span class="tgv-ico">⚠️</span><b>Не удалось загрузить</b>' +
+      '<p>' + tgvEsc(e.message) + '</p>' +
+      '<button type="button" class="ghost" data-oprefresh="' + id + '">' +
+      'Повторить</button></div>';
+    tgvToast('Ошибка загрузки: ' + e.message, 'error');
+  });
+}
+
+function tgvShow(tab) {
+  var srcs = document.getElementById('view-srcs');
+  if (srcs) srcs.hidden = (tab !== 'srcs');
+  var nav = document.getElementById('tabnav');
+  if (nav) {
+    var btns = nav.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) {
+      var on = btns[i].dataset.tab === tab;
+      btns[i].classList.toggle('on', on);
+      btns[i].setAttribute('aria-selected', on ? 'true' : 'false');
+    }
+  }
+  var ids = Object.keys(TGV_PANES);
+  for (var j = 0; j < ids.length; j++) {
+    var el = tgvPaneEl(ids[j]);
+    if (el) el.hidden = (tab !== ids[j]);
+  }
+  if (tab !== 'srcs') tgvLoad(tab);
+  if (typeof window !== 'undefined' && window.tgvUI && tgvUI.buzz) tgvUI.buzz('light');
+  if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo(0, 0);
+}
+// -- delegated actions ------------------------------------------------------
+document.addEventListener('click', function (ev) {
+  var refresh = ev.target.closest('[data-oprefresh]');
+  if (refresh) { tgvLoad(refresh.dataset.oprefresh); return; }
+
+  var qpause = ev.target.closest('[data-qpause]');
+  if (qpause) {
+    var path = qpause.dataset.qpause === 'resume' ? '/api/queue/resume' : '/api/queue/pause';
+    api(path, 'POST').then(function () {
+      tgvToast(qpause.dataset.qpause === 'resume' ? 'Очередь возобновлена' : 'Очередь на паузе');
+      tgvLoad('queue');
+    }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    return;
+  }
+
+  var retryAll = ev.target.closest('[data-qretryall]');
+  if (retryAll) {
+    api('/api/queue/retry', 'POST', {}).then(function (d) {
+      tgvToast('Повторено задач: ' + (d.retried || 0));
+      tgvLoad('queue');
+    }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    return;
+  }
+
+  var retry = ev.target.closest('[data-retry]');
+  if (retry) {
+    api('/api/queue/' + retry.dataset.retry + '/retry', 'POST').then(function () {
+      tgvToast('Задача возвращена в очередь');
+      tgvLoad('queue');
+    }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    return;
+  }
+
+  var cancel = ev.target.closest('[data-cancel]');
+  if (cancel) {
+    tgvConfirm('Отменить задачу #' + cancel.dataset.cancel + '?',
+               'Отмена задачи').then(function (ok) {
+      if (!ok) return;
+      api('/api/queue/' + cancel.dataset.cancel + '/cancel', 'POST').then(function () {
+        tgvToast('Задача отменена');
+        tgvLoad('queue');
+      }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    });
+    return;
+  }
+
+  var verify = ev.target.closest('[data-verify]');
+  if (verify) {
+    tgvConfirm('Доставка не подтверждена. Отправить видео ещё раз и создать дубликат?',
+               'Повторная отправка').then(function (ok) {
+      if (!ok) return;
+      api('/api/queue/' + verify.dataset.verify + '/verify-retry', 'POST').then(function () {
+        tgvToast('Задача отправлена повторно');
+        tgvLoad('queue');
+      }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    });
+    return;
+  }
+
+  var mint = ev.target.closest('[data-backupcreate]');
+  if (mint) {
+    api('/api/backup/create', 'POST', {}).then(function (d) {
+      tgvToast(d && d.ok === false ? 'Копия не создана: ' + (d.error || 'ошибка')
+                                   : 'Резервная копия создана',
+               d && d.ok === false ? 'error' : undefined);
+      tgvLoad('backup');
+    }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+  }
+});
+
+function tgvConfirm(message, title) {
+  if (typeof window !== 'undefined' && window.tgvUI && tgvUI.confirm) {
+    return tgvUI.confirm({
+      message: message, title: title || 'Подтверждение',
+      confirmLabel: 'Да', cancelLabel: 'Отмена', danger: true, testid: 'confirm'
+    });
+  }
+  return Promise.resolve(window.confirm(message));
+}
+
+if (typeof window !== 'undefined') {
+  window.tgvOps = { show: tgvShow, load: tgvLoad, labels: {
+    queue: TGV_QUEUE_LABEL, events: TGV_EVENT_LABEL, monitor: TGV_MON } };
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { tgvRenderQueue: tgvRenderQueue, tgvRenderHistory: tgvRenderHistory,
+    tgvRenderMonitor: tgvRenderMonitor, tgvRenderBackup: tgvRenderBackup,
+    tgvRenderRules: tgvRenderRules, tgvShow: tgvShow, tgvLoad: tgvLoad,
+    tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel };
 }
