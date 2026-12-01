@@ -6,7 +6,7 @@
 <title>tg-video</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="/static/ui-logic.js?v=2.4.0"></script>
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.4.2">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.4.4">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -86,7 +86,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 .badge{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;padding:2px 7px;border-radius:6px;margin-left:6px;vertical-align:middle;white-space:nowrap}
 .badge.ch{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
 .badge.gr{background:color-mix(in srgb,#9b59b6 16%,transparent);color:#9b59b6}
-.badge.cat{background:color-mix(in srgb,var(--hint) 18%,transparent);color:var(--txt)}
+.badge.cat{background:color-mix(in srgb,var(--hint) 18%,transparent);color:var(--txt);text-transform:none;letter-spacing:0;font-weight:600}
 .src .act{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;width:100%}
 .src .act button{min-height:44px;min-width:44px;padding:6px 12px;font-size:13px}
 .src .act select{flex:1 1 auto;min-width:0;max-width:100%;min-height:44px}
@@ -117,6 +117,10 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
   border:1px solid color-mix(in srgb,var(--hint) 26%,transparent);border-radius:12px;font-size:17px;
   display:inline-flex;align-items:center;justify-content:center;transition:transform .06s ease,border-color .15s ease}
 .iconbtn:active{transform:scale(.97)}
+.hrow.hcompact{padding:7px 12px;background:transparent;border:1px solid color-mix(in srgb,var(--hint) 22%,transparent);margin:6px 0}
+.hrow.hcompact .htop{gap:8px}
+.hrow.hcompact .pill{opacity:.8;font-size:11px}
+.hrow.hcompact .htime{margin-left:auto;font-size:11px}
 .hmore{margin-top:6px}
 .hmore>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px;
   min-height:36px;padding:0 2px;font-size:11.5px;font-weight:600;color:var(--hint);
@@ -303,7 +307,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 <div id="ops-backup" role="tabpanel" aria-labelledby="tab-backup" hidden></div>
 
 <div class="toast" id="toast"></div>
-<script src="/static/ui-ui.js?v=3.4.2"></script>
+<script src="/static/ui-ui.js?v=3.4.4"></script>
 <script>
 const tg = Telegram.WebApp;
 tg.ready(); tg.expand();
@@ -967,6 +971,6 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.4.2"></script>
+<script src="/static/ui-ops.js?v=3.4.4"></script>
 </body>
 </html>

@@ -176,7 +176,7 @@ def pane_checks(page, rep):
     q = page.inner_text("#ops-queue")
     rep.ok("queue localized", "В очереди" in q and "отправлено" in q.lower(), q[:60])
     rep.ok("queue has no undefined", "undefined" not in q and "NaN" not in q)
-    rep.ok("queue stats complete", page.locator("#ops-queue .stat").count() == 8,
+    rep.ok("queue stats complete", page.locator("#ops-queue .stat").count() == 9,
            page.locator("#ops-queue .stat").count())
     pills = page.eval_on_selector_all(
         "#ops-queue .pill", "els => els.map((e) => e.textContent.trim())")

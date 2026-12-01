@@ -252,14 +252,12 @@ function tgvQueueRow(t) {
   return '<article class="qrow" data-testid="queue-row">' +
     '<div class="qtop">' +
     '<span class="qid">#' + tgvEsc(t.id) + '</span>' +
-    '<span class="pill ' + tgvQueueTone(status) + '">' +
+    '<span class="pill ' + tgvQueueTone(status) + '" title="' + tgvEsc(status) + '">' +
     tgvEsc(tgvQueueLabel(status)) + '</span></div>' +
     '<div class="qsub">источник ' + tgvEsc(t.source_id) +
     ' · сообщение ' + tgvEsc(t.tg_msg_id) +
     ' · попыток ' + tgvEsc(tries) + '</div>' + err +
     (act ? '<div class="qact">' + act + '</div>' : '') +
-    '<details class="hmore"><summary>Технические детали</summary>' +
-    '<div class="hcode">статус: ' + tgvEsc(status) + '</div></details>' +
     '</article>';
 }
 
@@ -267,7 +265,13 @@ function tgvRenderQueue(d) {
   d = d || {};
   var c = d.counts || {};
   var items = d.items || [];
+  var total = 0;
+  ['pending', 'processing', 'sending', 'retry_wait', 'delivery_unknown',
+    'succeeded', 'dead_letter', 'cancelled'].forEach(function (k) {
+    total += Number(c[k] || 0);
+  });
   var stats = '<div class="statgrid">' +
+    tgvStat(total, 'записей', 'Всего задач в журнале очереди') +
     tgvStat(c.pending, 'в очереди') +
     tgvStat(c.processing, 'обработка') +
     tgvStat(c.sending, 'отправка') +
@@ -297,19 +301,25 @@ function tgvRenderQueue(d) {
 }
 
 // -- history ---------------------------------------------------------------
+var TGV_HISTORY = { items: [], total: 0, limit: 50 };
+
 function tgvHistoryRow(e) {
   var tone = tgvEventTone(e.etype, e.status);
   var hint = tgvEventHint(e.etype);
-  var human = tgvHumanLine(e.detail) || tgvHumanLine(e.error);
+  var human = [tgvHumanLine(e.detail), tgvHumanLine(e.error)]
+    .filter(Boolean).join(' · ');
   var raw = '';
   if (e.detail) raw += '<div class="hdetail">' + tgvEsc(e.detail) + '</div>';
   if (e.error) raw += '<div class="herror">' + tgvEsc(e.error) + '</div>';
-  if (e.etype) raw += '<div class="hcode">' + tgvEsc(e.etype) + '</div>';
-  var details = raw
-    ? '<details class="hmore"><summary>Технические детали</summary>' + raw + '</details>'
+  var problem = tone === 'bad' || tone === 'warn' || !!e.error;
+  var details = (raw && problem)
+    ? '<details class="hmore"><summary>Технические детали</summary>' + raw +
+      '<div class="hcode">' + tgvEsc(e.etype) + '</div></details>'
     : '';
-  return '<article class="hrow" data-testid="history-row">' +
-    '<div class="htop"><span class="pill ' + tone + '"><span class="dot ' + tone +
+  var bare = !e.source_title && !hint && !human && !details;
+  return '<article class="hrow' + (bare ? ' hcompact' : '') +
+    '" data-testid="history-row">' +
+    '<div class="htop"><span class="pill ' + tone + '" title="' + tgvEsc(e.etype) + '"><span class="dot ' + tone +
     '"></span>' + tgvEsc(tgvEventLabel(e.etype)) + '</span>' +
     '<span class="htime">' + tgvFmt(e.ts) + '</span></div>' +
     (e.source_title ? '<div class="htitle">' + tgvEsc(e.source_title) + '</div>' : '') +
@@ -321,15 +331,26 @@ function tgvHistoryRow(e) {
 
 function tgvRenderHistory(d) {
   d = d || {};
-  var items = d.items || [];
-  var rows = items.map(tgvHistoryRow).join('');
-  var shown = items.length;
-  var counter = 'История (' + (d.total != null ? d.total : shown) + ')';
-  if (d.total != null && d.total > shown) {
-    counter += ' <span class="muted small">· последние ' + shown + '</span>';
+  if (Array.isArray(d.items)) {
+    TGV_HISTORY.items = d.items.slice();
+    TGV_HISTORY.total = d.total != null ? d.total : d.items.length;
+    TGV_HISTORY.limit = d.limit || 50;
+  } else if (d.total != null) {
+    TGV_HISTORY.total = d.total;
   }
+  var items = TGV_HISTORY.items;
+  var total = TGV_HISTORY.total;
+  var rows = items.map(tgvHistoryRow).join('');
+  var counter = 'История (' + total + ')';
+  if (total > items.length) {
+    counter += ' · показано ' + items.length;
+  }
+  var more = total > items.length
+    ? '<div class="toolbar"><button type="button" class="ghost" data-historymore>' +
+      'Показать ещё</button></div>'
+    : '';
   document.getElementById('ops-history').innerHTML = tgvPaneHead('history', counter) +
-    (rows || tgvEmpty('Событий пока нет. Они появятся после первого видео.'));
+    (rows ? rows + more : tgvEmpty('Событий пока нет. Они появятся после первого видео.'));
 }
 // -- monitoring ------------------------------------------------------------
 function tgvMonRow(h) {
@@ -686,7 +707,22 @@ function tgvShow(tab) {
   if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo(0, 0);
 }
 // -- delegated actions ------------------------------------------------------
+function tgvHistoryMore(btn) {
+  var before = TGV_HISTORY.items.length;
+  if (btn) { btn.disabled = true; btn.textContent = 'Загрузка…'; }
+  api('/api/events?limit=' + TGV_HISTORY.limit + '&offset=' + before).then(function (d) {
+    TGV_HISTORY.items = TGV_HISTORY.items.concat(d.items || []);
+    if (d.total != null) TGV_HISTORY.total = d.total;
+    tgvRenderHistory({});
+  }).catch(function (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Показать ещё'; }
+    tgvToast('Не удалось загрузить ещё: ' + e.message, 'error');
+  });
+}
+
 document.addEventListener('click', function (ev) {
+  var more = ev.target.closest('[data-historymore]');
+  if (more) { tgvHistoryMore(more); return; }
   var refresh = ev.target.closest('[data-oprefresh]');
   if (refresh) { tgvLoad(refresh.dataset.oprefresh); return; }
 

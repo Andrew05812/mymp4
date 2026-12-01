@@ -46,7 +46,7 @@ test('queue render uses Russian labels and shows every state', () => {
   assert.match(html, /Очередь/);
   assert.match(html, /неясно/);
   assert.match(html, /отправлено/);
-  assert.match(html, /Технические детали/);
+  assert.match(html, /title="pending"/);
   assert.doesNotMatch(html, /undefined/);
   assert.doesNotMatch(html, /dead-letter/);
 });
@@ -89,7 +89,7 @@ test('history render escapes titles and keeps the raw code', () => {
   assert.ok(!html.includes('<Chan>'));
   assert.match(html, /История \(1\)/);
   assert.match(html, /Видео отправлено в тему/);
-  assert.match(html, /Технические детали/);
+  assert.doesNotMatch(html, /Технические детали/);
 });
 
 test('monitor render shows localized health and counters', () => {
@@ -138,4 +138,40 @@ test('rules editor renders scope selector and content types', async () => {
   assert.match(els['ruleForm'].innerHTML, /Типы контента/);
   assert.match(els['ruleForm'].innerHTML, /Включать/);
   assert.match(els['ruleForm'].innerHTML, /Исключать/);
+});
+
+test('history paginates without silent truncation', () => {
+  u.tgvRenderHistory({
+    total: 1162, limit: 50,
+    items: [{ etype: 'video.processed', status: 'ok', ts: 1700000000 }],
+  });
+  const html = els['ops-history'].innerHTML;
+  assert.match(html, /История \(1162\)/);
+  assert.match(html, /показано 1/);
+  assert.match(html, /data-historymore/);
+  assert.match(html, /Показать ещё/);
+});
+
+test('history keeps technical details for a failure', () => {
+  u.tgvRenderHistory({
+    total: 1, limit: 50,
+    items: [{
+      etype: 'video.dead_letter', status: 'error', ts: 1700000000,
+      source_title: 'Chan', detail: '3 attempts', error: 'FloodWait 120s',
+    }],
+  });
+  const html = els['ops-history'].innerHTML;
+  assert.match(html, /Технические детали/);
+  assert.match(html, /Попыток: 3/);
+  assert.match(html, /Лимит Telegram: повтор через 120 с/);
+});
+
+test('history hides the details disclosure for a bare success row', () => {
+  u.tgvRenderHistory({
+    total: 1, limit: 50,
+    items: [{ etype: 'video.processed', status: 'ok', ts: 1700000000 }],
+  });
+  const html = els['ops-history'].innerHTML;
+  assert.doesNotMatch(html, /Технические детали/);
+  assert.match(html, /title="video\.processed"/);
 });
