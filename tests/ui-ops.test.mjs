@@ -24,6 +24,11 @@ globalThis.document = {
   },
 };
 
+function rowCount() {
+  const m = els['ops-history'].innerHTML.match(/data-testid="history-row"/g);
+  return m ? m.length : 0;
+}
+
 const mod = await import('../static/ui-ops.js');
 const u = mod.default || mod;
 
@@ -128,6 +133,13 @@ test('backup render formats size and integrity', () => {
   assert.match(html, /data-backupcreate/);
 });
 
+test('rules pane offers save in the header, not only below the fold', () => {
+  u.tgvRenderRules({ categories: [], sources: [] });
+  const html = els['ops-rules'].innerHTML;
+  assert.match(html, /data-rulesave/);
+  assert.match(html, /aria-label="Сохранить правила"/);
+});
+
 test('rules editor renders scope selector and content types', async () => {
   const state = { categories: [{ id: 1, name: 'C1' }], sources: [{ id: -100, title: 'Chan' }] };
   u.tgvRenderRules(state);
@@ -164,6 +176,36 @@ test('history keeps technical details for a failure', () => {
   assert.match(html, /Технические детали/);
   assert.match(html, /Попыток: 3/);
   assert.match(html, /Лимит Telegram: повтор через 120 с/);
+});
+
+test('history can be narrowed to problems and back', () => {
+  const items = [
+    { etype: 'video.delivered', status: 'ok', ts: 1700000000 },
+    { etype: 'video.dead_letter', status: 'error', ts: 1700000001, error: 'FloodWait 120s' },
+    { etype: 'video.retry', status: 'ok', ts: 1700000002, detail: '4 attempts' },
+  ];
+  u.tgvRenderHistory({ total: 3, limit: 50, items });
+  assert.equal(rowCount(), 3);
+  assert.match(els['ops-history'].innerHTML, /aria-pressed="false"/);
+
+  u.tgvHistoryToggle();
+  assert.equal(rowCount(), 2, 'ok event with no trouble must be filtered out');
+  assert.match(els['ops-history'].innerHTML, /aria-pressed="true"/);
+
+  u.tgvHistoryToggle();
+  assert.equal(rowCount(), 3);
+});
+
+test('problem filter says so when the log is clean', () => {
+  u.tgvRenderHistory({
+    total: 40, limit: 50,
+    items: [{ etype: 'video.delivered', status: 'ok', ts: 1700000000 }],
+  });
+  u.tgvHistoryToggle();
+  const html = els['ops-history'].innerHTML;
+  assert.match(html, /Проблем нет/);
+  assert.doesNotMatch(html, /data-testid="history-row"/);
+  u.tgvHistoryToggle();
 });
 
 test('history hides the details disclosure for a bare success row', () => {

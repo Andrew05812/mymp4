@@ -301,7 +301,7 @@ function tgvRenderQueue(d) {
 }
 
 // -- history ---------------------------------------------------------------
-var TGV_HISTORY = { items: [], total: 0, limit: 50 };
+var TGV_HISTORY = { items: [], total: 0, limit: 50, problems: false };
 
 function tgvHistoryRow(e) {
   var tone = tgvEventTone(e.etype, e.status);
@@ -338,8 +338,14 @@ function tgvRenderHistory(d) {
   } else if (d.total != null) {
     TGV_HISTORY.total = d.total;
   }
-  var items = TGV_HISTORY.items;
+  var all = TGV_HISTORY.items;
   var total = TGV_HISTORY.total;
+  var items = TGV_HISTORY.problems
+    ? all.filter(function (e) {
+      return tgvEventTone(e.etype, e.status) !== 'ok' &&
+        tgvEventTone(e.etype, e.status) !== 'muted';
+    })
+    : all;
   var rows = items.map(tgvHistoryRow).join('');
   var counter = 'История (' + total + ')';
   if (total > items.length) {
@@ -349,8 +355,17 @@ function tgvRenderHistory(d) {
     ? '<div class="toolbar"><button type="button" class="ghost" data-historymore>' +
       'Показать ещё</button></div>'
     : '';
-  document.getElementById('ops-history').innerHTML = tgvPaneHead('history', counter) +
-    (rows ? rows + more : tgvEmpty('Событий пока нет. Они появятся после первого видео.'));
+  var filter = '<div class="toolbar">' +
+    '<button type="button" id="historyFilter" class="ghost" aria-pressed="' +
+    (TGV_HISTORY.problems ? 'true' : 'false') + '">' +
+    (TGV_HISTORY.problems ? 'Показаны проблемы' : 'Только проблемы') + '</button></div>';
+  var bodyHtml = rows
+    ? rows + more
+    : tgvEmpty(TGV_HISTORY.problems && all.length
+      ? 'Проблем нет: все последние события успешны.'
+      : 'Событий пока нет. Они появятся после первого видео.');
+  document.getElementById('ops-history').innerHTML =
+    tgvPaneHead('history', counter) + filter + bodyHtml;
 }
 // -- monitoring ------------------------------------------------------------
 function tgvMonRow(h) {
@@ -515,8 +530,16 @@ function tgvRulesFormHtml(r) {
       'Предпросмотр</button><button type="button" id="ruleSaveBtn">Сохранить</button></div>';
 }
 
+function tgvRulesPaneHeadHtml() {
+  return '<div class="panehead"><b>Правила обработки</b>' +
+    '<button type="button" class="iconbtn" data-rulesave aria-label="Сохранить правила" ' +
+    'title="Сохранить правила">✓</button>' +
+    '<button type="button" class="iconbtn" data-oprefresh="rules" ' +
+    'aria-label="Обновить раздел" title="Обновить">⟳</button></div>';
+}
+
 function tgvRulesPaneHtml() {
-  return tgvPaneHead('rules', 'Правила обработки') +
+  return tgvRulesPaneHeadHtml() +
     '<div class="card" style="margin:8px 0">' +
       '<div class="fieldrow"><span>Уровень правил</span>' +
       '<select id="ruleScope">' +
@@ -720,7 +743,20 @@ function tgvHistoryMore(btn) {
   });
 }
 
+function tgvRulesSaveFromHead() {
+  var btn = document.getElementById('ruleSaveBtn');
+  if (btn) { btn.click(); return; }
+  tgvToast('Правила ещё загружаются');
+}
+
+function tgvHistoryToggle() {
+  TGV_HISTORY.problems = !TGV_HISTORY.problems;
+  tgvRenderHistory({});
+}
+
 document.addEventListener('click', function (ev) {
+  if (ev.target.closest('[data-rulesave]')) { tgvRulesSaveFromHead(); return; }
+  if (ev.target.closest('#historyFilter')) { tgvHistoryToggle(); return; }
   var more = ev.target.closest('[data-historymore]');
   if (more) { tgvHistoryMore(more); return; }
   var refresh = ev.target.closest('[data-oprefresh]');
@@ -810,5 +846,6 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = { tgvRenderQueue: tgvRenderQueue, tgvRenderHistory: tgvRenderHistory,
     tgvRenderMonitor: tgvRenderMonitor, tgvRenderBackup: tgvRenderBackup,
     tgvRenderRules: tgvRenderRules, tgvShow: tgvShow, tgvLoad: tgvLoad,
-    tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel };
+    tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel,
+    tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead };
 }

@@ -6,7 +6,7 @@
 <title>tg-video</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="/static/ui-logic.js?v=2.4.0"></script>
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.4.4">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.4.6">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -14,7 +14,7 @@
 --accent:var(--tg-theme-accent-text-color,#2481cc);--dest:var(--tg-theme-destructive-text-color,#e53935);--radius:16px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0}
-html,body{overflow-x:hidden}body.has-bulk{padding-bottom:calc(env(safe-area-inset-bottom,0px) + 132px)}
+html{overflow-x:hidden}body.has-bulk{padding-bottom:calc(env(safe-area-inset-bottom,0px) + 132px)}
 body{background:var(--bg);color:var(--txt);-webkit-text-size-adjust:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;
 padding:calc(env(safe-area-inset-top,0px) + 8px) 14px calc(env(safe-area-inset-bottom,0px) + 84px);max-width:560px;margin:0 auto}
 .appbar{display:flex;align-items:center;gap:10px;margin-bottom:14px}
@@ -109,6 +109,9 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 @media(max-width:360px){.statgrid{gap:5px}.stat{padding:8px 4px}.stat .n{font-size:17px}}
 
 /* -- 3.4.0 layout layer ------------------------------------------------ */
+#historyFilter{min-height:36px;padding:4px 12px;font-size:12.5px}
+#historyFilter[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 16%,transparent);
+  color:var(--accent);border-color:transparent}
 .card{padding:12px}
 .muted{color:var(--hint)}
 .small{font-size:12px}
@@ -307,7 +310,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 <div id="ops-backup" role="tabpanel" aria-labelledby="tab-backup" hidden></div>
 
 <div class="toast" id="toast"></div>
-<script src="/static/ui-ui.js?v=3.4.4"></script>
+<script src="/static/ui-ui.js?v=3.4.6"></script>
 <script>
 const tg = Telegram.WebApp;
 tg.ready(); tg.expand();
@@ -542,10 +545,19 @@ function renderSources() {
     'Показано ' + list.length + ' из ' + totalInMode;
   el.innerHTML = '';
   if (!list.length) {
-    const msg = mode === 'archive'
+    const filtered = !!(f.query || f.type !== 'all' || f.assigned !== 'all'
+      || f.categoryId != null);
+    let msg = mode === 'archive'
       ? 'В архиве пусто. Архив — временно отключённые от пересылки источники.'
       : 'Активные источники не найдены. Измените фильтры или нажмите «Обновить».';
-    el.innerHTML = '<div class="empty">' + msg + '</div>';
+    if (filtered && mode === 'active') {
+      msg = 'По вашему запросу ничего не нашлось.';
+    }
+    const reset = filtered
+      ? '<div class="toolbar"><button type="button" class="ghost" data-resetfilters>' +
+        'Сбросить фильтры</button></div>'
+      : '';
+    el.innerHTML = '<div class="empty">' + msg + '</div>' + reset;
     return;
   }
   list.forEach((s) => {
@@ -884,6 +896,11 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
   }
   const copy = ev.target.closest('[data-copy]');
   if (copy) { copyId(copy.dataset.copy); return; }
+  if (ev.target.closest('[data-resetfilters]')) {
+    document.getElementById('btnClearFilters').click();
+    toast('Фильтры сброшены');
+    return;
+  }
 });
 
 document.getElementById('sourcesList').addEventListener('change', (ev) => {
@@ -971,6 +988,6 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.4.4"></script>
+<script src="/static/ui-ops.js?v=3.4.6"></script>
 </body>
 </html>
