@@ -1,0 +1,17 @@
+swept 320x568-small light 2.9s
+swept 320x568-small dark 5.5s
+swept 360x640-android light 8.2s
+swept 360x640-android dark 10.9s
+swept 375x812-iphone light 13.6s
+swept 375x812-iphone dark 16.3s
+swept 390x844-iphone14 light 19.0s
+swept 390x844-iphone14 dark 21.7s
+swept 430x932-iphone-max light 24.4s
+swept 430x932-iphone-max dark 27.2s
+swept 768x1024-tablet light 30.1s
+swept 768x1024-tablet dark 33.1s
+swept 1280x800-desktop light 36.1s
+swept 1280x800-desktop dark 39.1s
+flows done
+checks 219 failed 0 shots 89
+exit=0

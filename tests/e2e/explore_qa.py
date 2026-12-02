@@ -28,7 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import telegram_mock
 from playwright.sync_api import sync_playwright
 
-BASE = "http://127.0.0.1:8091"
+import os
+BASE = os.environ.get("QA_BASE", "http://127.0.0.1:8091")
 TABS = ["srcs", "queue", "history", "monitor", "rules", "backup"]
 CYR = set("абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")
 
@@ -146,8 +147,9 @@ def main():
     shots.mkdir(exist_ok=True)
     initdata = a.initdata
     if not initdata:
-        import fixture_app
-        initdata = fixture_app.init_data()
+        # Empty initData: the fixture /qa endpoint injects a properly signed
+        # Telegram mock itself (the QA browser image has no fastapi installed).
+        initdata = ""
     if "a" in a.phases:
         with sync_playwright() as pw:
             br = pw.chromium.launch(args=["--no-sandbox"])

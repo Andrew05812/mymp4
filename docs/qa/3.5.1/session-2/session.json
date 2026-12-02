@@ -1,0 +1,13 @@
+{
+ "console_errors": [
+  "error: Failed to load resource: the server responded with a status of 404 (Not Found)",
+  "error: Failed to load resource: the server responded with a status of 404 (Not Found)",
+  "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+ ],
+ "failed_requests": [],
+ "bad_responses": [
+  "404 http://127.0.0.1:8092/api/refresh",
+  "404 http://127.0.0.1:8092/api/refresh"
+ ],
+ "finished": "2026-12-02T12:13:36"
+}

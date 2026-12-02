@@ -76,9 +76,25 @@ def nav_checks(page, rep, vw):
     rep.ok("single selected tab", sel == 1, sel)
 
 
+def listbar_same_line(page, rep, tag):
+    """Refresh + archive buttons must stay on one line with the row counter."""
+    rb = page.locator("#btnRefresh").bounding_box()
+    ab = page.locator("#btnArchive").bounding_box()
+    same = abs(rb["y"] - ab["y"]) <= 2
+    rep.ok("listbar buttons on one line (%s)" % tag, same,
+           [round(rb["y"], 1), round(ab["y"], 1)])
+
+
 def list_checks(page, rep):
     rep.ok("categories collapsed by default",
            page.locator("#catsBody").is_hidden())
+    # Stats labels must use proper Russian plural forms (fixture: 2 groups).
+    groups = page.locator("#sGroups").text_content()
+    lgroups = page.locator("#lGroups").text_content()
+    expected = {"1": "группа", "2": "группы", "3": "группы", "4": "группы"}
+    rep.ok("stats label matches plural form",
+           expected.get(groups) in (None, lgroups),
+           [groups, lgroups])
     rep.ok("chips row visible", page.locator("#catChips").is_visible())
 
     page.click("#btnCatsToggle")
@@ -249,6 +265,7 @@ def narrow_checks(page390, rep):
         "#tabnav button", "els => els.filter((e) => e.scrollWidth > e.clientWidth + 1)"
         " .map((e) => e.textContent.trim())")
     rep.ok("320px nav labels fit", not clipped, clipped)
+    listbar_same_line(page390, rep, "320px")
     rep.shot(page390, "ux-320-sources")
 
 
@@ -274,6 +291,7 @@ def main():
         page.wait_for_timeout(200)
 
         nav_checks(page, rep, 390)
+        listbar_same_line(page, rep, "390px")
         list_checks(page, rep)
         dialog_checks(page, rep)
         pane_checks(page, rep)

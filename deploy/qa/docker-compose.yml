@@ -1,0 +1,31 @@
+# Isolated QA environment for the tg-video Mini App. Never touches production.
+#   docker compose -f deploy/qa/docker-compose.yml --env-file deploy/qa/qa.env up -d --build
+#   docker compose -f deploy/qa/docker-compose.yml down -v
+# Requires deploy/qa/qa.env with QA_VNC_PASS (create it yourself, it is gitignored).
+services:
+  qa-app:
+    image: python:3.12-slim
+    network_mode: host
+    working_dir: /work
+    volumes:
+      - ../..:/work
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt
+      && python tests/e2e/fixture_app.py --port 8092 --workdir /tmp/qa352"
+    restart: unless-stopped
+
+  qa-browser:
+    build:
+      context: .
+      dockerfile: Dockerfile.qa
+    network_mode: host
+    environment:
+      - QA_VNC_PASS=${QA_VNC_PASS}
+      - QA_APP_URL=http://127.0.0.1:8092
+      - QA_AUTO_OPEN=${QA_AUTO_OPEN:-1}
+    volumes:
+      - ../..:/work
+      - ../../docs/qa/3.5.1:/artifacts
+    depends_on:
+      - qa-app
+    restart: unless-stopped

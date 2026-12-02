@@ -1,0 +1,14 @@
+{
+ "checks": 48,
+ "failed": 1,
+ "failures": [
+  {
+   "name": "listbar buttons on one line (390px)",
+   "ok": false,
+   "detail": [
+    458.6,
+    510.6
+   ]
+  }
+ ]
+}
