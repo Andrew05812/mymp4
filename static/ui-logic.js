@@ -110,6 +110,42 @@ function visibleSourceIds(sources, f, cats, mode) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     defaultState, filterAndSort, sortSources, toggleSelected, selectMany, counts,
-    sourceMatchesFilters, sourceMatchesQuery, splitByMode, clearSelection, filterAndSortInMode, visibleSourceIds,
+    sourceMatchesFilters, sourceMatchesQuery, splitByMode, clearSelection, filterAndSortInMode, visibleSourceIds, explainError, pruneSelection,
   };
+}
+
+// Human explanations for API and network failures (Russian UI, no raw English).
+function explainError(msg) {
+  const s = String(msg == null ? "" : msg).trim();
+  const low = s.toLowerCase();
+  if (!low) return "Неизвестная ошибка";
+  if (low.indexOf("expired init data") >= 0) {
+    return "Сессия Telegram истекла. Откройте Mini App заново из чата с ботом.";
+  }
+  if (/missing init data|bad signature|no trusted bot tokens|not owner/.test(low)) {
+    return "Нет доступа. Откройте Mini App из чата с ботом — вход выполняется автоматически.";
+  }
+  if (/failed to fetch|networkerror|load failed|network error|fetch failed/.test(low)) {
+    return "Нет связи с сервером. Проверьте интернет и повторите.";
+  }
+  if (/abort|timeout|timed out|не ответил/.test(low)) {
+    return "Сервер не отвечает. Повторите попытку.";
+  }
+  if (low.indexOf("method not allowed") >= 0) return "Это действие здесь недоступно.";
+  if (/^not found$/.test(low) || /^http 404$/.test(low)) {
+    return "Раздел не найден. Обновите приложение.";
+  }
+  if (/internal server error|bad gateway|service unavailable|gateway timeout|^http 5/.test(low)) {
+    return "Сервер ответил ошибкой. Повторите через минуту.";
+  }
+  if (/^http 4/.test(low)) return "Запрос отклонён. Обновите приложение.";
+  return s;
+}
+
+// Keep a selection honest: ids that no longer exist must not stay selected.
+function pruneSelection(sel, sources) {
+  const alive = new Set((sources || []).map((s) => s.id));
+  const next = new Set();
+  (sel ? Array.from(sel) : []).forEach((id) => { if (alive.has(id)) next.add(id); });
+  return next;
 }

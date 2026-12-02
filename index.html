@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>tg-video</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=2.4.0"></script>
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.4.8">
+<script src="/static/ui-logic.js?v=3.4.10"></script>
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.4.10">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -309,9 +309,24 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 <div id="ops-backup" role="tabpanel" aria-labelledby="tab-backup" hidden></div>
 
 <div class="toast" id="toast"></div>
-<script src="/static/ui-ui.js?v=3.4.8"></script>
+<script src="/static/ui-ui.js?v=3.4.10"></script>
 <script>
-const tg = Telegram.WebApp;
+// Without the SDK script Telegram.WebApp is undefined and the page renders an
+// empty shell. Fall back to a stub so the normal error state can explain what to do.
+const tg = (window.Telegram && window.Telegram.WebApp) ? Telegram.WebApp : {
+  initData: "",
+  initDataUnsafe: {},
+  colorScheme: "light",
+  themeParams: {},
+  ready: function () {},
+  expand: function () {},
+  onEvent: function () {},
+  offEvent: function () {},
+  showAlert: function (m) { window.alert(m); },
+  showConfirm: function (m, cb) { if (cb) cb(window.confirm(m)); },
+  openTelegramLink: function (u) { window.open(u, "_blank"); },
+  close: function () {},
+};
 tg.ready(); tg.expand();
 let state = defaultState();
 let S = { categories: [], sources: [], telegram: false, lastRefresh: 0 };
@@ -326,18 +341,29 @@ function toast(msg, kind) {
   toast._t = setTimeout(() => { el.className = 'toast'; }, 2200);
 }
 
-async function api(path, method = 'GET', body) {
-  const r = await fetch(path, {
-    method,
-    headers: { 'Content-Type': 'application/json', 'X-Init-Data': tg.initData },
+async function api(path, method = "GET", body, timeoutMs) {
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const limit = timeoutMs || 20000;
+  const timer = ctl ? setTimeout(function () { ctl.abort(); }, limit) : 0;
+  const opts = {
+    method: method,
+    headers: { "Content-Type": "application/json", "X-Init-Data": tg.initData },
     body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!r.ok) {
-    let d = 'HTTP ' + r.status;
-    try { d = (await r.json()).detail || d; } catch (e) {}
-    throw new Error(d);
+  };
+  if (ctl) opts.signal = ctl.signal;
+  try {
+    const r = await fetch(path, opts);
+    if (!r.ok) {
+      let d = "HTTP " + r.status;
+      try { d = (await r.json()).detail || d; } catch (e) {}
+      throw new Error(d);
+    }
+    return await r.json();
+  } catch (e) {
+    throw new Error(explainError(e && e.message ? e.message : String(e)));
+  } finally {
+    clearTimeout(timer);
   }
-  return r.json();
 }
 
 function setConn(ok, label) {
@@ -396,7 +422,7 @@ function esc(s) {
 }
 
 function renderStats() {
-  const c = counts(S.sources);
+  const c = counts(splitByMode(S.sources, state.mode === 'archive' ? 'archive' : 'active'));
   document.getElementById('sTotal').textContent = c.total;
   document.getElementById('sChannels').textContent = c.channels;
   document.getElementById('sGroups').textContent = c.groups;
@@ -540,8 +566,12 @@ function renderSources() {
   const list = filterAndSortInMode(S.sources, f, S.categories, mode);
   const totalInMode = splitByMode(S.sources, mode).length;
   const el = document.getElementById('sourcesList');
-  document.getElementById('rowcount').textContent =
-    'Показано ' + list.length + ' из ' + totalInMode;
+  const archivedTotal = splitByMode(S.sources, 'archive').length;
+  let rc = mode === 'archive'
+    ? 'В архиве: ' + totalInMode
+    : 'Показано ' + list.length + ' из ' + totalInMode;
+  if (mode !== 'archive' && archivedTotal) rc += ' · в архиве ' + archivedTotal;
+  document.getElementById('rowcount').textContent = rc;
   el.innerHTML = '';
   if (!list.length) {
     const filtered = !!(f.query || f.type !== 'all' || f.assigned !== 'all'
@@ -621,6 +651,8 @@ function render() {
   catsById = {};
   S.categories.forEach((c) => { catsById[c.id] = c; });
   const inArchive = state.mode === 'archive';
+  state.selected = pruneSelection(state.selected,
+    splitByMode(S.sources, inArchive ? 'archive' : 'active'));
   document.getElementById('modePill').hidden = !inArchive;
   const archBtn = document.getElementById('btnArchive');
   archBtn.classList.toggle('on', inArchive);
@@ -697,6 +729,7 @@ async function load() {
   } catch (e) {
     if (seq !== loadSeq) return;
     setConn(false, 'ошибка связи');
+    setRefresh('ошибка');
     showLoadError(e.message);
     toast('Ошибка загрузки', 'error');
   }
@@ -714,7 +747,7 @@ async function doRefresh() {
     toast('Список обновлён');
   } catch (e) {
     setRefresh('ошибка');
-    toast('Не удалось обновить: ' + e.message);
+    toast('Не удалось обновить: ' + e.message, 'error');
   } finally {
     btn.disabled = false; btn.textContent = '⟳';
   }
@@ -787,7 +820,8 @@ async function tgvConfirm(message, title) {
 async function deleteCat(id) {
   const c = catsById[id];
   const n = c ? c.source_count : 0;
-  if (!(await tgvConfirm('Удалить категорию "' + (c ? c.name : id) + '"?\nБудет снято ' + n + ' назначений.'))) return;
+  const nword = plural(n, 'назначение', 'назначения', 'назначений');
+  if (!(await tgvConfirm('Удалить категорию "' + (c ? c.name : id) + '"?\nБудет снято ' + n + ' ' + nword + '.'))) return;
   try {
     await api('/api/categories/' + id, 'DELETE');
     toast('Категория удалена');
@@ -799,8 +833,10 @@ async function assignSource(sid, catId) {
   try {
     await api('/api/assign', 'POST', { channel_id: sid, category_id: catId || null });
     toast(catId ? 'Назначено' : 'Назначение снято');
-    await load();
-  } catch (e) { toast('Ошибка: ' + e.message); }
+  } catch (e) {
+    toast('Не удалось назначить: ' + e.message, 'error');
+  }
+  await load();
 }
 
 async function bulkUnassign() {
@@ -865,7 +901,9 @@ function copyId(id) {
 async function archiveSources(ids, archived) {
   if (!ids || !ids.length) return;
   const verb = archived ? 'Архивировать' : 'Восстановить';
-  if (!(await tgvConfirm(verb + ' ' + ids.length + ' источник(ов)?'))) return;
+  const word = plural(ids.length, 'источник', 'источника', 'источников');
+  if (!(await tgvConfirm(verb + ' ' + ids.length + ' ' + word + '?',
+                         archived ? 'В архив' : 'Из архива'))) return;
   try {
     await api('/api/archive', 'POST', { channel_ids: ids, archived });
     toast(archived ? 'В архиве' : 'Восстановлено');
@@ -987,6 +1025,6 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.4.8"></script>
+<script src="/static/ui-ops.js?v=3.4.10"></script>
 </body>
 </html>

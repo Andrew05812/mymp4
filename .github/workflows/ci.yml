@@ -41,4 +41,6 @@ jobs:
         with:
           node-version: '22'
       - name: Frontend tests
-        run: node --test tests/frontend/ui-logic.test.js
+        run: |
+          node --test tests/frontend/ui-logic.test.js
+          node --test tests/ui-ops.test.mjs

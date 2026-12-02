@@ -321,7 +321,7 @@ function tgvHistoryRow(e) {
     '" data-testid="history-row">' +
     '<div class="htop"><span class="pill ' + tone + '" title="' + tgvEsc(e.etype) + '"><span class="dot ' + tone +
     '"></span>' + tgvEsc(tgvEventLabel(e.etype)) + '</span>' +
-    '<span class="htime">' + tgvFmt(e.ts) + '</span></div>' +
+    '<span class="htime">' + fmtHistoryTs(e.ts) + '</span></div>' +
     (e.source_title ? '<div class="htitle">' + tgvEsc(e.source_title) + '</div>' : '') +
     (hint ? '<div class="hint">' + tgvEsc(hint) + '</div>' : '') +
     (human ? '<div class="hdetail">' + tgvEsc(human) + '</div>' : '') +
@@ -688,6 +688,7 @@ function tgvPaneHeadHtml(id, title) {
 // Backend errors are English diagnostics for the log. The panel shows the owner
 // what to do next, and keeps the raw text out of the main path.
 function tgvErrorText(msg) {
+  if (typeof explainError === 'function') return explainError(msg);
   var s = String(msg == null ? '' : msg);
   if (/expired init data/i.test(s)) {
     return 'Сессия Telegram истекла. Откройте Mini App заново из чата с ботом.';
@@ -870,4 +871,15 @@ if (typeof module !== 'undefined' && module.exports) {
     tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel,
     tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead,
     tgvErrorText: tgvErrorText };
+}
+
+// Event timestamps to the second: dozens of events can share the same minute,
+// and rows without seconds become indistinguishable in the history list.
+function fmtHistoryTs(ts) {
+  if (!ts || !isFinite(ts)) return "—";
+  const d = new Date(ts * 1000);
+  if (isNaN(d.getTime())) return "—";
+  const p = (n) => String(n).padStart(2, "0");
+  return p(d.getDate()) + "." + p(d.getMonth() + 1) + " · " +
+    p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
 }

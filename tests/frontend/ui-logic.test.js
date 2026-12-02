@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { defaultState, filterAndSort, counts, toggleSelected, selectMany } = require('../../static/ui-logic.js');
+const { defaultState, filterAndSort, counts, toggleSelected, selectMany, explainError, pruneSelection } = require('../../static/ui-logic.js');
 
 const SRC = [
   { id: -1001, title: 'Alpha News', kind: 'channel', category_id: 1 },
@@ -132,4 +132,36 @@ test('visibleSourceIds respects filters and mode (select-all by filter)', () => 
   assert.deepEqual(visibleSourceIds(SRC, defaultState(), [], 'archive'), [-3]);
   // hidden (archived) not selected in active mode
   assert.ok(!visibleSourceIds(SRC, defaultState(), [], 'active').includes(-3));
+});
+
+test("explainError: network failures are explained in russian", () => {
+  assert.equal(explainError("Failed to fetch"), "Нет связи с сервером. Проверьте интернет и повторите.");
+  assert.equal(explainError("NetworkError when attempting to fetch resource."),
+               "Нет связи с сервером. Проверьте интернет и повторите.");
+});
+
+test("explainError: server and auth failures", () => {
+  assert.equal(explainError("Internal Server Error"), "Сервер ответил ошибкой. Повторите через минуту.");
+  assert.equal(explainError("HTTP 503"), "Сервер ответил ошибкой. Повторите через минуту.");
+  assert.equal(explainError("HTTP 404"), "Раздел не найден. Обновите приложение.");
+  assert.equal(explainError("expired init data"),
+               "Сессия Telegram истекла. Откройте Mini App заново из чата с ботом.");
+  assert.equal(explainError("bad signature"),
+               "Нет доступа. Откройте Mini App из чата с ботом — вход выполняется автоматически.");
+});
+
+test("explainError: keeps domain messages, handles blanks and timeouts", () => {
+  assert.equal(explainError("category not found"), "category not found");
+  assert.equal(explainError(""), "Неизвестная ошибка");
+  assert.equal(explainError(null), "Неизвестная ошибка");
+  assert.equal(explainError("AbortError"), "Сервер не отвечает. Повторите попытку.");
+});
+
+test("pruneSelection drops ids that left the list", () => {
+  const sel = new Set([-1, -2, -3]);
+  const next = pruneSelection(sel, [{ id: -1 }, { id: -3 }]);
+  assert.deepEqual([...next].sort((a, b) => a - b), [-3, -1]);
+  assert.deepEqual([...sel].sort((a, b) => a - b), [-3, -2, -1]);
+  assert.equal(pruneSelection(new Set(), SRC).size, 0);
+  assert.deepEqual([...pruneSelection(sel, [])], []);
 });

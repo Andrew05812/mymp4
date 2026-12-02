@@ -111,6 +111,8 @@
     var resolveFn = null;
     var done = false;
     var prev = document.activeElement;
+    var prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
 
     function settle(v) {
       if (done) return;
@@ -118,6 +120,7 @@
       d.back.classList.remove('tgv-open');
       var remove = function () {
         if (d.back.parentNode) d.back.parentNode.removeChild(d.back);
+        document.body.style.overflow = prevOverflow || '';
         if (prev && prev.focus) { try { prev.focus(); } catch (e) {} }
       };
       if (calm()) remove(); else setTimeout(remove, 190);
@@ -132,6 +135,18 @@
     });
     var onKey = function (ev) {
       if (ev.key === 'Escape') { ev.preventDefault(); bail(); }
+      if (ev.key === 'Tab') {
+        var items = d.box.querySelectorAll(
+          'button,input,select,textarea,[href],[tabindex]:not([tabindex="-1"])');
+        if (!items.length) return;
+        var first = items[0];
+        var last = items[items.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault(); last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault(); first.focus();
+        }
+      }
     };
     document.addEventListener('keydown', onKey);
 
@@ -231,6 +246,12 @@
             return;
           }
           settle(out);
+        });
+        d.body.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter' && !ev.shiftKey && ev.target && ev.target.tagName === 'INPUT') {
+            ev.preventDefault();
+            yes.click();
+          }
         });
         d.foot.appendChild(row2(no, yes));
         setTimeout(function () {

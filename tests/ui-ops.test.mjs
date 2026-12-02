@@ -232,3 +232,12 @@ test('history hides the details disclosure for a bare success row', () => {
   assert.doesNotMatch(html, /Технические детали/);
   assert.match(html, /title="video\.processed"/);
 });
+
+test("history shows the time to the second so rows stay distinguishable", () => {
+  u.tgvRenderHistory({
+    total: 1, limit: 50,
+    items: [{ etype: "video.enqueued", status: "pending", ts: 1700000000, source_title: "X" }],
+  });
+  const html = els["ops-history"].innerHTML;
+  assert.match(html, /\d{2}:\d{2}:\d{2}/);
+});

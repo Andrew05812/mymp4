@@ -6,7 +6,7 @@ client so tests run against a temp DB and a fake client.
 """
 from __future__ import annotations
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -32,6 +32,19 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                 refresher=None, avatar_cache=None, events=None, queue=None,
                 pause_store=None, rule_resolver=None, db_lock=None):
     app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def cache_policy(request: Request, call_next):
+        # index.html already carries ?v= on every asset. Without an explicit
+        # Cache-Control the Cloudflare edge applies heuristic caching to *.js/*.css
+        # and keeps serving a stale build after a deploy, so ask for revalidation.
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/static/"):
+            response.headers.setdefault("Cache-Control", "no-cache")
+        elif path != "/healthz":
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
         auth.verify(x_init_data)
