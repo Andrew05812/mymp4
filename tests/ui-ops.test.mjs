@@ -133,6 +133,21 @@ test('backup render formats size and integrity', () => {
   assert.match(html, /data-backupcreate/);
 });
 
+test('api errors are explained in Russian, not quoted raw', () => {
+  assert.equal(u.tgvErrorText('expired init data'),
+    'Сессия Telegram истекла. Откройте Mini App заново из чата с ботом.');
+  assert.equal(u.tgvErrorText('bad signature'),
+    'Нет доступа. Откройте Mini App из чата с ботом — вход выполняется автоматически.');
+  assert.equal(u.tgvErrorText('Failed to fetch'),
+    'Нет связи с сервером. Проверьте интернет и повторите.');
+  assert.equal(u.tgvErrorText('Method Not Allowed'), 'Это действие здесь недоступно.');
+  assert.equal(u.tgvErrorText('Internal Server Error'),
+    'Сервер ответил ошибкой. Повторите через минуту.');
+  // Unknown text must survive: it is the only clue for a real bug.
+  assert.equal(u.tgvErrorText('category not found'), 'category not found');
+  assert.equal(u.tgvErrorText('Not Found'), 'Раздел не найден. Обновите приложение.');
+});
+
 test('rules pane offers save in the header, not only below the fold', () => {
   u.tgvRenderRules({ categories: [], sources: [] });
   const html = els['ops-rules'].innerHTML;

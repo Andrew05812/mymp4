@@ -685,6 +685,27 @@ function tgvPaneHeadHtml(id, title) {
     '" aria-label="Обновить раздел" title="Обновить">⟳</button></div>';
 }
 
+// Backend errors are English diagnostics for the log. The panel shows the owner
+// what to do next, and keeps the raw text out of the main path.
+function tgvErrorText(msg) {
+  var s = String(msg == null ? '' : msg);
+  if (/expired init data/i.test(s)) {
+    return 'Сессия Telegram истекла. Откройте Mini App заново из чата с ботом.';
+  }
+  if (/missing init data|bad signature|no trusted bot tokens/i.test(s)) {
+    return 'Нет доступа. Откройте Mini App из чата с ботом — вход выполняется автоматически.';
+  }
+  if (/failed to fetch|networkerror|load failed/i.test(s)) {
+    return 'Нет связи с сервером. Проверьте интернет и повторите.';
+  }
+  if (/method not allowed/i.test(s)) return 'Это действие здесь недоступно.';
+  if (/^not found$/i.test(s)) return 'Раздел не найден. Обновите приложение.';
+  if (/^internal server error$/i.test(s) || /\b50[0-9]\b/.test(s)) {
+    return 'Сервер ответил ошибкой. Повторите через минуту.';
+  }
+  return s;
+}
+
 function tgvLoad(id) {
   var conf = TGV_PANES[id];
   var el = tgvPaneEl(id);
@@ -701,10 +722,10 @@ function tgvLoad(id) {
     el.innerHTML = tgvPaneHeadHtml(id, conf.title) +
       '<div class="tgv-state" data-testid="pane-error">' +
       '<span class="tgv-ico">⚠️</span><b>Не удалось загрузить</b>' +
-      '<p>' + tgvEsc(e.message) + '</p>' +
+      '<p>' + tgvEsc(tgvErrorText(e.message)) + '</p>' +
       '<button type="button" class="ghost" data-oprefresh="' + id + '">' +
       'Повторить</button></div>';
-    tgvToast('Ошибка загрузки: ' + e.message, 'error');
+    tgvToast('Ошибка загрузки: ' + tgvErrorText(e.message), 'error');
   });
 }
 
@@ -847,5 +868,6 @@ if (typeof module !== 'undefined' && module.exports) {
     tgvRenderMonitor: tgvRenderMonitor, tgvRenderBackup: tgvRenderBackup,
     tgvRenderRules: tgvRenderRules, tgvShow: tgvShow, tgvLoad: tgvLoad,
     tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel,
-    tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead };
+    tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead,
+    tgvErrorText: tgvErrorText };
 }

@@ -27,7 +27,7 @@ MEASURE = r"""
   const vw = document.documentElement.clientWidth;
   const out = { viewport: vw,
     scrollWidth: document.documentElement.scrollWidth,
-    offenders: [], small: [], overlaps: [] };
+    offenders: [], small: [], overlaps: [], wrappedAct: [] };
   const vis = (el) => {
     if (!el) return false;
     const r = el.getBoundingClientRect();
@@ -59,6 +59,14 @@ MEASURE = r"""
         text: String(el.textContent || el.tagName).trim().slice(0, 16),
         w: Math.round(r.width), h: Math.round(r.height)
       });
+    }
+  });
+  document.querySelectorAll(".src .act").forEach((actBlock) => {
+    const tops = new Set([...actBlock.children]
+      .filter((c) => c.getBoundingClientRect().height > 0)
+      .map((c) => Math.round(c.getBoundingClientRect().top)));
+    if (tops.size > 1) {
+      out.wrappedAct.push({rows: tops.size, kids: actBlock.children.length});
     }
   });
   document.querySelectorAll(".src").forEach((card) => {
@@ -131,6 +139,10 @@ def sweep(pw, rec, base, vp, w, h, theme):
         rec.check("%s/%s fits" % (vp, theme), not m["offenders"], m["offenders"][:5])
         rec.check("%s/%s no-overlap" % (vp, theme), not m["overlaps"], m["overlaps"][:5])
         rec.check("%s/%s touch" % (vp, theme), not m["small"], m["small"][:6])
+        # Select + two actions must stay on one line, otherwise the card grows a
+        # stray half-row and the second button drifts out of reach of the thumb.
+        rec.check("%s/%s card-actions one line" % (vp, theme),
+                  not m.get("wrappedAct"), m.get("wrappedAct", [])[:3])
         for tab in TABS[1:]:
             page.click("#tabnav button[data-tab='%s']" % tab)
             page.wait_for_timeout(400)
