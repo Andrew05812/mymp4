@@ -127,6 +127,16 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
             database.bulk_restore(a.channel_ids)
         return {"ok": True, "archived": a.archived}
 
+    @app.get("/api/refresh", dependencies=[Depends(auth_dep)])
+    async def api_refresh():
+        # Registered in the factory so every app instance (production, QA
+        # fixture, tests) exposes the same surface the frontend relies on.
+        if refresher is None:
+            raise HTTPException(status_code=404, detail="refresh unavailable")
+        count = await refresher()
+        import time as _time
+        return {"ok": True, "count": count, "updated": _time.time()}
+
     @app.get("/api/sources/{channel_id}/avatar", dependencies=[Depends(auth_dep)])
     async def source_avatar(channel_id: int):
         if avatar_cache is None:

@@ -16,7 +16,7 @@ import threading
 import time
 
 import uvicorn
-from fastapi import Header
+
 from telethon import events
 
 import config
@@ -84,13 +84,6 @@ app = build_app(database=db, auth=auth, tg_client=client,
                 refresher=refresh_sources, avatar_cache=avatar_cache,
                 events=event_log, queue=work_queue, pause_store=pause_store,
                 rule_resolver=rule_resolver, db_lock=db_lock)
-
-
-@app.get("/api/refresh")
-async def api_refresh(x_init_data: str = Header(default="", alias="X-Init-Data")):
-    auth.verify(x_init_data)
-    count = await refresh_sources()
-    return {"ok": True, "count": count, "updated": time.time()}
 
 
 class TelegramSink:

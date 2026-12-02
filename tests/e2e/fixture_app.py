@@ -190,9 +190,14 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
     events = EventLog(conn)
     queue = Queue(conn, eventlog=events, worker_id="fixture")
     rules = RuleResolver(conn)
+
+    async def fake_refresher() -> int:
+        """Simulate a source re-enumeration without any Telegram I/O."""
+        return len(cache.get())
+
     app = build_app(database=database, auth=TelegramAuth(FIXTURE_TOKEN, OWNER_ID),
                      tg_client=FakeClient(), root_dir=ROOT, source_cache=cache,
-                     refresher=None, avatar_cache=None, events=events, queue=queue,
+                     refresher=fake_refresher, avatar_cache=None, events=events, queue=queue,
                      pause_store=pause_store, rule_resolver=rules, db_lock=None)
 
     import telegram_mock

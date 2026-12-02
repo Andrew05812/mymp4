@@ -123,3 +123,33 @@ def test_archive_empty_rejected(client) -> None:
 def test_avatar_endpoint_requires_auth(client) -> None:
     # no auth header -> 401 (auth checked before avatar availability)
     assert client.get("/api/sources/-100123/avatar").status_code == 401
+
+
+def test_refresh_endpoint_available_on_every_instance(db) -> None:
+    """Regression: /api/refresh must be registered by build_app itself.
+
+    It used to be added only to the production module-level app, so QA
+    fixtures and other instances returned 404 while the frontend kept
+    calling it on every refresh click.
+    """
+    from fastapi.testclient import TestClient
+    from app.api import build_app
+
+    calls = []
+
+    async def fake_refresher() -> int:
+        calls.append(1)
+        return 7
+
+    auth = authmod.TelegramAuth(bot_tokens=[BOT], owner_id=OWNER, max_age_seconds=3600)
+    app = build_app(database=db, auth=auth, tg_client=FakeClient(),
+                    refresher=fake_refresher)
+    c = TestClient(app)
+    h = {"X-Init-Data": init_data_for()}
+    assert c.get("/api/refresh").status_code == 401
+    r = c.get("/api/refresh", headers=h)
+    assert r.status_code == 200
+    assert r.json()["count"] == 7 and calls
+    # Without an injected refresher the route reports 404 instead of crashing.
+    app2 = build_app(database=db, auth=auth, tg_client=FakeClient())
+    assert TestClient(app2).get("/api/refresh", headers=h).status_code == 404

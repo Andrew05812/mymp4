@@ -147,7 +147,8 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 .tabbar button span:not(.ti){max-width:100%;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
 .listbar{display:flex;align-items:center;gap:8px;margin:8px 2px 2px;flex-wrap:wrap}
-.listinfo{font-size:12px;color:var(--hint);min-width:0;flex:1 1 auto}
+/* flex-basis 0 keeps the wrap check from using the full text width: buttons stay on one line, the label truncates instead. */
+.listinfo{font-size:12px;color:var(--hint);min-width:0;flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .catcard{padding:0;overflow:hidden}
 .cathead{display:flex;align-items:center;gap:8px;padding:10px 12px}
 .cathead b{font-size:15px}
@@ -225,12 +226,12 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 <div id="view-srcs" role="tabpanel" aria-labelledby="tab-srcs">
 
 <div class="statgrid">
-  <div class="stat"><div class="n" id="sTotal">—</div><div class="l">источников</div></div>
-  <div class="stat"><div class="n" id="sChannels">—</div><div class="l">каналов</div></div>
-  <div class="stat"><div class="n" id="sGroups">—</div><div class="l">групп</div></div>
+  <div class="stat"><div class="n" id="sTotal">—</div><div class="l" id="lTotal">источников</div></div>
+  <div class="stat"><div class="n" id="sChannels">—</div><div class="l" id="lChannels">каналов</div></div>
+  <div class="stat"><div class="n" id="sGroups">—</div><div class="l" id="lGroups">групп</div></div>
   <div class="stat"><div class="n" id="sAssigned">—</div><div class="l">назначено</div></div>
   <div class="stat"><div class="n" id="sUnassigned">—</div><div class="l">неназначено</div></div>
-  <div class="stat"><div class="n" id="sCats">—</div><div class="l">категорий</div></div>
+  <div class="stat"><div class="n" id="sCats">—</div><div class="l" id="lCats">категорий</div></div>
 </div>
 
 <div class="card catcard">
@@ -421,14 +422,19 @@ function esc(s) {
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function setStat(id, labelId, value, one, few, many) {
+  document.getElementById(id).textContent = value;
+  document.getElementById(labelId).textContent = plural(value, one, few, many);
+}
+
 function renderStats() {
   const c = counts(splitByMode(S.sources, state.mode === 'archive' ? 'archive' : 'active'));
-  document.getElementById('sTotal').textContent = c.total;
-  document.getElementById('sChannels').textContent = c.channels;
-  document.getElementById('sGroups').textContent = c.groups;
+  setStat('sTotal', 'lTotal', c.total, 'источник', 'источника', 'источников');
+  setStat('sChannels', 'lChannels', c.channels, 'канал', 'канала', 'каналов');
+  setStat('sGroups', 'lGroups', c.groups, 'группа', 'группы', 'групп');
   document.getElementById('sAssigned').textContent = c.assigned;
   document.getElementById('sUnassigned').textContent = c.unassigned;
-  document.getElementById('sCats').textContent = S.categories.length;
+  setStat('sCats', 'lCats', S.categories.length, 'категория', 'категории', 'категорий');
 }
 
 const PREF_KEY = 'tgv3.4.prefs';
