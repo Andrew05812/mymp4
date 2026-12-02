@@ -1,8 +1,6 @@
 """Tests for the avatar cache and protected avatar endpoint."""
 from __future__ import annotations
 
-import pytest
-
 from app.core.avatars import AvatarCache
 
 

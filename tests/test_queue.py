@@ -1,8 +1,14 @@
 """Tests for the persistent processing queue (no real Telegram)."""
 from __future__ import annotations
 
-from app.core.queue import Queue, STATUS_PENDING, STATUS_PROCESSING
-from app.core.queue import STATUS_SUCCEEDED, STATUS_RETRY, STATUS_DEAD_LETTER
+from app.core.queue import (
+    STATUS_DEAD_LETTER,
+    STATUS_PENDING,
+    STATUS_PROCESSING,
+    STATUS_RETRY,
+    STATUS_SUCCEEDED,
+    Queue,
+)
 
 
 class Clock:

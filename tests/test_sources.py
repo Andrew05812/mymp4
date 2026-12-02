@@ -1,9 +1,7 @@
 """Tests for source (channel/group) classification and listing."""
 from __future__ import annotations
 
-import pytest
-
-from app.core.sources import classify_dialog, SourceKind, is_group_kind, is_source_kind
+from app.core.sources import SourceKind, classify_dialog, is_group_kind, is_source_kind
 
 
 class _FakeDialog:
@@ -88,7 +86,7 @@ async def _run(client):
 
 def test_enumerate_includes_channels_and_groups_no_dupes() -> None:
     import asyncio
-    from app.core.sources import SourceKind
+
     dialogs = [
         _FakeDialog(is_channel=True, is_group=False, megagroup=False, name="News", id=-1001),
         _FakeDialog(is_channel=True, is_group=True, megagroup=True, name="Big Group", id=-1002),

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 
+
 # Canonical event type namespaces used across the app.
 class Ev:
     SVC_START = "system.start"
@@ -107,19 +108,19 @@ class EventLog:
               until: float | None = None) -> int:
         where, params = [], []
         if etype:
-            where.append("etype=?");
+            where.append("etype=?")
             params.append(etype)
         if source_id is not None:
-            where.append("source_id=?");
+            where.append("source_id=?")
             params.append(source_id)
         if status:
-            where.append("status=?");
+            where.append("status=?")
             params.append(status)
         if since is not None:
-            where.append("ts>=?");
+            where.append("ts>=?")
             params.append(since)
         if until is not None:
-            where.append("ts<=?");
+            where.append("ts<=?")
             params.append(until)
         sql = "SELECT COUNT(*) FROM events"
         if where:

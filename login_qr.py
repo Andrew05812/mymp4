@@ -45,7 +45,7 @@ async def main() -> None:
             try:
                 await qr_login.wait(timeout=60)
                 break
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 print("QR expired; generating a new one...\n")
                 await qr_login.recreate()
             except SessionPasswordNeededError:

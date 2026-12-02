@@ -5,8 +5,12 @@ exclude = ["data", ".venv", "static"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
-ignore = []
+ignore = ["B008", "RUF001", "RUF005", "SIM102", "SIM105", "SIM108", "E731", "B904", "E501", "E702"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["UP031", "E402", "E501", "E702", "RUF059", "F841"]
+"login_qr.py" = ["E402", "E501", "SIM105"]

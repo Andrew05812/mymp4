@@ -2,8 +2,15 @@
 from __future__ import annotations
 
 from app.core import rules
-from app.core.rules import (RuleConfig, classify_media, media_meta, evaluate,
-                            keywords_match, apply_caption, RuleResolver)
+from app.core.rules import (
+    RuleConfig,
+    RuleResolver,
+    apply_caption,
+    classify_media,
+    evaluate,
+    keywords_match,
+    media_meta,
+)
 
 
 class _A:

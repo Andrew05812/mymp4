@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.auth import TelegramAuth
-from app.core.events import EventLog, Ev
+from app.core.events import EventLog
 from app.core.pause import PauseStore
 from app.core.queue import Queue
 from app.core.rules import RuleResolver

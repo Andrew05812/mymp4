@@ -17,8 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from playwright.sync_api import sync_playwright  # noqa: E402
-from telegram_mock import VIEWPORTS  # noqa: E402
+from playwright.sync_api import sync_playwright
+from telegram_mock import VIEWPORTS
 
 TABS = ["srcs", "queue", "history", "monitor", "rules", "backup"]
 

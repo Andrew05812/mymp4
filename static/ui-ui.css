@@ -85,3 +85,13 @@ button:focus-visible,select:focus-visible,input:focus-visible,[data-sel]:focus-v
 .tgv-pick-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tgv-pick-m{margin-left:auto;color:var(--hint);font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0}
 .toast.error{background:var(--dest);color:#fff}
+
+/* ---- 3.4.11 touch targets ------------------------------------------- */
+/* Compact chrome stays visually the same, but every control must be
+   reachable with a 44px finger: the hit area is grown, not the layout. */
+.iconbtn,.chip,.qact button,.bulkbar button,.hmore>summary{position:relative}
+.iconbtn::after,.chip::after,.qact button::after,.bulkbar button::after,
+.hmore>summary::after{content:"";position:absolute;left:50%;top:50%;
+  transform:translate(-50%,-50%);width:max(100%,44px);height:max(100%,44px);
+  border-radius:inherit;pointer-events:auto}
+select{min-height:44px}

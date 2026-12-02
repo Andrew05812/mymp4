@@ -9,9 +9,7 @@ from urllib.parse import urlencode
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.db import Database
 from app.core import auth as authmod
-
 
 BOT = "TEST:BOT"
 OWNER = 123

@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from app.core.db import Database, CURRENT_VERSION
+from app.core.db import CURRENT_VERSION, Database
 
 
 def _tables(conn: sqlite3.Connection) -> set[str]:

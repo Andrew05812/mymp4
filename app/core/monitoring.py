@@ -32,7 +32,6 @@ def _last(rows, field="ts"):
 def source_health(database, events, pause_store, sources, *, quiet_seconds=172800):
     """quiet_seconds default 48h (not auto-assigning Quiet to low activity)."""
     now = time.time()
-    conn = database.conn
     archived = database.archived_set()
     paused = pause_store.paused_set()
     assigned = database.all_assignments()

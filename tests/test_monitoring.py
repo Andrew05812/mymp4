@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from app.core import monitoring as mon
-from app.core.events import EventLog, Ev
+from app.core.events import Ev, EventLog
 from app.core.pause import PauseStore
 from app.core.sources import Source, SourceKind
 

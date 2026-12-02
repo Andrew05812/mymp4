@@ -1,12 +1,12 @@
 """Operational API endpoints: event history, queue, pause, rules, monitoring,
 settings, import/export, quick-add, backup info and admin audit."""
-import json
 import time
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Body, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.core import importexport, rules as rulesmod
+from app.core import importexport
+from app.core import rules as rulesmod
 
 
 def register_ops(app, *, database, auth, tg_client, events=None, queue=None,

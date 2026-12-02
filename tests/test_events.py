@@ -1,9 +1,7 @@
 """Tests for the event history repository."""
 from __future__ import annotations
 
-import time
-
-from app.core.events import EventLog, Ev
+from app.core.events import Ev, EventLog
 
 
 def test_record_and_query(db):

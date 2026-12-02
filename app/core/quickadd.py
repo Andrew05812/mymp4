@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 
 from app.core import sources
-from app.core.events import Ev
 
 
 def _parse_ref(ref: str) -> str:

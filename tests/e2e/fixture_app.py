@@ -195,8 +195,8 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
                      refresher=None, avatar_cache=None, events=events, queue=queue,
                      pause_store=pause_store, rule_resolver=rules, db_lock=None)
 
-    from fastapi.responses import HTMLResponse
     import telegram_mock
+    from fastapi.responses import HTMLResponse
 
     index_html = (ROOT / 'index.html').read_text(encoding='utf-8')
     sdk_tag = '<script src="https://telegram.org/js/telegram-web-app.js"></script>'

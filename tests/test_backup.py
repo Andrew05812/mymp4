@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sqlite3
-import tempfile
 
 from app.core import backup
 

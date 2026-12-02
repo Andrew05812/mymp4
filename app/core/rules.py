@@ -7,8 +7,7 @@ configuration is computed per message by ``RuleResolver``.
 from __future__ import annotations
 
 import re
-import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass
 
 # Content types (matching the Telegram media attributes, not file extension).
 TYPE_VIDEO = "video"

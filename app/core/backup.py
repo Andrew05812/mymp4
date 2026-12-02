@@ -11,6 +11,7 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
+
 from config import DATA_DIR
 
 BACKUP_DIR = Path.home() / "backups" / "tg-video"
@@ -109,7 +110,8 @@ def restore_plan(database, backup_path: str) -> dict:
     if integ != "ok":
         return {"ok": False, "error": f"backup failed integrity: {integ}"}
     # safety snapshot of the current DB (config.DATA_DIR / data.db)
-    import sqlite3, datetime
+    import datetime
+    import sqlite3
     safety = None
     try:
         db_path = _live_db_path(database)

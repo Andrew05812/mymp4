@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 from app.core import notify
-from app.core.queue import Queue
 from app.core.events import EventLog
-from app.core.pause import PauseStore
+from app.core.queue import Queue
 
 
 class Clock:

@@ -232,7 +232,7 @@ class Queue:
     def retry_all(self, statuses=(STATUS_FAILED, STATUS_DEAD_LETTER)) -> int:
         cur = self.conn.execute(
             "UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
-            "last_error=NULL WHERE status IN (%s)" % ",".join("?" * len(statuses)),
+            "last_error=NULL WHERE status IN (" + ",".join("?" * len(statuses)) + ")",
             [STATUS_PENDING, self._now_ts(), *statuses])
         self.conn.commit()
         return cur.rowcount
