@@ -10,6 +10,7 @@ interface still explains itself.
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 from pathlib import Path
@@ -19,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from playwright.sync_api import sync_playwright
 
 CYR = set("абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")
-BASE = "http://127.0.0.1:8091"
+BASE = os.environ.get("QA_APP_URL", "http://127.0.0.1:8092")
 
 
 class Report:
@@ -201,6 +202,13 @@ def pane_checks(page, rep):
     widths = page.eval_on_selector_all(
         "#ops-queue .qact button", "els => els.map((e) => Math.round(e.getBoundingClientRect().width))")
     rep.ok("queue actions compact", all(w <= 200 for w in widths) if widths else True, widths)
+    qclip = page.eval_on_selector_all(
+        "#ops-queue .statrow span:not(.pill)",
+        "els => { const vw = document.documentElement.clientWidth;"
+        " return els.filter((e) => e.scrollWidth > e.clientWidth + 1 ||"
+        " e.getBoundingClientRect().right > vw + 1)"
+        " .map((e) => e.textContent.trim()); }")
+    rep.ok("queue state text fits", not qclip, qclip)
     rep.shot(page, "ux-queue")
 
     page.click("#tabnav button[data-tab='monitor']")

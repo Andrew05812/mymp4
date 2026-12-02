@@ -106,7 +106,16 @@
   }
 
   // ---- confirm / form / pick -------------------------------------------
+  var dialogsOpen = 0;
+
   function openDialog(o, build) {
+    // Never stack dialogs: a second request while one is open (e.g. a fast
+    // double-tap on a card action) resolves as "dismissed" instead of
+    // leaving a second sheet behind the first one.
+    if (dialogsOpen > 0) {
+      return Promise.resolve(null);
+    }
+    dialogsOpen++;
     var d = sheet(o);
     var resolveFn = null;
     var done = false;
@@ -117,6 +126,7 @@
     function settle(v) {
       if (done) return;
       done = true;
+      dialogsOpen = Math.max(0, dialogsOpen - 1);
       d.back.classList.remove('tgv-open');
       var remove = function () {
         if (d.back.parentNode) d.back.parentNode.removeChild(d.back);

@@ -153,3 +153,29 @@ def test_refresh_endpoint_available_on_every_instance(db) -> None:
     # Without an injected refresher the route reports 404 instead of crashing.
     app2 = build_app(database=db, auth=auth, tg_client=FakeClient())
     assert TestClient(app2).get("/api/refresh", headers=h).status_code == 404
+
+
+def test_global_rules_roundtrip_keywords(db) -> None:
+    """D7 regression: global keyword/caption fields must survive a
+    PUT -> GET round trip (the UI relies on the GET to re-render the form,
+    and the pipeline reads them through RuleResolver.effective())."""
+    from app.api import build_app
+    from app.core.events import EventLog
+    from app.core.rules import RuleResolver
+    AuthCls = getattr(authmod, "TelegramAuth")
+    auth = AuthCls(BOT, owner_id=OWNER, max_age_seconds=3600)
+    app = build_app(database=db, auth=auth, tg_client=FakeClient(),
+                    events=EventLog(db.conn),
+                    rule_resolver=RuleResolver(db.conn))
+    c = TestClient(app)
+    h = {"X-Init-Data": init_data_for()}
+    r = c.put("/api/rules/global",
+              json={"include_keywords": "qa-351",
+                    "keyword_mode": "phrase",
+                    "caption_mode": "prepend"},
+              headers=h)
+    assert r.status_code == 200
+    got = c.get("/api/rules/global", headers=h).json()["rules"]
+    assert got["include_keywords"] == "qa-351"
+    assert got["keyword_mode"] == "phrase"
+    assert got["caption_mode"] == "prepend"

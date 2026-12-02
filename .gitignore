@@ -29,3 +29,11 @@ docs/qa/3.4.0/after/
 docs/qa/3.4.0/final/
 docs/qa/3.4.0/v34/
 *.mysw-bak-*
+
+# QA 3.5.1: bulk runs stay local, curated evidence lives in curated/
+docs/qa/3.5.1/diag-*/
+docs/qa/3.5.1/repro-modal/
+docs/qa/3.5.1/session-*/
+docs/qa/3.5.1/ux/
+docs/qa/3.5.1/visual/
+docs/qa/3.5.1/*.log

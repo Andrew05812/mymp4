@@ -6,6 +6,7 @@
 <title>tg-video</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="/static/ui-logic.js?v=3.4.10"></script>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/ui-ui.css?v=3.4.11">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
@@ -213,6 +214,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 #ruleSaveBtn,#rulePreviewBtn{flex:1 1 140px}
 .fieldrow > span{font-size:11px;color:var(--hint);letter-spacing:.2px}
 .statrow{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--hint);margin-top:6px}
+.statrow>span:not(.pill){flex:1 1 160px;min-width:0;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -808,7 +810,8 @@ function validateCategory(v) {
   const topic = parseInt(v.topic_id, 10);
   const mins = parseInt(v.min_seconds, 10);
   if (!name) errs.name = 'Введите название';
-  else if (name.length > 100) errs.name = 'Максимум 100 символов';
+  // count code points (emoji etc.), like the backend does
+  else if (Array.from(name).length > 100) errs.name = 'Максимум 100 символов';
   if (!Number.isFinite(topic) || topic <= 0) errs.topic_id = 'Целое число больше 0';
   if (!Number.isFinite(mins) || mins < 0 || mins > 86400) errs.min_seconds = '0 – 86400';
   return Object.keys(errs).length ? errs : null;

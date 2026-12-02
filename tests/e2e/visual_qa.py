@@ -10,6 +10,9 @@ Writes screenshots and a JSON metrics report.
 from __future__ import annotations
 
 import argparse
+import os
+
+BASE = os.environ.get("QA_APP_URL", "http://127.0.0.1:8092")
 import json
 import sys
 import time
@@ -238,7 +241,7 @@ def flows_assign(pw, rec, base):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default="http://127.0.0.1:8091")
+    ap.add_argument("--base", default=BASE)
     ap.add_argument("--out", default="/out")
     ap.add_argument("--viewports", default="all")
     ap.add_argument("--skip-flows", action="store_true")

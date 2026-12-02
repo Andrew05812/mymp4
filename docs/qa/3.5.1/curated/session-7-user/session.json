@@ -1,0 +1,185 @@
+{
+ "results": [
+  {
+   "name": "app opens on sources",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "search filters list",
+   "ok": true,
+   "detail": {
+    "before": 9,
+    "after": 1
+   }
+  },
+  {
+   "name": "empty search shows state",
+   "ok": true,
+   "detail": {
+    "empty": 1
+   }
+  },
+  {
+   "name": "reset restores list",
+   "ok": true,
+   "detail": {
+    "n": 9,
+    "expected": 9
+   }
+  },
+  {
+   "name": "type filter narrows list",
+   "ok": true,
+   "detail": {
+    "channels": 7,
+    "all": 9
+   }
+  },
+  {
+   "name": "empty category name blocked",
+   "ok": true,
+   "detail": {
+    "invalid": 2
+   }
+  },
+  {
+   "name": "category created and visible",
+   "ok": true,
+   "detail": {
+    "name": "QA 3.5.1"
+   }
+  },
+  {
+   "name": "source assigned to new category",
+   "ok": true,
+   "detail": {
+    "source": "1012",
+    "toast": "Назначено"
+   }
+  },
+  {
+   "name": "double refresh keeps list",
+   "ok": true,
+   "detail": {
+    "n": 9
+   }
+  },
+  {
+   "name": "archive mode opens",
+   "ok": true,
+   "detail": {
+    "pill": "архив"
+   }
+  },
+  {
+   "name": "source archived",
+   "ok": true,
+   "detail": {
+    "archived": "Аниме-дайджест"
+   }
+  },
+  {
+   "name": "archived source visible in archive",
+   "ok": true,
+   "detail": {
+    "n": 4
+   }
+  },
+  {
+   "name": "source restored to active",
+   "ok": true,
+   "detail": {
+    "title": "Аниме-дайджест"
+   }
+  },
+  {
+   "name": "queue pauses",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "name": "queue resumes",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "name": "retry-all pressed",
+   "ok": true,
+   "detail": {
+    "label": "Повторить ошибки (1)"
+   }
+  },
+  {
+   "name": "resend pressed on unknown item",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "name": "history lists events",
+   "ok": true,
+   "detail": {
+    "n": 6
+   }
+  },
+  {
+   "name": "history problems filter works",
+   "ok": true,
+   "detail": {
+    "problems": 3,
+    "all": 6
+   }
+  },
+  {
+   "name": "monitor shows sources",
+   "ok": true,
+   "detail": {
+    "n": 12
+   }
+  },
+  {
+   "name": "rule saved",
+   "ok": true,
+   "detail": {
+    "toast": "Правила сохранены"
+   }
+  },
+  {
+   "name": "rule persists after refresh",
+   "ok": true,
+   "detail": {
+    "value": "qa-check-351"
+   }
+  },
+  {
+   "name": "backup created",
+   "ok": true,
+   "detail": {
+    "before": 1,
+    "after": 1,
+    "toast": "Копия не создана: script not found: /root/bin/backup_tg_video_db.py"
+   }
+  },
+  {
+   "name": "category survives reload",
+   "ok": true,
+   "detail": {
+    "name": "QA 3.5.1"
+   }
+  },
+  {
+   "name": "dark theme applies",
+   "ok": true,
+   "detail": {
+    "scheme": "normal"
+   }
+  }
+ ],
+ "console_errors": [
+  "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+ ],
+ "failed_requests": [],
+ "bad_responses": [],
+ "video": "/artifacts/session-7-user/video/page@77ecb872e194e37228f96a6f3bfcd31d.webm",
+ "finished": "2026-12-02T18:05:27"
+}

@@ -1,0 +1,88 @@
+{
+ "results": [
+  {
+   "name": "invalid numbers rejected",
+   "ok": true,
+   "detail": "['Целое число больше 0', '0 – 86400']"
+  },
+  {
+   "name": "long unicode category created",
+   "ok": true,
+   "detail": "100"
+  },
+  {
+   "name": "150-char name rejected",
+   "ok": true,
+   "detail": "['Максимум 100 символов']"
+  },
+  {
+   "name": "search probe safe: script",
+   "ok": true,
+   "detail": "0"
+  },
+  {
+   "name": "search probe safe: sql",
+   "ok": true,
+   "detail": "0"
+  },
+  {
+   "name": "search probe safe: wildcards",
+   "ok": true,
+   "detail": "0"
+  },
+  {
+   "name": "rapid tab switching stable",
+   "ok": true,
+   "detail": "0"
+  },
+  {
+   "name": "reload closes form cleanly",
+   "ok": true,
+   "detail": "True"
+  },
+  {
+   "name": "double archive does not break",
+   "ok": true,
+   "detail": "[9, 8]"
+  },
+  {
+   "name": "history loads more (no pager, fixture small)",
+   "ok": true,
+   "detail": "pager absent"
+  },
+  {
+   "name": "queue pause/resume idempotent",
+   "ok": true,
+   "detail": "True"
+  },
+  {
+   "name": "route /api/definitely-missing handled",
+   "ok": true,
+   "detail": "{\"detail\":\"Not Found\"}"
+  },
+  {
+   "name": "route /qa/nope handled",
+   "ok": true,
+   "detail": "{\"detail\":\"Not Found\"}"
+  },
+  {
+   "name": "route /static/nope.js handled",
+   "ok": true,
+   "detail": "{\"detail\":\"Not Found\"}"
+  },
+  {
+   "name": "whitespace-only keywords rejected or saved visibly",
+   "ok": true,
+   "detail": "Правила сохранены"
+  },
+  {
+   "name": "keywords restored",
+   "ok": true,
+   "detail": ""
+  }
+ ],
+ "console_errors": [],
+ "failed_requests": [],
+ "bad_responses": [],
+ "finished": "2026-12-02T19:21:09"
+}

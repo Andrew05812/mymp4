@@ -171,6 +171,10 @@ class RuleResolver:
     def __init__(self, conn) -> None:
         self.conn = conn
 
+    _STR_COLS = ("include_keywords", "exclude_keywords", "keyword_mode",
+                 "caption_mode", "caption_template")
+    _NULLABLE_STR_COLS = ("include_keywords", "exclude_keywords", "caption_template")
+
     def global_config(self) -> RuleConfig:
         base = RuleConfig()
         for k in _TYPE_COLS + _NUM_COLS + ("allow_album",):
@@ -185,6 +189,18 @@ class RuleResolver:
                         setattr(base, k, int(val) if val != "null" else None)
                 except ValueError:
                     pass
+        for k in self._STR_COLS:
+            v = self.conn.execute(
+                "SELECT value FROM settings WHERE key=?", (self._GLOBAL_PREFIX + k,)).fetchone()
+            if v is None:
+                continue
+            val = v["value"]
+            if val in ("", "None", "null"):
+                if k in self._NULLABLE_STR_COLS:
+                    setattr(base, k, None)
+                # modes keep their dataclass defaults when stored empty
+            else:
+                setattr(base, k, val)
         return base
 
     def category_partial(self, category_id: int) -> dict:

@@ -4,14 +4,14 @@
 # Requires deploy/qa/qa.env with QA_VNC_PASS (create it yourself, it is gitignored).
 services:
   qa-app:
-    image: python:3.12-slim
+    build:
+      context: ../..
+      dockerfile: deploy/qa/Dockerfile.app
+    image: mysw-qa-app
     network_mode: host
     working_dir: /work
     volumes:
       - ../..:/work
-    command: >
-      sh -c "pip install --no-cache-dir -r requirements.txt
-      && python tests/e2e/fixture_app.py --port 8092 --workdir /tmp/qa352"
     restart: unless-stopped
 
   qa-browser:
