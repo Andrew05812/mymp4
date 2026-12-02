@@ -63,11 +63,13 @@ QA-инфраструктура:
   `curated/` (ключевые артефакты + отчёты свитов). Массовые прогоны (session-*, ux/, visual/)
   исключены из Git через `.gitignore`, лежат локально на сервере.
 
-## Production-статус
+## Production-статус (завершено)
 
-- Код 3.5.1 (фиксы D1–D11) зафиксирован в репозитории и опубликован в `origin/main`.
-- Развёртывание на production (`tg-video.service`) выполняется отдельным шагом после push
-  со сверкой running-версии, healthz и `telegram_connected`; результат — в `iterations.md`.
+- Коммит `4924b7e` опубликован в `origin/main`.
+- `tg-video.service` перезапущен (PID 69222, 22:29:53), журнал чистый.
+- `http://127.0.0.1:8080/healthz` → `{"status":"ok","telegram_connected":true}`.
+- Tailscale Funnel → `healthz` ok; публичный Mini App (Cloudflare Worker) → HTTP 200.
+- Откат не потребовался (без миграций схемы, без правок `.env` и данных).
 
 ## Оставшиеся вопросы
 
