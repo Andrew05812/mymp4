@@ -21,6 +21,7 @@ import json
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlencode
@@ -36,17 +37,84 @@ from app.core.events import EventLog
 from app.core.pause import PauseStore
 from app.core.queue import Queue
 from app.core.rules import RuleResolver
-from app.core.sources import Source, SourceCache, SourceKind
+from app.core.sources import (Source, SourceCache, SourceKind,
+                              enumerate_sources)
 
 FIXTURE_TOKEN = "1000000001:e2e-visual-qa-token"
 OWNER_ID = 424242100
 
 
+class _FakeEntity:
+    def __init__(self, id_, title, username, broadcast=True, group=False,
+                 members=None):
+        self.id = id_
+        self.title = title
+        self.username = username
+        self.broadcast = broadcast
+        self.megagroup = group
+        self.gigagroup = False
+        self.bot = None
+        self.user = None
+        self.participants_count = members
+
+
+class _FakeDialog:
+    """Minimal Dialog stand-in for sources.enumerate_sources()."""
+
+    def __init__(self, id_, title, kind, username, members):
+        self.id = id_
+        self.name = title
+        self.is_user = False
+        self.is_group = kind == SourceKind.GROUP
+        self.is_channel = kind == SourceKind.CHANNEL
+        self.entity = _FakeEntity(id_, title, username,
+                                  broadcast=(kind == SourceKind.CHANNEL),
+                                  group=(kind == SourceKind.GROUP),
+                                  members=members)
+
+
 class FakeClient:
     """Telethon client stand-in: reports connected, performs no network I/O."""
 
+    # Resolvable entities for the quick-add (C1) scenario in E2E.
+    _ENTITIES = {
+        "technoreview": (1001, "ТехноОбзор", "technoreview", True, False, 184500),
+        "newqa_channel": (2001, "QA Новый канал", "newqa_channel", True, False, 500),
+        "qa_forum": (-2002, "QA Форум", "qa_forum", False, True, 60),
+        # Resolvable AND present in the account dialogs, but not yet in the
+        # fixture DB: refresh must pick it up exactly like production.
+        "qa_newin_dialogs": (3001, "QA Новый эфир", "qa_newin_dialogs",
+                             True, False, 1234),
+    }
+
     def is_connected(self) -> bool:
         return True
+
+    async def get_entity(self, ref):
+        key = str(ref).strip()
+        if key.startswith("@"):
+            key = key[1:]
+        ent = self._ENTITIES.get(key)
+        if ent is None:
+            raise ValueError("no such public channel or group")
+        id_, title, username, broadcast, group, members = ent
+        return _FakeEntity(id_, title, username, broadcast, group, members)
+
+    async def iter_dialogs(self, limit=None):
+        """The account's dialogs: every seeded source plus the extra entities
+        not in the fixture DB yet (mirrors the production dialog list)."""
+        seen = set()
+        for sid, title, kind, user, mem, _c, _a in SOURCES:
+            seen.add(sid)
+            yield _FakeDialog(sid, title, kind, user, mem)
+        for key, (id_, title, username, broadcast, group, members) in \
+                self._ENTITIES.items():
+            # newqa_channel is resolvable but NOT in the dialogs: it must stay
+            # out of the source list (tests the "not in dialogs" C1 branch).
+            if id_ in seen or key == "newqa_channel":
+                continue
+            kind = SourceKind.GROUP if group else SourceKind.CHANNEL
+            yield _FakeDialog(id_, title, kind, username, members)
 
 
 def init_data(token: str = FIXTURE_TOKEN, owner_id: int = OWNER_ID,
@@ -191,14 +259,20 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
     queue = Queue(conn, eventlog=events, worker_id="fixture")
     rules = RuleResolver(conn)
 
-    async def fake_refresher() -> int:
-        """Simulate a source re-enumeration without any Telegram I/O."""
-        return len(cache.get())
+    client = FakeClient()
+
+    async def fixture_refresher() -> int:
+        """Production refresh_sources semantics: enumerate the client's
+        dialogs and replace the cache, without any Telegram I/O."""
+        items = await enumerate_sources(client)
+        cache.set(items)
+        return len(items)
 
     app = build_app(database=database, auth=TelegramAuth(FIXTURE_TOKEN, OWNER_ID),
-                     tg_client=FakeClient(), root_dir=ROOT, source_cache=cache,
-                     refresher=fake_refresher, avatar_cache=None, events=events, queue=queue,
-                     pause_store=pause_store, rule_resolver=rules, db_lock=None)
+                     tg_client=client, root_dir=ROOT, source_cache=cache,
+                     refresher=fixture_refresher, avatar_cache=None, events=events, queue=queue,
+                     pause_store=pause_store, rule_resolver=rules,
+                     db_lock=threading.RLock())
 
     import telegram_mock
     from fastapi.responses import HTMLResponse

@@ -99,6 +99,59 @@ def main():
         pg.wait_for_timeout(300)
 
         dismiss_form()
+        # 2b. D6: duplicate category names are rejected in the UI (3.5.2)
+        pg.click("#btnAddCat")
+        pg.wait_for_selector("[data-testid=cat-form]")
+        pg.locator("[data-field=name] input").fill("D6 Е2Е")
+        pg.locator("[data-field=topic_id] input").fill("9200")
+        pg.locator("[data-field=min_seconds] input").fill("0")
+        pg.click("[data-testid=form-submit]")
+        pg.wait_for_timeout(900)
+        chips = pg.inner_text("#catChips") if pg.locator("#catChips").count() else ""
+        step("d6: base category created", "D6 Е2Е" in chips, chips[:120])
+        # case/whitespace variant of the same name must be rejected
+        pg.click("#btnAddCat")
+        pg.wait_for_selector("[data-testid=cat-form]")
+        pg.locator("[data-field=name] input").fill(" d6 е2е ")
+        pg.locator("[data-field=topic_id] input").fill("9201")
+        pg.click("[data-testid=form-submit]")
+        pg.wait_for_timeout(600)
+        errs = [e.inner_text() for e in pg.locator(".tgv-err").all() if e.inner_text()]
+        form_open = pg.locator("[data-testid=cat-form]").count() == 1
+        step("d6: case/whitespace dup rejected with inline error",
+             any("уже есть" in e for e in errs) and form_open, errs)
+        pg.screenshot(path=str(OUT / "05-d6-dup-create.png"))
+        pg.locator("[data-testid=form-cancel]").click()
+        pg.wait_for_timeout(300)
+        # rename to an existing name must be rejected too
+        pg.locator(".catrow", has=pg.locator(".cname", has_text="D6 Е2Е")).first \
+            .locator("[data-edit]").click()
+        pg.wait_for_selector("[data-testid=cat-form]")
+        pg.locator("[data-field=name] input").fill("Кино")
+        pg.click("[data-testid=form-submit]")
+        pg.wait_for_timeout(600)
+        errs = [e.inner_text() for e in pg.locator(".tgv-err").all() if e.inner_text()]
+        step("d6: rename to existing name rejected",
+             any("уже есть" in e for e in errs), errs)
+        # rename to a unique name succeeds
+        pg.locator("[data-field=name] input").fill("D6 Е2Е финал")
+        pg.click("[data-testid=form-submit]")
+        pg.wait_for_timeout(900)
+        chips = pg.inner_text("#catChips") if pg.locator("#catChips").count() else ""
+        step("d6: rename to unique name ok", "D6 Е2Е финал" in chips and chips.count("D6 Е2Е") == 1,
+             chips[:160])
+        pg.screenshot(path=str(OUT / "06-d6-rename.png"))
+        # cleanup: delete the D6 category so later sessions start clean
+        pg.locator(".catrow", has=pg.locator(".cname", has_text="D6 Е2Е финал")).first \
+            .locator("[data-del]").click()
+        pg.wait_for_timeout(400)
+        if pg.locator("[data-testid=confirm]").count():
+            pg.click("[data-testid=confirm-yes]")
+            pg.wait_for_timeout(700)
+        chips = pg.inner_text("#catChips") if pg.locator("#catChips").count() else ""
+        step("d6: cleanup removed category", "D6 Е2Е финал" not in chips, chips[:160])
+
+        dismiss_form()
         # 3. search with special chars (regex/XSS probes)
         for probe, label in [("<script>alert(1)</script>", "script"),
                              ("' OR 1=1 --", "sql"), ("*\\$%[", "wildcards")]:

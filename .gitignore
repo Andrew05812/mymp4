@@ -37,3 +37,11 @@ docs/qa/3.5.1/session-*/
 docs/qa/3.5.1/ux/
 docs/qa/3.5.1/visual/
 docs/qa/3.5.1/*.log
+
+# QA 3.5.2 raw session artifacts (curated subset committed under docs/qa/3.5.2/curated)
+docs/qa/3.5.2/baseline-*/
+docs/qa/3.5.2/c1c2/
+docs/qa/3.5.2/d6-e2e/
+docs/qa/3.5.2/videos/
+docs/qa/3.5.2/traces/
+docs/qa/3.5.2/reports/

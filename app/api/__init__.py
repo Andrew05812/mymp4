@@ -76,13 +76,29 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
             items.append(d)
         return {"categories": cats, "sources": items}
 
+    def _find_category_by_name(name: str, exclude_id: int | None = None) -> dict | None:
+        """Case/space-insensitive lookup; duplicate names make UI selectors
+        ambiguous, so the name is the category's user-facing identity (D6)."""
+        norm = name.strip().casefold()
+        for c in database.list_categories():
+            if c["id"] != exclude_id and c["name"].strip().casefold() == norm:
+                return c
+        return None
+
     @app.post("/api/categories", dependencies=[Depends(auth_dep)])
     def add_category(cat: CategoryIn):
+        if _find_category_by_name(cat.name) is not None:
+            raise HTTPException(status_code=409,
+                                detail="Категория с таким именем уже существует")
         cid = database.create_category(cat.name.strip(), cat.topic_id, cat.min_seconds)
         return {"ok": True, "id": cid}
 
     @app.put("/api/categories/{category_id}", dependencies=[Depends(auth_dep)])
     def edit_category(category_id: int, cat: CategoryIn):
+        dup = _find_category_by_name(cat.name, exclude_id=category_id)
+        if dup is not None:
+            raise HTTPException(status_code=409,
+                                detail="Категория с таким именем уже существует")
         n = database.update_category(category_id, cat.name.strip(), cat.topic_id, cat.min_seconds)
         if n == 0:
             raise HTTPException(status_code=404, detail="category not found")

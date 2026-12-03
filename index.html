@@ -88,6 +88,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 .badge.ch{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
 .badge.gr{background:color-mix(in srgb,#9b59b6 16%,transparent);color:#9b59b6}
 .badge.cat{background:color-mix(in srgb,var(--hint) 18%,transparent);color:var(--txt);text-transform:none;letter-spacing:0;font-weight:600}
+.badge.pause{background:color-mix(in srgb,#e6a23c 18%,transparent);color:#b45309;text-transform:none;letter-spacing:0;font-weight:600}
 .src .act{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;width:100%}
 .src .act button{min-height:44px;min-width:44px;padding:6px 12px;font-size:13px}
 .src .act select{flex:1 1 88px;min-width:88px;max-width:100%;min-height:44px}
@@ -281,6 +282,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
   <span class="listinfo" id="rowcount">—</span>
   <span class="pill ok" id="refreshPill" hidden><span class="dot ok"></span><span id="refreshLabel">—</span></span>
   <span class="pill warn" id="modePill" hidden><span class="dot warn"></span><span>архив</span></span>
+  <button type="button" class="iconbtn" id="btnAddSrc" aria-label="Добавить источник" title="Добавить источник"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
   <button type="button" class="iconbtn" id="btnRefresh" aria-label="Обновить список" title="Обновить"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.4"/><path d="M20 5v6h-6"/></svg></button>
   <button type="button" class="iconbtn" id="btnArchive" aria-pressed="false" aria-label="Архив источников" title="Архив"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M4 8l1.4-3.4A2 2 0 0 1 7.3 3h9.4a2 2 0 0 1 1.9 1.6L20 8"/><path d="M10 12h4"/></svg></button>
 </div>
@@ -332,7 +334,16 @@ const tg = (window.Telegram && window.Telegram.WebApp) ? Telegram.WebApp : {
 };
 tg.ready(); tg.expand();
 let state = defaultState();
-let S = { categories: [], sources: [], telegram: false, lastRefresh: 0 };
+let S = { categories: [], sources: [], paused: {}, telegram: false, lastRefresh: 0 };
+
+async function loadPauses() {
+  try {
+    const p = await api('/api/pauses');
+    const m = {};
+    (p.paused || []).forEach((x) => { m[x.source_id] = x; });
+    return m;
+  } catch (e) { return S.paused || {}; }
+}
 let catsById = {};
 
 function toast(msg, kind) {
@@ -406,6 +417,16 @@ const ICON_RESTORE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14
   + '<path d="M4 9h11a5 5 0 0 1 0 10h-6"/></svg>';
 const ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/>'
   + '<path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>';
+const ICON_PAUSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>';
+const ICON_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>';
+
+function pauseLabel(row) {
+  if (!row) return '';
+  if (!row.resume_at) return '∞';
+  const d = new Date(row.resume_at * 1000);
+  const p2 = (n) => String(n).padStart(2, '0');
+  return 'до ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+}
 
 function fmtNum(n) {
   const v = Number(n);
@@ -615,7 +636,8 @@ function renderSources() {
       '<div class="body">' +
         '<div class="' + nameClass + '"' + openAttr + '>' + esc(s.title) + '</div>' +
         '<div class="badges">' + kindBadge(s.kind) +
-          (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') + '</div>' +
+          (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') +
+          (S.paused && S.paused[s.id] ? '<span class="badge pause" data-paused="' + s.id + '" title="Пауза: ' + esc(pauseLabel(S.paused[s.id])) + '">⏸ ' + esc(pauseLabel(S.paused[s.id])) + '</span>' : '') + '</div>' +
         '<div class="meta">ID ' + s.id +
           (s.members != null ? ' · ' + fmtNum(s.members) + ' уч.' : '') +
           (s.username ? ' · @' + esc(s.username) : '') + '</div>' +
@@ -625,6 +647,9 @@ function renderSources() {
         (mode === 'archive'
           ? '<button type="button" class="ghost iconbtn sm" data-restore="' + s.id + '" title="\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c" aria-label="\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c">' + ICON_RESTORE + '</button>'
           : '<button type="button" class="ghost iconbtn sm" data-arch="' + s.id + '" title="\u0412 \u0430\u0440\u0445\u0438\u0432" aria-label="\u0412 \u0430\u0440\u0445\u0438\u0432">' + ICON_ARCH + '</button>') +
+        (S.paused && S.paused[s.id]
+          ? '<button type="button" class="ghost iconbtn sm onpause" data-resume="' + s.id + '" title="\u0412\u043e\u0437\u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c" aria-label="\u0412\u043e\u0437\u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c">' + ICON_PLAY + '</button>'
+          : (mode === 'active' ? '<button type="button" class="ghost iconbtn sm" data-pause="' + s.id + '" title="\u041f\u0430\u0443\u0437\u0430" aria-label="\u041f\u0430\u0443\u0437\u0430">' + ICON_PAUSE + '</button>' : '')) +
         '<button type="button" class="ghost iconbtn sm" data-copy="' + s.id + '" title="\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c ID" aria-label="\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c ID">' + ICON_COPY + '</button>' +
       '</div>';
     el.appendChild(d);
@@ -728,6 +753,7 @@ async function load() {
     if (seq !== loadSeq) return;
     S.categories = d.categories || [];
     S.sources = d.sources || [];
+    S.paused = await loadPauses();
     window.tgvState = S;
     setConn(d.telegram !== false, d.telegram === false ? 'нет связи' : 'онлайн');
     lastOk = Date.now();
@@ -778,6 +804,82 @@ async function saveCategory(existing, form) {
   }
 }
 
+async function openPauseModal(id) {
+  const src = (S.sources || []).find((x) => x.id === id);
+  if (!window.tgvUI || !tgvUI.form) { toast('Форма недоступна', 'error'); return; }
+  const res = await tgvUI.form({
+    title: 'Пауза: ' + (src ? src.title : id),
+    description: 'На время паузы видео из источника не пересылаются.',
+    submitLabel: 'Поставить на паузу',
+    testid: 'pause-form',
+    fields: [
+      { name: 'duration', label: 'Срок', type: 'select', value: '24h',
+        options: [
+          { value: '1h', label: '1 час' },
+          { value: '6h', label: '6 часов' },
+          { value: '12h', label: '12 часов' },
+          { value: '24h', label: '24 часа' },
+          { value: 'indefinite', label: 'Бессрочно' },
+        ] },
+    ],
+  });
+  if (!res) return;
+  try {
+    await api('/api/sources/pause', 'POST', { channel_ids: [id], duration: res.duration });
+    toast('Пауза поставлена');
+    await load();
+  } catch (e) { toast('Ошибка: ' + e.message, 'error'); }
+}
+
+async function resumeSource(id) {
+  try {
+    await api('/api/sources/resume', 'POST', { channel_ids: [id] });
+    toast('Источник возобновлён');
+    await load();
+  } catch (e) { toast('Ошибка: ' + e.message, 'error'); }
+}
+
+async function openAddSrcModal() {
+  if (!window.tgvUI || !tgvUI.form) { toast('Форма недоступна', 'error'); return; }
+  const res = await tgvUI.form({
+    title: 'Добавить источник',
+    description: 'Укажите @username или ID канала/группы. Он появится в списке, если есть в диалогах вашей учётки.',
+    submitLabel: 'Найти',
+    testid: 'addsrc-form',
+    fields: [
+      { name: 'ref', label: 'Канал или группа', value: '',
+        placeholder: '@username или ID', required: true,
+        help: 'Например: @somechannel или -1001234567890' },
+    ],
+    validate: function (v) {
+      const errs = {};
+      if (!(v.ref || '').trim()) errs.ref = 'Введите username или ID';
+      return Object.keys(errs).length ? errs : null;
+    },
+  });
+  if (!res) return;
+  try {
+    const r = await api('/api/add-source', 'POST', { ref: res.ref.trim() });
+    if (r.ok) {
+      try { await api('/api/refresh'); } catch (e) {}
+      await load();
+      const inList = (S.sources || []).some(
+        (x) => String(x.id) === String(r.id));
+      if (inList) {
+        toast(r.already_assigned
+          ? 'Канал «' + r.title + '» уже в списке'
+          : 'Канал «' + r.title + '» добавлен в список');
+      } else {
+        // Resolution succeeded but the channel is not in the account's
+        // dialogs, so the refresh cannot pick it up — say so plainly.
+        toast('Канал «' + r.title + '» найден, но его нет в диалогах вашей учётки — в список он не попадёт', 'error');
+      }
+    } else {
+      toast(r.error || 'Не удалось добавить', 'error');
+    }
+  } catch (e) { toast('Ошибка: ' + e.message, 'error'); }
+}
+
 function openCatModal(existing) {
   const c = existing || {};
   if (!window.tgvUI || !tgvUI.form) {
@@ -798,13 +900,13 @@ function openCatModal(existing) {
         type: 'number', min: 0, max: 86400,
         value: c.min_seconds != null ? c.min_seconds : 30, help: '0 – 86400' },
     ],
-    validate: validateCategory,
+    validate: function (v) { return validateCategory(v, c.id || null); },
   }).then(function (res) {
     if (res) saveCategory(c, res);
   });
 }
 
-function validateCategory(v) {
+function validateCategory(v, existingId) {
   const errs = {};
   const name = (v.name || '').trim();
   const topic = parseInt(v.topic_id, 10);
@@ -812,6 +914,16 @@ function validateCategory(v) {
   if (!name) errs.name = 'Введите название';
   // count code points (emoji etc.), like the backend does
   else if (Array.from(name).length > 100) errs.name = 'Максимум 100 символов';
+  else {
+    // D6: the name is the category's identity in the UI (chips, dropdowns).
+    // Normalize like the backend does (trim + case-insensitive) and reject
+    // duplicates locally; the server re-checks and answers 409.
+    const norm = name.toLowerCase();
+    const dup = (S.categories || []).some(function (c) {
+      return c.id !== existingId && String(c.name || '').trim().toLowerCase() === norm;
+    });
+    if (dup) errs.name = 'Категория с таким именем уже есть';
+  }
   if (!Number.isFinite(topic) || topic <= 0) errs.topic_id = 'Целое число больше 0';
   if (!Number.isFinite(mins) || mins < 0 || mins > 86400) errs.min_seconds = '0 – 86400';
   return Object.keys(errs).length ? errs : null;
@@ -942,6 +1054,10 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
   }
   const copy = ev.target.closest('[data-copy]');
   if (copy) { copyId(copy.dataset.copy); return; }
+  const pz = ev.target.closest('[data-pause]');
+  if (pz) { openPauseModal(+pz.dataset.pause); return; }
+  const rzm = ev.target.closest('[data-resume]');
+  if (rzm) { resumeSource(+rzm.dataset.resume); return; }
   if (ev.target.closest('[data-resetfilters]')) {
     document.getElementById('btnClearFilters').click();
     toast('Фильтры сброшены');
@@ -966,6 +1082,7 @@ document.getElementById('catsList').addEventListener('click', (ev) => {
 });
 document.getElementById('q').addEventListener('input', render);
 document.getElementById('btnRefresh').addEventListener('click', doRefresh);
+document.getElementById('btnAddSrc').addEventListener('click', openAddSrcModal);
 document.getElementById('btnArchive').addEventListener('click', () => {
   state.mode = state.mode === 'archive' ? 'active' : 'archive';
   state.selected = new Set();

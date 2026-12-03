@@ -25,7 +25,7 @@ services:
       - QA_AUTO_OPEN=${QA_AUTO_OPEN:-1}
     volumes:
       - ../..:/work
-      - ../../docs/qa/3.5.1:/artifacts
+      - ../../docs/qa/3.5.2:/artifacts
     depends_on:
       - qa-app
     restart: unless-stopped

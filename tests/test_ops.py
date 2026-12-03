@@ -103,3 +103,58 @@ def test_export_has_no_secrets(client, db):
     assert body["version"] == 1
     text = str(body)
     assert "bot_token" not in text and "session" not in text
+
+
+class _Entity:
+    def __init__(self, id, title, username, broadcast=True):
+        self.id = id
+        self.title = title
+        self.username = username
+        self.broadcast = broadcast
+        self.megagroup = False
+        self.gigagroup = False
+        self.bot = None
+        self.user = None
+
+
+class _AddSrcClient:
+    def __init__(self, entity=None, fail=False):
+        self._entity = entity
+        self._fail = fail
+
+    async def is_connected(self):
+        return True
+
+    async def get_entity(self, ref):
+        if self._fail:
+            raise ValueError("channel not found")
+        return self._entity
+
+
+def test_add_source_endpoint(db):
+    from app.api import build_app
+    from app.core.auth import TelegramAuth
+    from app.core.events import EventLog
+    tc = TestClient(build_app(
+        database=db, events=EventLog(db.conn), auth = TelegramAuth([BOT], owner_id=OWNER, max_age_seconds=3600),
+        tg_client=_AddSrcClient(_Entity(-1005, "Test Chan", "testchan")),
+    ))
+    h = _h()
+    r = tc.post("/api/add-source", json={"ref": "@testchan"}, headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True and body["id"] == -1005
+    assert body["title"] == "Test Chan" and body["already_assigned"] is False
+
+    # unknown ref -> ok:false with error_code resolve (no HTTP error)
+    tc2 = TestClient(build_app(
+        database=db, events=EventLog(db.conn), auth = TelegramAuth([BOT], owner_id=OWNER, max_age_seconds=3600),
+        tg_client=_AddSrcClient(fail=True),
+    ))
+    r2 = tc2.post("/api/add-source", json={"ref": "@nope"}, headers=h)
+    assert r2.status_code == 200
+    assert r2.json()["ok"] is False and r2.json()["error_code"] == "resolve"
+
+    # empty ref -> 422 validation
+    r3 = tc.post("/api/add-source", json={"ref": ""}, headers=h)
+    assert r3.status_code == 422
