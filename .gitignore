@@ -46,3 +46,12 @@ docs/qa/3.5.2/videos/
 docs/qa/3.5.2/traces/
 docs/qa/3.5.2/reports/
 docs/qa/3.5.2/c3c4/
+
+# Local QA runtime + raw 3.5.3 artifacts (curated evidence under docs/qa/3.5.3/curated)
+.qa-runtime/
+qa-artifacts/
+docs/qa/3.5.3/c1c2/
+docs/qa/3.5.3/c3c4/
+docs/qa/3.5.3/session-*/
+docs/qa/3.5.3/ux/
+docs/qa/3.5.3/visual/

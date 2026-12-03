@@ -1,0 +1,10 @@
+{
+  "hostname": "AdeLF",
+  "os": "Windows-11-10.0.26200-SP0",
+  "python_pid": 17708,
+  "chromium_executable": "C:\\Users\\Andre\\AppData\\Local\\ms-playwright\\chromium-1255\\chrome-win64\\chrome.exe",
+  "chromium_version": "159.0.8154.6",
+  "base": "http://127.0.0.1:8091",
+  "title": "tg-video",
+  "screenshot": "C:\\Users\\Andre\\projects\\mymp4\\qa-artifacts\\probe\\probe.png"
+}

@@ -1,0 +1,100 @@
+{
+  "c1": {
+    "total": 11,
+    "ok": 11,
+    "steps": [
+      [
+        "C1 add-source button in listbar",
+        true
+      ],
+      [
+        "C1 pause button on active source card",
+        true
+      ],
+      [
+        "C1 empty ref blocked with inline error",
+        true
+      ],
+      [
+        "C1 modal stays open on validation error",
+        true
+      ],
+      [
+        "C1 unknown ref shows resolve error",
+        true
+      ],
+      [
+        "C1 already-listed channel: toast + single card",
+        true
+      ],
+      [
+        "C1 not-in-dialogs channel not added to list",
+        true
+      ],
+      [
+        "C1 not-in-dialogs shows honest error toast",
+        true
+      ],
+      [
+        "C1 new dialog channel added to list",
+        true
+      ],
+      [
+        "C1 success toast says added to list",
+        true
+      ],
+      [
+        "C1 new source starts unassigned",
+        true
+      ]
+    ]
+  },
+  "c2": {
+    "total": 10,
+    "ok": 10,
+    "steps": [
+      [
+        "C2 seeded paused sources show badge",
+        true
+      ],
+      [
+        "C2 pause form opens, default 24h",
+        true
+      ],
+      [
+        "C2 pause stored with 6h deadline",
+        true
+      ],
+      [
+        "C2 pause badge on card with deadline",
+        true
+      ],
+      [
+        "C2 resume button replaces pause button",
+        true
+      ],
+      [
+        "C2 resume removes pause",
+        true
+      ],
+      [
+        "C2 pause button back after resume",
+        true
+      ],
+      [
+        "C2 indefinite pause stored without deadline",
+        true
+      ],
+      [
+        "C2 indefinite badge shows infinity",
+        true
+      ],
+      [
+        "C2 cleanup: 1001 unpaused",
+        true
+      ]
+    ]
+  },
+  "console_errors": [],
+  "bad_responses": []
+}
