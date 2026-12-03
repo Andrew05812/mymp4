@@ -53,7 +53,7 @@ async (rel) => {
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True)
-    ap.add_argument("--root", default="/work")
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parents[2]))
     args = ap.parse_args()
 
     out = Path(args.dir)
@@ -78,7 +78,7 @@ def main() -> int:
             rows.append(stats)
         br.close()
 
-    (out / "pixels.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1))
+    (out / "pixels.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
     bad = [r for r in rows if r.get("error") or r.get("colors", 0) < 60]
     print("images:", len(rows), "suspicious:", len(bad))
     for r in bad[:10]:

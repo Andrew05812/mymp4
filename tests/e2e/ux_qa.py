@@ -315,7 +315,7 @@ def main():
     failed = [r for r in rep.rows if not r["ok"]]
     (Path(args.out) / "ux-report.json").write_text(
         json.dumps({"checks": len(rep.rows), "failed": len(failed),
-                    "failures": failed}, ensure_ascii=False, indent=1))
+                    "failures": failed}, ensure_ascii=False, indent=1), encoding="utf-8")
     print("checks %d failed %d" % (len(rep.rows), len(failed)))
     return 0
 

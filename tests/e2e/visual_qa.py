@@ -273,7 +273,7 @@ def main():
         "shots": rec.shots,
     }
     (Path(args.out) / "report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=1))
+        json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     print("checks %d failed %d shots %d" % (len(rec.checks), len(failed), len(rec.shots)))
     for f in failed[:20]:
         print("FAIL", f["name"], str(f["detail"])[:180])

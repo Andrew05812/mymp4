@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, "/work/tests/e2e")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright
 
@@ -353,7 +353,7 @@ def main():
     (rep.out / "session.json").write_text(json.dumps(
         {"results": rep.results, "console_errors": console, "failed_requests": netfail,
          "bad_responses": badresp, "video": str(video or ""),
-         "finished": time.strftime("%FT%T")}, ensure_ascii=False, indent=1))
+         "finished": time.strftime("%FT%T")}, ensure_ascii=False, indent=1), encoding="utf-8")
     ok = sum(1 for r in rep.results if r["ok"])
     print("steps %d, ok %d, failed %d" % (len(rep.results), ok, len(rep.results) - ok))
     print("console errors: %d, failed requests: %d, bad responses: %d"

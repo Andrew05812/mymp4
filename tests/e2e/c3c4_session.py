@@ -169,7 +169,7 @@ def main():
             "console_errors": cons,
             "bad_responses": bad,
         }
-        json.dump(res, open(str(OUT / "session.json"), "w"),
+        json.dump(res, open(str(OUT / "session.json"), "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
         print("C3-C6: %d/%d" % (res["ok"], res["total"]))
         for k, v in STEPS:

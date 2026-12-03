@@ -197,7 +197,7 @@ def main():
             "console_errors": cons,
             "bad_responses": bad,
         }
-        json.dump(res, open(str(OUT / "session.json"), "w"),
+        json.dump(res, open(str(OUT / "session.json"), "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
         print("C1: %d/%d  C2: %d/%d" % (res["c1"]["ok"], res["c1"]["total"],
                                          res["c2"]["ok"], res["c2"]["total"]))

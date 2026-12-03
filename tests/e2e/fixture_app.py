@@ -21,6 +21,7 @@ import hmac
 import json
 import shutil
 import sqlite3
+import tempfile
 import sys
 import threading
 import time
@@ -259,7 +260,8 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
     script.write_text(
         "import shutil, time\n"
         f"shutil.copy2({str(workdir / 'data' / 'data.db')!r},"
-        f" {str(backup_mod.BACKUP_DIR)!r} + '/data-' + time.strftime('%Y%m%d-%H%M%S') + '.sqlite3')\n"
+        f" {str(backup_mod.BACKUP_DIR)!r} + '/data-' + time.strftime('%Y%m%d-%H%M%S') + '.sqlite3')\n",
+        encoding="utf-8",
     )
     backup_mod.BACKUP_SCRIPT = script
     # One deliberately corrupt copy (old) for the negative path...
@@ -314,7 +316,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8091)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--workdir", default="/tmp/qa340-fixture")
+    parser.add_argument("--workdir",
+                        default=str(Path(tempfile.gettempdir()) / "qa-fixture"))
     parser.add_argument("--print-initdata", action="store_true")
     args = parser.parse_args()
     if args.print_initdata:

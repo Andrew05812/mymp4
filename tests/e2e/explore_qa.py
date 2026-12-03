@@ -171,7 +171,7 @@ def main():
     print(json.dumps({"stats": STATS, "fails": len(FAILS)}, ensure_ascii=False))
     for f in FAILS[:40]:
         print(f["phase"], "|", f["name"], "|", json.dumps(f["detail"], ensure_ascii=False)[:260])
-    (out / "explore.json").write_text(json.dumps({"stats": STATS, "fails": FAILS}, ensure_ascii=False, indent=1))
+    (out / "explore.json").write_text(json.dumps({"stats": STATS, "fails": FAILS}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 
