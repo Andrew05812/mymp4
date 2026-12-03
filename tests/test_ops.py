@@ -69,6 +69,9 @@ def test_queue_view_and_pause(client, db):
     assert client.post("/api/queue/pause", headers=h).json()["paused"] is True
     assert q.is_paused() is True
     assert client.post("/api/queue/resume", headers=h).json()["paused"] is False
+    actions = [r[0] for r in db.conn.execute(
+        "SELECT action FROM admin_audit WHERE action IN ('queue.pause','queue.resume')")]
+    assert "queue.pause" in actions and "queue.resume" in actions
 
 
 def test_source_pause_flow(client, db):

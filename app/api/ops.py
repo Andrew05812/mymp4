@@ -63,11 +63,17 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     @app.post("/api/queue/pause", dependencies=[Depends(auth_dep)])
     def queue_pause():
         queue.set_paused(True)
+        if events is not None:
+            events.record("queue.paused")
+        database.audit("queue.pause")
         return {"ok": True, "paused": True}
 
     @app.post("/api/queue/resume", dependencies=[Depends(auth_dep)])
     def queue_resume():
         queue.set_paused(False)
+        if events is not None:
+            events.record("queue.resumed")
+        database.audit("queue.resume")
         return {"ok": True, "paused": False}
 
     class RetryIn(BaseModel):
