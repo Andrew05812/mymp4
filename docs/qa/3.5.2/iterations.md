@@ -80,3 +80,31 @@ C1 — закрыто. C2 — закрыто. Следующая: C3/C4 (бэк�
 ### Статус
 C3, C4, C5, C6 — закрыты. D8 — исправлен. Осталось: B-класс (mysw_bot:
 B5, B8, B4), UX-полировка 320–768px, деплой mymp4+mysw_bot, final-report.
+
+## Итерация 4 — B5 (бот: пауза очереди) + аудит API-кнопок + деплой
+### Изменения
+- `mysw_bot/bot.py` (B5): `tgv_queue_set_paused(paused) -> bool`:
+  TGV_DB-константа, sqlite timeout=15, upsert `settings.queue_paused` +
+  INSERT `admin_audit` (queue.pause/queue.resume, detail 'mysw_bot') в
+  одной транзакции, readback-проверка; колбэки показывают честный
+  результат (успех/ошибка). Auth-модель tg-video не менялась: бот не
+  может вызвать HTTP API (только initData владельца).
+- `tg-video app/api/ops.py`: `POST /api/queue/pause|resume` пишут
+  `admin_audit` (queue.pause/queue.resume) + event queue.paused/resumed
+  — Mini App и бот оставляют одинаковый след.
+- `tg-video tests/test_ops.py`: assert audit-записей после pause/resume.
+
+### Проверки
+- SQL-путь B5: scratch-БД production-схемы — pause/resume + аудит +
+  readback (B5_OK).
+- mysw_bot pytest (test.sh, production-образ): 78 passed.
+- tg-video pytest: 130 passed.
+
+### Публикация и деплой
+- mysw_bot: commit 4a1ff72 → origin/main (подтверждено ls-remote).
+- mymp4: commits 14b9f06, 5b1382f, 5d032fc → origin/main.
+- mybot: DEPLOYMENT SUCCESS 4a1ff725c822 (container running, 0 restarts,
+  HOST_SSH OK, TELEGRAM_API OK; rollback-контейнер сохранён).
+- tg-video.service: перезапуск, new PID, healthz ok, telegram_connected
+  true, queue worker started; код 5d032fc подтверждён.
+- Публичный worker: /healthz ok, / и /static/ui-ops.js → 200.

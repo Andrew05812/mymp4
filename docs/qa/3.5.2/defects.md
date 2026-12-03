@@ -77,7 +77,7 @@ production-семантику (copy2 + timestamp). В `tests/test_backup.py`
 трогает production-пути. Новые тесты: `test_backup_info_lists_backups`.
 Проверено: pytest 130/130; E2E c3c4 20/20 (create/restore/import).
 
-## B5 — Бот пишет паузу очереди напрямую в production-БД (открыт, на очереди)
+## B5 — Бот пишет паузу очереди напрямую в production-БД (ИСПРАВЛЕН, итерация 4)
 
 `mysw_bot/bot.py` (TG-VIDEO section): «Пауза 1ч/24ч/∞» выполняет
 `INSERT INTO settings(key,value) VALUES('queue_paused',...)` через
@@ -91,3 +91,16 @@ mysw_bot не может его сгенерировать. Расширение
 Поэтому исправление B5 = надёжный и аудируемый доступ бота к
 общей БД (транзакция, аудит в admin_audit, централизованный путь,
 проверка результата), без изменения auth-политики.
+
+**Реализация (mysw_bot, commit 4a1ff72):** `tgv_queue_set_paused(paused) ->
+bool` — TGV_DB-константа, connect timeout=15, upsert settings + INSERT
+admin_audit (action queue.pause/queue.resume, detail 'mysw_bot') в одной
+транзакции, commit, readback-проверка значения; колбэки показывают
+честный результат («⏸ Очередь поставлена на паузу» / «❌ Не удалось»).
+Параллельно в tg-video (commit 5d032fc) API-эндпоинты queue pause/resume
+записывают admin_audit + event queue.paused/resumed —Mini App и бот
+теперь оставляют одинаковый след. Проверки: SQL-путь B5 прогнан на
+scratch-БД production-схемы (pause/resume + аудит + readback); mysw_bot
+pytest 78/78; deploy mybot:4a1ff72 running, TELEGRAM_API OK; код в
+контейнере подтверждён. Полная замена на HTTP API возможна только при
+расширении auth (service-токен) — отдельное решение владельца.
