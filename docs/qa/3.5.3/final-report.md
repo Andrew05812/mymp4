@@ -119,6 +119,10 @@ RailwayWizzard ×3, `samba`, `uptime-kuma` + `tg-video.service` (10 → 8
 - **mysw_bot**: `3.5.3: B5 queue-pause regression tests; make_task_id
   collision fix (time-tick flake)` — 3 файла (bot.py, test_helpers.py,
   test_b5_queue_pause.py) → origin/main.
+- **mysw_bot** (доп., после миграции): `8f5db0e` — B-8 управление
+  источниками в боте (top-N активность + пауза/возобновление на источник,
+  аудит) и B-4 (кнопка Mini App на экране мониторинга) → origin/main,
+  задеплоено на GMKtec (подробности: `bot-b8-b4.md`).
 - **mymp4** (2 коммита):
   1. `3.5.3: e2e scripts portable for native runs (script-relative paths, utf-8 report writes)` — 10 файлов;
   2. `3.5.3: local Windows QA tooling (scripts/qa.py, qa.ps1, probe_env.py), iteration docs + curated artifacts` — qa-инструменты, `.gitignore`, `docs/qa/3.5.3/` (7 документов + курируемые артефакты).
