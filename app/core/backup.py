@@ -63,6 +63,8 @@ def backup_info(database) -> dict:
         "count": len(backups),
         "latest": latest,
         "last_integrity": _integrity(latest["path"]) if latest else None,
+        # Full list so the Mini App can offer restoring a specific copy (C3).
+        "backups": backups,
         "db_path": db_path,
         "disk": disk,
     }

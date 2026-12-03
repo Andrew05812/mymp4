@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import hmac
 import json
 import shutil
@@ -250,7 +251,27 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
 
     from app.core import backup as backup_mod
     backup_mod.BACKUP_DIR = backup_dir or backups
+    # Isolation (D8): keep restore safety snapshots and the backup script
+    # inside the throwaway workdir. Without this the fixture would write
+    # into the production data dir and run the production backup script.
+    backup_mod.DATA_DIR = workdir / "data"
+    script = workdir / "backup_db.py"
+    script.write_text(
+        "import shutil, time\n"
+        f"shutil.copy2({str(workdir / 'data' / 'data.db')!r},"
+        f" {str(backup_mod.BACKUP_DIR)!r} + '/data-' + time.strftime('%Y%m%d-%H%M%S') + '.sqlite3')\n"
+    )
+    backup_mod.BACKUP_SCRIPT = script
+    # One deliberately corrupt copy (old) for the negative path...
     (backup_mod.BACKUP_DIR / "data-20261125-030000.sqlite3").write_bytes(b"fixture")
+    # ...and one valid copy (newest) taken from the seeded database.
+    import datetime, sqlite3 as _sq
+    valid = backup_mod.BACKUP_DIR / "data-20261201-000000.sqlite3"
+    _s = _sq.connect(str(workdir / "data" / "data.db"))
+    _t = _sq.connect(str(valid))
+    _s.backup(_t); _t.close(); _s.close()
+    old_ts = time.mktime(datetime.datetime(2026, 11, 25, 3, 0).timetuple())
+    os.utime(backup_mod.BACKUP_DIR / "data-20261125-030000.sqlite3", (old_ts, old_ts))
 
     cache = SourceCache(ttl=3600.0)
     cache.set([Source(id=sid, title=title, kind=kind, username=user, members=mem)

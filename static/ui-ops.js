@@ -421,20 +421,30 @@ function tgvIntegrity(text) {
 
 function tgvRenderBackup(d) {
   d = d || {};
+  var list = d.backups || (d.latest ? [d.latest] : []);
   var body;
-  if (d.latest) {
-    var integ = tgvIntegrity(d.last_integrity);
-    body = '<article class="card" data-testid="backup-card" style="margin:8px 0">' +
-      '<div class="qhead"><span class="qid" style="font-size:15px">' +
-      tgvEsc(d.latest.name) + '</span><span class="pill ' + integ.tone + '">' +
-      tgvEsc(integ.label) + '</span></div>' +
-      '<div class="mstats">Последняя копия · ' + tgvSize(d.latest.size) + ' · ' +
-      tgvFmt(d.latest.mtime) + '</div>' +
-      (integ.tone === 'ok' ? '' :
-        '<div class="hint">Целостность не подтверждена. Для восстановления выберите другую копию.</div>') +
-      '</article>';
+  if (list.length) {
+    body = list.slice(0, 10).map(function (b) {
+      return '<article class="card" data-testid="backup-card" data-bkname="' +
+        tgvEsc(b.name) + '" style="margin:8px 0">' +
+        '<div class="qhead"><span class="qid" style="font-size:15px">' +
+        tgvEsc(b.name) + '</span>' +
+        (d.latest && b.name === d.latest.name ? '<span class="pill ok">последняя</span>' : '') +
+        '</div>' +
+        '<div class="mstats">' + tgvSize(b.size) + ' · ' + tgvFmt(b.mtime) + '</div>' +
+        '<div class="toolbar"><button type="button" class="ghost" data-restore="' +
+        tgvEsc(b.path) + '" title="Подготовить восстановление из этой копии">' +
+        'Восстановить</button></div>' +
+        '</article>';
+    }).join('');
   } else {
     body = tgvEmpty('Копий пока нет. Создайте первую резервную копию.');
+  }
+  var integ = tgvIntegrity(d.last_integrity);
+  var hint = '';
+  if (d.latest && integ.tone === 'bad') {
+    hint = '<div class="hint">Целостность последней копии не подтверждена. ' +
+      'Для восстановления выберите другую копию.</div>';
   }
   var disk = '';
   if (d.disk && isFinite(d.disk.free)) {
@@ -443,13 +453,147 @@ function tgvRenderBackup(d) {
       (total ? ' из ' + tgvSize(total) : '') + '</div>';
   }
   document.getElementById('ops-backup').innerHTML =
-    tgvPaneHead('backup', 'Резервные копии (' + (d.count || 0) + ')') + body +
+    tgvPaneHead('backup', 'Резервные копии (' + (d.count || 0) + ')') + hint + body +
     '<div class="toolbar"><button type="button" data-backupcreate>' +
     'Создать копию</button>' +
     '<button type="button" class="ghost" data-oprefresh="backup">Обновить</button></div>' +
+    '<div id="restorePlan"></div>' +
+    '<div class="card" style="margin:8px 0"><b>Данные</b>' +
+    '<div class="mstats">Экспорт и импорт настроек (без секретов).</div>' +
+    '<div class="toolbar">' +
+    '<button type="button" data-export="json">JSON</button>' +
+    '<button type="button" class="ghost" data-export="csv">CSV</button>' +
+    '<button type="button" class="ghost" data-importbtn>Импорт JSON</button>' +
+    '<input type="file" id="importFile" accept=".json,application/json" hidden>' +
+    '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Очередь</b>' +
+    '<div class="mstats">Параллельная отправка, попытки, AI-подписи.</div>' +
+    '<div class="toolbar"><button type="button" data-opensettings>Настройки</button></div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Последние операции</b>' +
+    '<div id="auditList" class="mstats">…</div></div>' +
     '<div class="card" style="margin:8px 0"><b>Куда сохраняются</b>' +
     '<div class="mstats">' + tgvEsc(d.backup_dir) + '</div>' + disk + '</div>';
+  tgvLoadAudit();
 }
+// -- backup restore plan (C3) -----------------------------------------------
+function tgvRestore(path) {
+  tgvConfirm('Восстановление заменит рабочую базу данными этой копии. ' +
+    'Сначала будет сделана страховая копия текущей базы. Продолжить?',
+    'Восстановление из копии').then(function (ok) {
+    if (!ok) return;
+    api('/api/backup/restore', 'POST', { backup_path: path }).then(function (plan) {
+      var el = document.getElementById('restorePlan');
+      if (!el) return;
+      if (!plan.ok) {
+        el.innerHTML = '';
+        tgvToast('Восстановление невозможно: ' + (plan.error || 'ошибка'), 'error');
+        return;
+      }
+      var name = String(plan.backup).split('/').pop();
+      el.innerHTML = '<article class="card" data-testid="restore-plan" style="margin:8px 0">' +
+        '<b>План восстановления — ' + tgvEsc(name) + '</b>' +
+        '<div class="hint">' + tgvEsc(plan.warning || '') + '</div>' +
+        '<div class="mstats">Страховая копия: ' +
+        '<code>' + tgvEsc(plan.safety_backup || '—') + '</code></div>' +
+        '<pre style="margin:8px 0;padding:10px;border-radius:10px;background:var(--bg2,#00000014);overflow:auto;font-size:12px">' +
+        tgvEsc((plan.steps || []).join('\n')) + '</pre>' +
+        '<div class="mstats">Откат: <code>' + tgvEsc(plan.rollback || '—') + '</code></div>' +
+        '<div class="toolbar"><button type="button" class="ghost" ' +
+        'data-closereverse>Закрыть план</button></div></article>';
+      tgvToast('План готов: страховая копия создана');
+    }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+  });
+}
+
+// -- data export/import (C4) --------------------------------------------------
+function tgvDownload(kind) {
+  var url = kind === 'csv' ? '/api/export/csv' : '/api/export';
+  var name = kind === 'csv' ? 'tg-video-sources.csv' : 'tg-video-config.json';
+  fetch(url, { headers: { 'X-Init-Data': tg.initData } }).then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.blob();
+  }).then(function (b) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { a.remove(); }, 500);
+    tgvToast('Экспорт: ' + name);
+  }).catch(function (e) { tgvToast('Ошибка экспорта: ' + e.message, 'error'); });
+}
+
+function tgvImportFile(file) {
+  if (!file) return;
+  var reader = new FileReader();
+  reader.onload = function () {
+    var payload;
+    try { payload = JSON.parse(String(reader.result)); }
+    catch (e) { tgvToast('Файл не является JSON: ' + e.message, 'error'); return; }
+    tgvConfirm('Импортировать конфигурацию из «' + file.name + '»?' +
+      ' Существующие категории и правила будут дополнены/обновлены.',
+      'Импорт').then(function (ok) {
+      if (!ok) return;
+      api('/api/import', 'POST', payload).then(function (r) {
+        tgvToast('Импорт: +' + (r.added || 0) + ', обновлено ' + (r.updated || 0) +
+          ', конфликтов ' + (r.conflicts || 0) + ', ошибок ' + (r.errors || 0));
+        if (typeof load === 'function') load();
+        tgvLoad('backup');
+      }).catch(function (e) { tgvToast('Ошибка импорта: ' + e.message, 'error'); });
+    });
+  };
+  reader.onerror = function () { tgvToast('Не удалось прочитать файл', 'error'); };
+  reader.readAsText(file);
+}
+
+// -- queue settings (C5) -------------------------------------------------------
+function tgvOpenSettings() {
+  if (!window.tgvUI || !tgvUI.form) { tgvToast('Форма недоступна', 'error'); return; }
+  api('/api/settings').then(function (d) {
+    var s = d.settings || {};
+    tgvUI.form({
+      title: 'Настройки очереди',
+      testid: 'settings-form',
+      submitLabel: 'Сохранить',
+      fields: [
+        { name: 'queue_max_parallel', label: 'Параллельная отправка',
+          type: 'number', min: 1, max: 16, value: s.queue_max_parallel || '2' },
+        { name: 'queue_max_attempts', label: 'Попыток на задачу',
+          type: 'number', min: 1, max: 20, value: s.queue_max_attempts || '3' },
+        { name: 'ai_enabled', label: 'AI-подписи', type: 'select',
+          value: s.ai_enabled === '0' ? '0' : '1',
+          options: [{ value: '1', label: 'Включены' },
+                    { value: '0', label: 'Выключены' }] }
+      ]
+    }).then(function (res) {
+      if (!res) return;
+      return api('/api/settings', 'PUT', {
+        queue_max_parallel: parseInt(res.queue_max_parallel, 10),
+        queue_max_attempts: parseInt(res.queue_max_attempts, 10),
+        ai_enabled: res.ai_enabled === '1'
+      }).then(function () {
+        tgvToast('Настройки сохранены');
+        if (typeof load === 'function') load();
+      });
+    }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+  }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+}
+
+// -- audit log, read-only (C6) --------------------------------------------------
+function tgvLoadAudit() {
+  var el = document.getElementById('auditList');
+  if (!el) return;
+  api('/api/audit?limit=20').then(function (d) {
+    var items = d.items || [];
+    el.innerHTML = items.length ? items.map(function (a) {
+      return '<div class="mstats">' + fmtHistoryTs(a.ts) + ' · ' +
+        tgvEsc(a.action) + (a.target ? ' · ' + tgvEsc(a.target) : '') + '</div>';
+    }).join('') : '<div class="mstats">Операций пока нет</div>';
+  }).catch(function () {
+    el.innerHTML = '<div class="mstats">Не удалось загрузить журнал</div>';
+  });
+}
+
 // -- rules editor ----------------------------------------------------------
 var TGV_RULE_TYPES = [
   ['allow_video', 'Видео'],
@@ -846,6 +990,34 @@ document.addEventListener('click', function (ev) {
                d && d.ok === false ? 'error' : undefined);
       tgvLoad('backup');
     }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    return;
+  }
+
+  var restore = ev.target.closest('[data-restore]');
+  if (restore) { tgvRestore(restore.dataset.restore); return; }
+
+  if (ev.target.closest('[data-closereverse]')) {
+    var el = document.getElementById('restorePlan');
+    if (el) el.innerHTML = '';
+    return;
+  }
+
+  var exp = ev.target.closest('[data-export]');
+  if (exp) { tgvDownload(exp.dataset.export); return; }
+
+  if (ev.target.closest('[data-importbtn]')) {
+    var f = document.getElementById('importFile');
+    if (f) f.click();
+    return;
+  }
+
+  if (ev.target.closest('[data-opensettings]')) { tgvOpenSettings(); return; }
+});
+
+document.addEventListener('change', function (ev) {
+  if (ev.target && ev.target.id === 'importFile') {
+    tgvImportFile(ev.target.files && ev.target.files[0]);
+    ev.target.value = '';
   }
 });
 
@@ -870,7 +1042,9 @@ if (typeof module !== 'undefined' && module.exports) {
     tgvRenderRules: tgvRenderRules, tgvShow: tgvShow, tgvLoad: tgvLoad,
     tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel,
     tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead,
-    tgvErrorText: tgvErrorText };
+    tgvErrorText: tgvErrorText, tgvRestore: tgvRestore,
+    tgvDownload: tgvDownload, tgvImportFile: tgvImportFile,
+    tgvOpenSettings: tgvOpenSettings, tgvLoadAudit: tgvLoadAudit };
 }
 
 // Event timestamps to the second: dozens of events can share the same minute,

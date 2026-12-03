@@ -1,0 +1,88 @@
+{
+  "steps": [
+    [
+      "C3 backup list shows seeded copies",
+      true
+    ],
+    [
+      "C3 newest copy marked",
+      true
+    ],
+    [
+      "C3 valid copy is first",
+      true
+    ],
+    [
+      "C3 create adds a card",
+      true
+    ],
+    [
+      "C3 plan shows safety backup",
+      true
+    ],
+    [
+      "C3 plan shows operator steps",
+      true
+    ],
+    [
+      "C3 plan shows rollback",
+      true
+    ],
+    [
+      "C3 plan can be closed",
+      true
+    ],
+    [
+      "C3 corrupted copy rejected with error",
+      true
+    ],
+    [
+      "C3 no plan card after failed restore",
+      true
+    ],
+    [
+      "C4 export JSON shape",
+      true
+    ],
+    [
+      "C4 JSON export toast",
+      true
+    ],
+    [
+      "C4 CSV export toast",
+      true
+    ],
+    [
+      "C4 import toast shows +1 added",
+      true
+    ],
+    [
+      "C4 imported category visible in state",
+      true
+    ],
+    [
+      "C5 settings saved toast",
+      true
+    ],
+    [
+      "C5 settings persisted",
+      true
+    ],
+    [
+      "C6 audit lists recent operations",
+      true
+    ],
+    [
+      "C6 audit shows backup operations",
+      true
+    ],
+    [
+      "C6 audit shows import operation",
+      true
+    ]
+  ],
+  "total": 20,
+  "ok": 20,
+  "console_errors": [],
+  "bad_responses": []
+}

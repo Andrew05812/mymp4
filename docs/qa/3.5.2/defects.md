@@ -60,11 +60,34 @@ topic», у которых дропдаун был бы неоднозначен
 **Вывод:** D7 — не дефект. Правила применяются к обработке и доставке видео
 с сохранением. Документируется как подтверждённый сценарий.
 
+## D8 — QA-fixture загрязнял production-пути при операции с бэкапами (исправлен, итерация 3)
+
+`app/core/backup.py` импортирует `DATA_DIR` из `config` (= production
+`/home/adelf/projects/tg-video/data`) и `BACKUP_SCRIPT` (= production
+`~/bin/backup_tg_video_db.py`). Fixture-приложение использовало тот же
+модуль: любой restore-план из QA создавал страховый снимок рядом с
+production-БД, а «Создать копию» в QA запускал production-скрипт
+бэкапа (он и запускался во всех baseline-прогонах user_session).
+
+**Исправление (tests/e2e/fixture_app.py):** `backup_mod.BACKUP_DIR`,
+`backup_mod.DATA_DIR` и `backup_mod.BACKUP_SCRIPT` переопределяются
+в рамках throwaway workdir; локальный backup-скрипт повторяет
+production-семантику (copy2 + timestamp). В `tests/test_backup.py`
+добавлен autouse-fixture c monkeypatch того же — pytest тоже не
+трогает production-пути. Новые тесты: `test_backup_info_lists_backups`.
+Проверено: pytest 130/130; E2E c3c4 20/20 (create/restore/import).
+
 ## B5 — Бот пишет паузу очереди напрямую в production-БД (открыт, на очереди)
 
 `mysw_bot/bot.py` (TG-VIDEO section): «Пауза 1ч/24ч/∞» выполняет
 `INSERT INTO settings(key,value) VALUES('queue_paused',...)` через
 `host_run` + sqlite3, минуя FastAPI API `POST /api/queue/pause`.
 Mini App и API — единственный согласованный путь (события, аудит,
-семантика). Исправление: бот вызывает API по TGV_SERVICE. Запланировано
-в итерации бота (см. feature-gaps.md, B-5).
+семантика).
+**Объяснение (итерация 3):** API tg-video защищено строго
+Telegram WebApp initData владельца (HMAC по bot-токену, owner_id);
+mysw_bot не может его сгенерировать. Расширение модели авторизации
+(service-токен) — отдельное решение, требующее согласования.
+Поэтому исправление B5 = надёжный и аудируемый доступ бота к
+общей БД (транзакция, аудит в admin_audit, централизованный путь,
+проверка результата), без изменения auth-политики.

@@ -51,3 +51,32 @@ D = регрессия всего suites, E = production-проверка пос
 C1 — закрыто. C2 — закрыто. Следующая: C3/C4 (бэкап UI), затем C5/C6,
 потом B-класс (mysw_bot: B5 queue pause через API, B8, B4), UX-полировка,
 деплой и final-report.
+
+## Итерация 3 — C3–C6 (бэкап/данные/настройки/аудит) + D8
+### Изменения
+- `app/core/backup.py`: `backup_info` возвращает полный список копий
+  `backups` (для выбора конкретной копии в UI).
+- `static/ui-ops.js` (панель «Резерв»):
+  - C3: карточки копий (название, размер, время, «последняя») +
+    «Восстановить» → подтверждение → `POST /api/backup/restore` →
+    панель плана (safety-копия, шаги оператора, откат) или честная
+    ошибка integrity; план закрывается.
+  - C4: «Данные» — JSON/CSV-скачивание, импорт JSON (файл → подтверждение
+    → POST /api/import → сводка added/updated/conflicts/errors).
+  - C5: «Очередь → Настройки» — форма (3 поля) → PUT /api/settings.
+  - C6: «Последние операции» — read-only топ-20 из GET /api/audit.
+- `tests/e2e/c3c4_session.py` — новая E2E-сессия, 20 шагов.
+- `tests/e2e/fixture_app.py` (D8): изоляция backup-модуля в workdir
+  (BACKUP_DIR/DATA_DIR/BACKUP_SCRIPT), валидная + повреждённая копия.
+- `tests/test_backup.py` (D8): autouse-изоляция pytest-тестов,
+  новый тест списка бэкапов.
+
+### Проверки
+- pytest: 130/130 passed.
+- E2E c3c4: 20/20; console errors 0; bad responses 0.
+- Полная регрессия: user_session 25/25; ux_qa 49/49; visual_qa 219/219
+  (89 shots); edge_session 21/21; c1c2 11/11+10/10; 0 ошибок везде.
+
+### Статус
+C3, C4, C5, C6 — закрыты. D8 — исправлен. Осталось: B-класс (mysw_bot:
+B5, B8, B4), UX-полировка 320–768px, деплой mymp4+mysw_bot, final-report.

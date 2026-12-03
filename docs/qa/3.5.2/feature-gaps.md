@@ -26,26 +26,40 @@ Backend: `POST /api/sources/pause {channel_ids, duration}`,
 `POST /api/sources/resume`, `POST /api/sources/{id}/pause?duration=`,
 `GET /api/pauses`.
 
-## C3 — Восстановление из бэкапа (medium)
+## C3 — Восстановление из бэкапа (medium) — **ЗАКРЫТО (итерация 3)**
+Статус: реализовано и верифицировано E2E (c3c4, 10/10). `GET /api/backup`
+возвращает список копий; на карточке «Восстановить» → подтверждение →
+`POST /api/backup/restore` → панель плана (safety-копия, шаги
+systemctl stop/cp/start, откат) или ошибка integrity. Live-БД UI не
+меняет — сохранена модель «подготовка + оператор».
 Backend: `GET /api/backup` (список), `POST /api/backup/create`,
 `POST /api/backup/restore {filename}` + `app/core/backup.py` с планом и
 откатом. UI: только создание бэкапа (вкладка «Бэкап»); restore — нет.
 Реализация 3.5.2: в списке бэкапов — кнопка «Восстановить» с подтверждением
 (что будет перезаписано, что сохранится) и статусом результата.
 
-## C4 — Экспорт/импорт (medium)
+## C4 — Экспорт/импорт (medium) — **ЗАКРЫТО (итерация 3)**
+Статус: реализовано и верифицировано E2E (c3c4, 5/5). JSON/CSV —
+скачивание; импорт JSON: файл → подтверждение → POST /api/import →
+сводка «+N, обновлено M, конфликтов K»; результат виден в состоянии.
 Backend: `GET /api/export` (JSON), `GET /api/export/csv`,
 `POST /api/import` (JSON), `app/core/importexport.py` с dry-run. UI: нет.
 Реализация 3.5.2: «Данные»-блок (вкладка Бэкап или отдельная секция):
 Скачать JSON / CSV; Импорт: файл → dry-run (показать план) → подтвердить.
 
-## C5 — Настройки приложения (low/medium)
+## C5 — Настройки приложения (low/medium) — **ЗАКРЫТО (итерация 3)**
+Статус: реализовано и верифицировано E2E (c3c4, 2/2). «Очередь →
+Настройки»: форма queue_max_parallel / queue_max_attempts / ai_enabled
+→ PUT /api/settings → тост + перечитывание; персист проверен API.
 Backend: `GET/PUT /api/settings` (settings.py: queue concurrency,
 FloodWait-политики и т.п. — уточнить фактический набор ключей при
 реализации). UI: нет. Реализация: компактный редактор доступных ключей
 с валидацией и сообщением «сохранено/откат».
 
-## C6 — Аудит-лог (low)
+## C6 — Аудит-лог (low) — **ЗАКРЫТО (итерация 3)**
+Статус: реализовано и верифицировано E2E (c3c4, 3/3). «Последние
+операции»: read-only топ-20 из GET /api/audit (action · target, время
+с секундами). Записи создаются import/settings/backup/source.add/restore.
 Backend: `GET /api/audit` (операции админа: категории, assign, archive,
 backup, import, настройки). UI: нет. Реализация: read-only таблица
 вкладка «История» (расширение) или отдельный раздел с фильтром по типу.
