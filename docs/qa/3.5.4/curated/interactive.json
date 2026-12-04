@@ -1,0 +1,62 @@
+{
+ "steps": [
+  {
+   "name": "initial sources render",
+   "ok": true,
+   "detail": "n=9"
+  },
+  {
+   "name": "search 'природ' -> exactly Природа 4K",
+   "ok": true,
+   "detail": "total=1"
+  },
+  {
+   "name": "search no-match -> empty state",
+   "ok": true,
+   "detail": "total=0"
+  },
+  {
+   "name": "pause modal opens for 1012",
+   "ok": true,
+   "detail": "sheet=True"
+  },
+  {
+   "name": "pause 1012 -> badge appears",
+   "ok": true,
+   "detail": "badge='⏸ до 05:04' toast='Пауза поставлена'"
+  },
+  {
+   "name": "resume 1008 -> badge gone",
+   "ok": true,
+   "detail": "badge=None toast='Источник возобновлён'"
+  },
+  {
+   "name": "category form opens",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "create category 'УКС Тест' persists",
+   "ok": true,
+   "detail": "before=4 after=5"
+  },
+  {
+   "name": "category form closed after submit",
+   "ok": true,
+   "detail": "sheet_open=False"
+  },
+  {
+   "name": "filters panel opens",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "rapid tab switching, no stuck spinner",
+   "ok": true,
+   "detail": "spin=0"
+  }
+ ],
+ "console_errors": [],
+ "failed_requests": [],
+ "http5xx": []
+}

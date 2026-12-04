@@ -1,0 +1,97 @@
+{
+ "local_fixture": [
+  {
+   "run": 1,
+   "wall_dom_s": 0.09,
+   "wall_ready_s": 0.29,
+   "ttfb_ms": 13,
+   "domready_ms": 68,
+   "load_ms": 85,
+   "transfer_kb": 75.6,
+   "api_calls": 2,
+   "n_resources": 6
+  },
+  {
+   "run": 2,
+   "wall_dom_s": 0.12,
+   "wall_ready_s": 0.24,
+   "ttfb_ms": 6,
+   "domready_ms": 118,
+   "load_ms": 118,
+   "transfer_kb": 75.6,
+   "api_calls": 2,
+   "n_resources": 6
+  },
+  {
+   "run": 3,
+   "wall_dom_s": 0.12,
+   "wall_ready_s": 0.24,
+   "ttfb_ms": 7,
+   "domready_ms": 118,
+   "load_ms": 118,
+   "transfer_kb": 75.6,
+   "api_calls": 2,
+   "n_resources": 6
+  },
+  {
+   "run": 4,
+   "wall_dom_s": 0.06,
+   "wall_ready_s": 0.24,
+   "ttfb_ms": 6,
+   "domready_ms": 55,
+   "load_ms": 68,
+   "transfer_kb": 75.6,
+   "api_calls": 2,
+   "n_resources": 6
+  }
+ ],
+ "public": [
+  {
+   "run": 1,
+   "wall_dom_s": 1.48,
+   "wall_ready_s": 1.54,
+   "ttfb_ms": 786,
+   "domready_ms": 1461,
+   "load_ms": 1461,
+   "transfer_kb": 23.3,
+   "api_calls": 1,
+   "n_resources": 6
+  },
+  {
+   "run": 2,
+   "wall_dom_s": 0.92,
+   "wall_ready_s": 0.97,
+   "ttfb_ms": 636,
+   "domready_ms": 910,
+   "load_ms": 910,
+   "transfer_kb": 22.8,
+   "api_calls": 0,
+   "n_resources": 5
+  },
+  {
+   "run": 3,
+   "wall_dom_s": 1.09,
+   "wall_ready_s": 1.15,
+   "ttfb_ms": 814,
+   "domready_ms": 1086,
+   "load_ms": 1086,
+   "transfer_kb": 22.8,
+   "api_calls": 0,
+   "n_resources": 5
+  },
+  {
+   "run": 4,
+   "wall_dom_s": 1.31,
+   "wall_ready_s": 1.36,
+   "ttfb_ms": 680,
+   "domready_ms": 1303,
+   "load_ms": 1304,
+   "transfer_kb": 22.8,
+   "api_calls": 0,
+   "n_resources": 5
+  }
+ ],
+ "local_url": "http://127.0.0.1:8091/qa?theme=light",
+ "public_url": "https://tg-video-proxy.andrey05812andrey05812.workers.dev/",
+ "note": "cold run is run 1 (fresh context); runs 2+ reuse DNS/TCP/TLS"
+}

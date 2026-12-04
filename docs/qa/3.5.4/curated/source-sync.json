@@ -1,0 +1,54 @@
+{
+ "results": [
+  {
+   "name": "mini-app pause 1001 (24h) persisted",
+   "ok": true,
+   "detail": "resume_at=+86399s reason=None"
+  },
+  {
+   "name": "bot pause 1002 (indefinite) persisted",
+   "ok": true,
+   "detail": "resume_at=None reason=mysw_bot"
+  },
+  {
+   "name": "Mini App sees 1001 paused (timed)",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "Mini App sees 1002 paused (indefinite)",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "bot read sees 1001 paused (timed)",
+   "ok": true,
+   "detail": "resume_at=1796439593.1665492"
+  },
+  {
+   "name": "bot read sees 1002 paused (indefinite)",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "AGREEMENT: Mini App and bot both see 1001 paused",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "AGREEMENT: Mini App and bot both see 1002 paused",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "AGREEMENT: resume_at identical for 1001",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "idempotent resume: 1002 not paused after double resume",
+   "ok": true,
+   "detail": ""
+  }
+ ]
+}
