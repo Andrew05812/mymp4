@@ -1,0 +1,90 @@
+{
+ "steps": [
+  {
+   "name": "P4 initial sources render (mobile)",
+   "ok": true,
+   "detail": "n=11"
+  },
+  {
+   "name": "P4 tab queue renders",
+   "ok": true,
+   "detail": "screenshot saved"
+  },
+  {
+   "name": "P4 tab history renders",
+   "ok": true,
+   "detail": "screenshot saved"
+  },
+  {
+   "name": "P4 tab monitor renders",
+   "ok": true,
+   "detail": "screenshot saved"
+  },
+  {
+   "name": "P4 tab rules renders",
+   "ok": true,
+   "detail": "screenshot saved"
+  },
+  {
+   "name": "P4 tab backup renders",
+   "ok": true,
+   "detail": "screenshot saved"
+  },
+  {
+   "name": "P4 filters panel opens (mobile)",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "P4 dark theme renders",
+   "ok": true,
+   "detail": "srcs+queue dark shots saved"
+  },
+  {
+   "name": "P4 desktop (1280) renders",
+   "ok": true,
+   "detail": "srcs desktop shot saved"
+  },
+  {
+   "name": "XIF bot timed pause (24h) visible in Mini App",
+   "ok": true,
+   "detail": "src=1001 badge='⏸ до 17:33'"
+  },
+  {
+   "name": "XIF bot indefinite pause visible as 'бессрочно'/'∞' in Mini App",
+   "ok": true,
+   "detail": "src=1002 badge='⏸ ∞'"
+  },
+  {
+   "name": "XIF Mini App resume clears the bot-set pause",
+   "ok": true,
+   "detail": "badge=None"
+  },
+  {
+   "name": "P3.3 scale: client renders ~100 sources",
+   "ok": true,
+   "detail": "n=106 (base 11) render_ms=27 dom=106"
+  },
+  {
+   "name": "P3.3 scale: re-render of 100 rows fast (<200ms)",
+   "ok": true,
+   "detail": "27ms"
+  },
+  {
+   "name": "P3.3 scale: search filters correctly",
+   "ok": true,
+   "detail": "n=1"
+  },
+  {
+   "name": "P3.3 scale: sort by name works",
+   "ok": true,
+   "detail": "first='Аниме-дайджест'"
+  },
+  {
+   "name": "P3.3 scale: no horizontal overflow at 390px",
+   "ok": true,
+   "detail": "overflow=False"
+  }
+ ],
+ "base": "http://127.0.0.1:8091"
+}
