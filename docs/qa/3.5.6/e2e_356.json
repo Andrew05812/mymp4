@@ -1,0 +1,36 @@
+{
+  "steps": [
+    {
+      "name": "fixture seeded (my src=99999: retry=1 dead_letter=1 delivery_failed=0)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "P5 screenshots captured (6 tabs x 2 themes @390 + 768/desktop)",
+      "ok": true,
+      "detail": "C:\\Users\\Andre\\projects\\mymp4\\docs\\qa\\3.5.6"
+    },
+    {
+      "name": "P4 History: retry rendered ('Повтор отправки'/'retry')",
+      "ok": true,
+      "detail": "История (21)\n⟳\nТолько проблемы\nВидео потеряно\n04.12 · 23:05:44\nE2E-356 Channel\nОтправка не удалась после всех попыток. З"
+    },
+    {
+      "name": "P4 History: lost video rendered ('потеряно'/'Не доставлено')",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "P4 invariant: transient failure = one retry, zero delivery_failed",
+      "ok": true,
+      "detail": "['video.retry']"
+    },
+    {
+      "name": "cross-interface: bot 1h pause -> Mini App badge ('до ' or '⏸')",
+      "ok": true,
+      "detail": "9\nисточников\n7\nканалов\n2\nгруппы\n7\nназначено\n2\nненазначено\n4\nкатегории\nКатегории\n4 категории\n+\n⌄\nВсе · 9\nНовости · 3\nКино"
+    }
+  ],
+  "passed": 6,
+  "failed": 0
+}

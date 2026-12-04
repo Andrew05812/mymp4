@@ -102,6 +102,75 @@ def test_message_not_found_dead_letter(db):
     assert q.counts()["dead_letter"] == 1
 
 
+def test_message_not_found_emits_single_dead_letter_event(db):
+    """P4 3.5.6: one lost video must show ONCE in History (video.dead_letter),
+    not as a redundant second video.delivery_failed."""
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    ev = EventLog(db.conn)
+    q = Queue(db.conn, eventlog=ev)
+    q.enqueue(1001, 999)
+    proc = VideoProcessor(resolver=RuleResolver(db.conn), is_sent=db.is_sent,
+                          mark_sent=db.mark_sent, events=ev, target_chat=-100,
+                          category_of=lambda sid: 1, category_topic=lambda cid: 7,
+                          category_name=lambda cid: "C1",
+                          source_info=lambda sid: ("Chan", "ch"), sink=FakeSink())
+    _run(proc, FakeClient(None), q)
+    dead = ev.query(etype="video.dead_letter", source_id=1001)
+    failed = ev.query(etype="video.delivery_failed", source_id=1001)
+    assert len(dead) == 1, dead
+    assert len(failed) == 0, failed
+
+
+class _RaisingSink:
+    """A sink whose send_file raises, to drive the retry/fail paths."""
+    def __init__(self, exc):
+        self.exc = exc; self.sent = []
+    async def send_file(self, chat, media, *, caption, reply_to):
+        raise self.exc
+    async def send_album(self, chat, media, *, caption, reply_to):
+        raise self.exc
+
+
+def test_floodwait_emits_single_retry_event(db):
+    """P4 3.5.6: a FloodWait (transient) emits exactly ONE video.retry — not a
+    doubled retry, and not a contradictory video.delivery_failed."""
+    from telethon.errors import FloodWaitError
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    ev = EventLog(db.conn)
+    q = Queue(db.conn, eventlog=ev)
+    q.enqueue(1001, 5)
+    proc = VideoProcessor(resolver=RuleResolver(db.conn), is_sent=db.is_sent,
+                          mark_sent=db.mark_sent, events=ev, target_chat=-100,
+                          category_of=lambda sid: 1, category_topic=lambda cid: 7,
+                          category_name=lambda cid: "C1",
+                          source_info=lambda sid: ("Chan", "ch"),
+                          sink=_RaisingSink(FloodWaitError(None, 30)))
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "retry_wait"
+    assert len(ev.query(etype="video.retry", source_id=1001)) == 1
+    assert len(ev.query(etype="video.delivery_failed", source_id=1001)) == 0
+
+
+def test_transient_error_emits_single_retry_not_failed(db):
+    """P4 3.5.6: a transient send error is a RETRY, not a delivery failure —
+    exactly one video.retry, zero video.delivery_failed, so History does not
+    make a retrying video look permanently failed."""
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    ev = EventLog(db.conn)
+    q = Queue(db.conn, eventlog=ev)
+    q.enqueue(1001, 5)
+    proc = VideoProcessor(resolver=RuleResolver(db.conn), is_sent=db.is_sent,
+                          mark_sent=db.mark_sent, events=ev, target_chat=-100,
+                          category_of=lambda sid: 1, category_topic=lambda cid: 7,
+                          category_name=lambda cid: "C1",
+                          source_info=lambda sid: ("Chan", "ch"),
+                          sink=_RaisingSink(RuntimeError("boom")))
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "retry_wait"
+    assert len(ev.query(etype="video.retry", source_id=1001)) == 1
+    assert len(ev.query(etype="video.delivery_failed", source_id=1001)) == 0
+
+
 class _SentMsg:
     def __init__(self, id):
         self.id = id

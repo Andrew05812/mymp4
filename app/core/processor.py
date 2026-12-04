@@ -69,10 +69,12 @@ class VideoProcessor:
 
         msg = await self._fetch(client, source_id, msg_id)
         if msg is None:
+            # queue.fail(permanent) is the single source of the lifecycle event
+            # (video.dead_letter). We do NOT emit a second video.delivery_failed:
+            # that would show one lost video twice in History and blur the
+            # "permanently failed" signal. The reason ("message not found") is
+            # already captured on the queue row's last_error.
             queue.fail(int(task["id"]), error="message not found", permanent=True)
-            self._emit(Ev.VIDEO_DELIVERY_FAILED, source_id=source_id, tg_msg_id=msg_id,
-                       queue_task_id=int(task["id"]), status="dead_letter",
-                       error="message not found")
             return "dead_letter"
 
         allowed, reason = self.resolver.evaluate_message(
@@ -136,16 +138,16 @@ class VideoProcessor:
             res = await self.sink.send_file(self.target_chat, msg.media,
                                             caption=caption, reply_to=topic_id)
         except FloodWaitError as exc:
+            # queue.fail() emits the single video.retry event for this attempt;
+            # we do not emit a second one (would double-count the retry in History).
             queue.fail(tid, error=f"FloodWait {exc.seconds}")
-            self._emit(Ev.VIDEO_RETRY, source_id=source_id,
-                       tg_msg_id=int(task["tg_msg_id"]), queue_task_id=tid,
-                       status="retry_wait", error="FloodWait")
             return "retry_wait"
         except Exception as exc:
+            # A transient send error is a RETRY, not a delivery failure. queue.fail()
+            # emits the single video.retry event. Emitting video.delivery_failed here
+            # (status retry_wait) made one transient attempt look like a permanent
+            # failure in History, so we rely on queue.fail's event only.
             queue.fail(tid, error=str(exc)[:300])
-            self._emit(Ev.VIDEO_DELIVERY_FAILED, source_id=source_id,
-                       tg_msg_id=int(task["tg_msg_id"]), queue_task_id=tid,
-                       status="retry_wait", error=str(exc)[:200])
             return "retry_wait"
         delivered_id = getattr(res, "id", None)
         self.mark_sent(source_id, int(task["tg_msg_id"]))

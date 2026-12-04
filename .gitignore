@@ -63,3 +63,8 @@ docs/qa/3.5.4/interactive/
 docs/qa/3.5.4/visual/
 docs/qa/3.5.4/perf/
 docs/qa/3.5.4/source-sync/
+
+# QA scratch (3.5.6)
+.qa356/
+.qa356_fixture.log
+p2_xiface_local.json
