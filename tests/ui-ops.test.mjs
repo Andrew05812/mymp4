@@ -47,10 +47,15 @@ const QUEUE = {
 test('queue render uses Russian labels and shows every state', () => {
   u.tgvRenderQueue(QUEUE);
   const html = els['ops-queue'].innerHTML;
-  assert.match(html, /В очереди/);
+  // Compact grouped summary (tgvQueueSummary): one row of at-a-glance chips.
   assert.match(html, /Очередь/);
-  assert.match(html, /неясно/);
-  assert.match(html, /отправлено/);
+  assert.match(html, /записей/);
+  assert.match(html, /в работе/);
+  assert.match(html, /требуют внимания/);
+  assert.match(html, /завершено/);
+  // The exact per-status state is still rendered on the individual rows.
+  assert.match(html, /В очереди/);        // pending item #3
+  assert.match(html, /Доставка неясна/);  // delivery_unknown item #4
   assert.match(html, /title="pending"/);
   assert.doesNotMatch(html, /undefined/);
   assert.doesNotMatch(html, /dead-letter/);

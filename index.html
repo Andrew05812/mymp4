@@ -38,6 +38,14 @@ padding:calc(env(safe-area-inset-top,0px) + 8px) 14px calc(env(safe-area-inset-b
 .stat{background:var(--sec);border-radius:12px;padding:9px 6px;text-align:center;min-width:0}
 .stat .n{font-size:18px;font-weight:800;line-height:1.1;overflow-wrap:anywhere}
 .stat .l{font-size:10px;line-height:1.25;color:var(--hint);margin-top:2px}
+@media(min-width:600px){.statgrid{grid-template-columns:repeat(6,minmax(0,1fr))}}
+.qsummary{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.qchip{background:var(--sec);border-radius:12px;padding:8px 12px;display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
+.qchip .qn{font-size:18px;font-weight:800;line-height:1.1}
+.qchip .ql{font-size:11px;line-height:1.25;color:var(--hint);margin-top:2px}
+.qchip.work .qn{color:var(--accent)}
+.qchip.prob .qn{color:var(--dest)}
+.qchip.muted .qn{color:var(--hint)}
 </style>
 <style>
 .card{background:var(--sec);border-radius:var(--radius);padding:12px;margin:10px 0}

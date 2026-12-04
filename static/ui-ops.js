@@ -231,6 +231,31 @@ function tgvStat(value, label, hint) {
     '</div><div class="l">' + tgvEsc(label) + '</div></div>';
 }
 
+// Compact queue summary: a single row of grouped chips instead of a 3x3 card
+// grid. The exact per-status breakdown is still visible on every queue row
+// below; the summary only answers "what is moving now" and "what needs me".
+function tgvQueueSummary(c, total) {
+  c = c || {};
+  var inWork = (Number(c.pending) || 0) + (Number(c.processing) || 0) +
+    (Number(c.sending) || 0) + (Number(c.retry_wait) || 0);
+  var problems = (Number(c.delivery_unknown) || 0) + (Number(c.dead_letter) || 0);
+  var done = (Number(c.succeeded) || 0) + (Number(c.cancelled) || 0);
+  function chip(v, label, cls, hint) {
+    return '<div class="qchip ' + (cls || '') + '" title="' + tgvEsc(hint || '') +
+      '"><span class="qn">' + tgvEsc(v == null ? 0 : v) +
+      '</span><span class="ql">' + tgvEsc(label) + '</span></div>';
+  }
+  var html = '<div class="qsummary">' +
+    chip(total, 'записей', '', 'Всего задач в журнале очереди') +
+    chip(inWork, 'в работе', inWork ? 'work' : '',
+      'Ожидание, обработка, отправка и ожидание повторной попытки') +
+    chip(problems, 'требуют внимания', problems ? 'prob' : '',
+      'Доставка не подтверждена Telegram или задача потеряна — нужны ваши действия') +
+    (done ? chip(done, 'завершено', 'muted', 'Отправлено и отменено') : '') +
+    '</div>';
+  return html;
+}
+
 function tgvQueueRow(t) {
   var status = String(t.status || '');
   var retryable = status !== 'succeeded' && status !== 'cancelled' &&
@@ -270,17 +295,7 @@ function tgvRenderQueue(d) {
     'succeeded', 'dead_letter', 'cancelled'].forEach(function (k) {
     total += Number(c[k] || 0);
   });
-  var stats = '<div class="statgrid">' +
-    tgvStat(total, 'записей', 'Всего задач в журнале очереди') +
-    tgvStat(c.pending, 'в очереди') +
-    tgvStat(c.processing, 'обработка') +
-    tgvStat(c.sending, 'отправка') +
-    tgvStat(c.retry_wait, 'ждут', 'Задачи ждут следующей попытки') +
-    tgvStat(c.delivery_unknown, 'неясно', 'Доставка не подтверждена Telegram') +
-    tgvStat(c.succeeded, 'отправлено') +
-    tgvStat(c.dead_letter, 'потеряно') +
-    tgvStat(c.cancelled, 'отменено') +
-    '</div>';
+  var stats = tgvQueueSummary(c, total);
   var state = d.paused
     ? '<div class="statrow">' + tgvPill('пауза', 'bad') +
       '<span>Новые видео не отправляются, пока очередь на паузе</span></div>'
@@ -422,14 +437,21 @@ function tgvIntegrity(text) {
 function tgvRenderBackup(d) {
   d = d || {};
   var list = d.backups || (d.latest ? [d.latest] : []);
+  var integ = tgvIntegrity(d.last_integrity);
   var body;
   if (list.length) {
     body = list.slice(0, 10).map(function (b) {
+      var isLatest = !!(d.latest && b.name === d.latest.name);
+      var integPill = isLatest
+        ? '<span class="pill ' + integ.tone + '" title="Последняя проверка целостности">' +
+          tgvEsc(integ.label) + '</span>'
+        : '';
       return '<article class="card" data-testid="backup-card" data-bkname="' +
         tgvEsc(b.name) + '" style="margin:8px 0">' +
         '<div class="qhead"><span class="qid" style="font-size:15px">' +
         tgvEsc(b.name) + '</span>' +
-        (d.latest && b.name === d.latest.name ? '<span class="pill ok">последняя</span>' : '') +
+        (isLatest ? '<span class="pill ok">последняя</span>' : '') +
+        integPill +
         '</div>' +
         '<div class="mstats">' + tgvSize(b.size) + ' · ' + tgvFmt(b.mtime) + '</div>' +
         '<div class="toolbar"><button type="button" class="ghost" data-restore="' +
@@ -440,7 +462,6 @@ function tgvRenderBackup(d) {
   } else {
     body = tgvEmpty('Копий пока нет. Создайте первую резервную копию.');
   }
-  var integ = tgvIntegrity(d.last_integrity);
   var hint = '';
   if (d.latest && integ.tone === 'bad') {
     hint = '<div class="hint">Целостность последней копии не подтверждена. ' +
