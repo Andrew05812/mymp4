@@ -190,3 +190,161 @@ def test_delivered_msg_id_captured(db):
 
 async def _async_send_returns_id(chat, media, *, caption, reply_to):
     return _SentMsg(9001)
+
+
+# ------------------------- Album delivery (D-357-2) -------------------------
+
+class _AlbumMsg:
+    """A message that exposes .media and .grouped_id (shape of a real album item)."""
+    def __init__(self, i):
+        self.id = i
+        self.grouped_id = 42
+        self._media = f"album-media-{i}"
+        self.text = ""
+        self.date = datetime(2026, 12, 5, 8, 0)
+        self.video = _A(duration=90, size=1000, w=1920, h=1080)
+    @property
+    def media(self):
+        return self._media
+
+
+class _AlbumClient:
+    """get_messages(ids=anchor) -> anchor msg; get_messages(ids=range) -> album."""
+    def __init__(self, n=3):
+        self.anchor = _AlbumMsg(1)
+        self.album = [_AlbumMsg(i) for i in range(1, n + 1)]
+    async def get_messages(self, peer, ids):
+        if isinstance(ids, range):
+            return self.album
+        return self.anchor
+
+
+class _AlbumSink:
+    """Server-side recording album sink. raise_exc controls the failure mode."""
+    def __init__(self, raise_exc=None, deliver_all=True, deliver_prefix=0):
+        self.raise_exc = raise_exc
+        self.deliver_all = deliver_all
+        self.deliver_prefix = deliver_prefix
+        self.delivery_counts = {}   # media -> times delivered (server truth)
+        self.album_calls = 0
+    def _rec(self, m):
+        self.delivery_counts[m] = self.delivery_counts.get(m, 0) + 1
+    async def send_file(self, chat, media, *, caption, reply_to):
+        if self.raise_exc:
+            raise self.raise_exc
+        self._rec(media)
+        return _SentMsg(9001)
+    async def send_album(self, chat, media, *, caption, reply_to):
+        self.album_calls += 1
+        if self.raise_exc:
+            if self.deliver_prefix:
+                for m in media[:self.deliver_prefix]:
+                    self._rec(m)
+            raise self.raise_exc
+        if self.deliver_all:
+            for m in media:
+                self._rec(m)
+        return _SentMsg(9002)
+
+
+def _album_proc(db, sink):
+    ev = EventLog(db.conn)
+    q = Queue(db.conn, eventlog=ev)
+    proc = VideoProcessor(resolver=RuleResolver(db.conn), is_sent=db.is_sent,
+                          mark_sent=db.mark_sent, events=ev, target_chat=-100,
+                          category_of=lambda sid: 1, category_topic=lambda cid: 7,
+                          category_name=lambda cid: "C1",
+                          source_info=lambda sid: ("Chan", "ch"), sink=sink)
+    return proc, q, ev
+
+
+def test_album_full_success_delivers_once(db):
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink(deliver_all=True)
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 1, grouped_id=42)
+    st = _run(proc, _AlbumClient(3), q)
+    assert st == "succeeded"
+    assert all(v == 1 for v in sink.delivery_counts.values()), sink.delivery_counts
+    assert len(ev.query(etype="video.delivered", source_id=1001)) == 1
+
+
+def test_album_error_marks_unknown_no_blind_resend(db):
+    """D-357-2: an album send failure -> delivery_unknown, NOT a blind re-send
+    of the anchor (which produced a duplicate)."""
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink(raise_exc=RuntimeError("timeout: ack lost"))
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 1, grouped_id=42)
+    st = _run(proc, _AlbumClient(3), q)
+    assert st == "delivery_unknown"
+    assert q.get(1)["status"] == "delivery_unknown"
+    assert all(v <= 1 for v in sink.delivery_counts.values()), sink.delivery_counts
+    assert len(ev.query(etype="video.retry", source_id=1001)) == 1
+    assert len(ev.query(etype="video.delivery_failed", source_id=1001)) == 0
+    assert len(ev.query(etype="video.delivered", source_id=1001)) == 0
+
+
+def test_album_partial_failure_no_duplicate_anchor(db):
+    """D-357-2 worst case: even a (non-atomic) partial delivery then error must
+    NOT re-send the anchor -> no 2x."""
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink(raise_exc=RuntimeError("partial"), deliver_prefix=1)
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 1, grouped_id=42)
+    st = _run(proc, _AlbumClient(3), q)
+    assert st == "delivery_unknown"
+    assert sink.delivery_counts.get("album-media-1", 0) == 1
+    assert all(v <= 1 for v in sink.delivery_counts.values())
+
+
+def test_album_unknown_result_no_unconditional_retry(db):
+    """A lost confirmation must NOT trigger an unconditional resend; the task
+    becomes delivery_unknown and claim() must not auto-reclaim it."""
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink(raise_exc=TimeoutError("confirmation lost"), deliver_all=True)
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 1, grouped_id=42)
+    st = _run(proc, _AlbumClient(3), q)
+    assert st == "delivery_unknown"
+    assert all(v <= 1 for v in sink.delivery_counts.values())
+    assert q.claim(worker_id="w", limit=1) == []
+
+
+def test_album_floodwait_is_retry_not_unknown(db):
+    """A FloodWait on an album = rejected before delivery -> safe retry, not
+    delivery_unknown (mirrors single-video)."""
+    from telethon.errors import FloodWaitError
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink(raise_exc=FloodWaitError(None, 30))
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 1, grouped_id=42)
+    st = _run(proc, _AlbumClient(3), q)
+    assert st == "retry_wait"
+    assert q.get(1)["status"] == "retry_wait"
+    assert sink.delivery_counts == {}
+    assert len(ev.query(etype="video.retry", source_id=1001)) == 1
+
+
+def test_single_video_unaffected_by_album_fix(db):
+    """Regression: the album fix must not break normal single-video delivery."""
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink()
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 5)  # grouped_id=None -> single path
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "succeeded"
+    assert len(ev.query(etype="video.delivered", source_id=1001)) == 1
+    assert q.get(1)["status"] == "succeeded"
+
+
+def test_single_video_transient_still_retry(db):
+    """Regression: single-video transient error still -> retry (unchanged)."""
+    sink = _AlbumSink(raise_exc=RuntimeError("boom"))
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 5)
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "retry_wait"
+    assert len(ev.query(etype="video.retry", source_id=1001)) == 1
+    assert len(ev.query(etype="video.delivery_failed", source_id=1001)) == 0

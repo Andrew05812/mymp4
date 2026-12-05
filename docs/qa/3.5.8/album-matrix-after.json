@@ -1,0 +1,131 @@
+[
+  {
+    "scenario": "full_success",
+    "result": "succeeded",
+    "status": "succeeded",
+    "anchor_delivered": 1,
+    "total_delivered": 5,
+    "any_duplicate": false,
+    "delivered_ids": [
+      "media-1",
+      "media-2",
+      "media-3",
+      "media-4",
+      "media-5"
+    ],
+    "counts": {
+      "video.delivered": 1,
+      "video.retry": 0,
+      "video.dead_letter": 0,
+      "video.delivery_failed": 0
+    },
+    "sends": [
+      "send_album"
+    ]
+  },
+  {
+    "scenario": "error_before",
+    "result": "delivery_unknown",
+    "status": "delivery_unknown",
+    "anchor_delivered": 0,
+    "total_delivered": 0,
+    "any_duplicate": false,
+    "delivered_ids": [],
+    "counts": {
+      "video.delivered": 0,
+      "video.retry": 1,
+      "video.dead_letter": 0,
+      "video.delivery_failed": 0
+    },
+    "sends": [
+      "send_album"
+    ]
+  },
+  {
+    "scenario": "partial_success",
+    "result": "delivery_unknown",
+    "status": "delivery_unknown",
+    "anchor_delivered": 1,
+    "total_delivered": 2,
+    "any_duplicate": false,
+    "delivered_ids": [
+      "media-1",
+      "media-2"
+    ],
+    "counts": {
+      "video.delivered": 0,
+      "video.retry": 1,
+      "video.dead_letter": 0,
+      "video.delivery_failed": 0
+    },
+    "sends": [
+      "send_album"
+    ]
+  },
+  {
+    "scenario": "unknown_result",
+    "result": "delivery_unknown",
+    "status": "delivery_unknown",
+    "anchor_delivered": 1,
+    "total_delivered": 5,
+    "any_duplicate": false,
+    "delivered_ids": [
+      "media-1",
+      "media-2",
+      "media-3",
+      "media-4",
+      "media-5"
+    ],
+    "counts": {
+      "video.delivered": 0,
+      "video.retry": 1,
+      "video.dead_letter": 0,
+      "video.delivery_failed": 0
+    },
+    "sends": [
+      "send_album"
+    ]
+  },
+  {
+    "scenario": "crash_after_send",
+    "result": "delivery_unknown",
+    "status": "delivery_unknown",
+    "anchor_delivered": 1,
+    "total_delivered": 5,
+    "any_duplicate": false,
+    "delivered_ids": [
+      "media-1",
+      "media-2",
+      "media-3",
+      "media-4",
+      "media-5"
+    ],
+    "counts": {
+      "video.delivered": 0,
+      "video.retry": 1,
+      "video.dead_letter": 0,
+      "video.delivery_failed": 0
+    },
+    "sends": [
+      "send_album"
+    ]
+  },
+  {
+    "scenario": "reprocess_known_partial",
+    "result": "delivery_unknown",
+    "status": "delivery_unknown",
+    "anchor_delivered": 0,
+    "total_delivered": 0,
+    "any_duplicate": false,
+    "delivered_ids": [],
+    "counts": {
+      "video.delivered": 0,
+      "video.retry": 1,
+      "video.dead_letter": 0,
+      "video.delivery_failed": 0
+    },
+    "sends": [
+      "send_album"
+    ]
+  }
+]

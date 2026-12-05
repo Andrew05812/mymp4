@@ -161,8 +161,14 @@ function tgvPill(text, tone) {
     tgvEsc(text) + '</span>';
 }
 
-function tgvEventLabel(etype) {
+function tgvEventLabel(etype, status) {
   var code = String(etype == null ? '' : etype);
+  // A video.retry whose status is delivery_unknown is NOT an automatic retry
+  // (claim() never auto-reclaims delivery_unknown); it needs manual confirm.
+  // Show a distinct, honest label so History does not promise an automatic
+  // retry that will not happen (D-357-2 album / lost-confirmation cases).
+  if (code === 'video.retry' && String(status) === 'delivery_unknown')
+    return 'Доставка не подтверждена';
   if (TGV_EVENT_LABEL[code]) return TGV_EVENT_LABEL[code];
   var parts = code.split('.');
   var scope = TGV_SCOPE_LABEL[parts[0]] || parts[0] || 'Событие';
@@ -170,8 +176,11 @@ function tgvEventLabel(etype) {
   return action ? scope + ' · ' + action : scope;
 }
 
-function tgvEventHint(etype) {
-  return TGV_EVENT_HINT[String(etype == null ? '' : etype)] || '';
+function tgvEventHint(etype, status) {
+  var code = String(etype == null ? '' : etype);
+  if (code === 'video.retry' && String(status) === 'delivery_unknown')
+    return 'Результат отправки не подтверждён. Проверьте результат вручную и нажмите «Отправить ещё раз», если нужно.';
+  return TGV_EVENT_HINT[code] || '';
 }
 
 function tgvEventTone(etype, status) {
@@ -320,7 +329,7 @@ var TGV_HISTORY = { items: [], total: 0, limit: 50, problems: false };
 
 function tgvHistoryRow(e) {
   var tone = tgvEventTone(e.etype, e.status);
-  var hint = tgvEventHint(e.etype);
+  var hint = tgvEventHint(e.etype, e.status);
   var human = [tgvHumanLine(e.detail), tgvHumanLine(e.error)]
     .filter(Boolean).join(' · ');
   var raw = '';
@@ -335,7 +344,7 @@ function tgvHistoryRow(e) {
   return '<article class="hrow' + (bare ? ' hcompact' : '') +
     '" data-testid="history-row">' +
     '<div class="htop"><span class="pill ' + tone + '" title="' + tgvEsc(e.etype) + '"><span class="dot ' + tone +
-    '"></span>' + tgvEsc(tgvEventLabel(e.etype)) + '</span>' +
+    '"></span>' + tgvEsc(tgvEventLabel(e.etype, e.status)) + '</span>' +
     '<span class="htime">' + fmtHistoryTs(e.ts) + '</span></div>' +
     (e.source_title ? '<div class="htitle">' + tgvEsc(e.source_title) + '</div>' : '') +
     (hint ? '<div class="hint">' + tgvEsc(hint) + '</div>' : '') +

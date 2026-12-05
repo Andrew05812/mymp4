@@ -177,7 +177,22 @@ class VideoProcessor:
                        dest_chat=self.target_chat, status="delivered",
                        detail=f"album of {len(album)}")
             return "succeeded"
+        except FloodWaitError as exc:
+            # FloodWait = the request was REJECTED before delivery (safe to
+            # retry; nothing was sent). queue.fail() emits the single retry event.
+            queue.fail(tid, error=f"FloodWait {exc.seconds}")
+            return "retry_wait"
         except Exception as exc:
-            log.warning("album send failed (%s); falling back to single", exc)
-            return await self._send_single(client, queue, task, anchor,
-                                           source_id, category_id, topic_id)
+            # D-357-2: an album send is ONE atomic SendMultiMediaRequest. On a
+            # failure we CANNOT prove whether Telegram committed the batch (a
+            # timeout/crash can mean the album WAS delivered but the ack was
+            # lost). The old code blindly fell back to _send_single(anchor),
+            # which RE-SENT the anchor -> a duplicate in the destination.
+            # Instead of a blind re-send, record an honest `delivery_unknown`:
+            # the operator can confirm the destination and explicitly
+            # verify_and_retry. claim() never auto-reclaims delivery_unknown,
+            # so there is no blind re-send and no infinite retry.
+            log.warning("album send failed (%s); marking delivery_unknown "
+                        "(no blind re-send)", exc)
+            queue.mark_unknown(tid, reason=f"album send unconfirmed: {str(exc)[:180]}")
+            return "delivery_unknown"
