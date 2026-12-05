@@ -47,6 +47,12 @@ def _redirect_production_data_paths(tmp_path, monkeypatch):
     if backup is not None:
         monkeypatch.setattr(backup, "DATA_DIR", data_dir)
         monkeypatch.setattr(backup, "BACKUP_DIR", backup_dir)
+        # create_backup() shells out to this external script. Point it at a
+        # (non-existent) temp path so a stray create_backup() call in a test
+        # can never reach the real on-disk backup script; the `is_file()` guard
+        # then short-circuits with a safe error instead of subprocess.run().
+        monkeypatch.setattr(
+            backup, "BACKUP_SCRIPT", tmp_path / "backup_tg_video_db.py")
 
     yield
 
