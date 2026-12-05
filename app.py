@@ -13,20 +13,21 @@ import logging
 import os
 import sqlite3
 import threading
-import time
 
 import uvicorn
-
 from telethon import events
 
 import config
 from app.api import build_app
 from app.core import forward, sources
+from app.core.accounts import AccountStore
 from app.core.auth import TelegramAuth
 from app.core.avatars import AvatarCache
 from app.core.db import Database
 from app.core.events import Ev, EventLog
+from app.core.password_auth import Access
 from app.core.pause import PauseStore
+from app.core.posts import PostStore
 from app.core.processor import VideoProcessor
 from app.core.queue import Queue
 from app.core.rules import RuleResolver
@@ -53,6 +54,13 @@ NOTIFY_INTERVAL = config.float_env("NOTIFY_INTERVAL", 900.0)
 client = config.make_telegram_client()
 auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE)
 
+# 3.7.0: password-gated access + multi-account. The password hash is set via
+# the admin `settings` table (or a one-time setup command); AUTH_REQUIRED gates
+# the API behind an active access grant. Frame output lives under data/frames.
+AUTH_REQUIRED = (os.getenv("AUTH_REQUIRED", "0").strip().lower() in ("1", "true", "yes"))
+FRAME_DIR = config.DATA_DIR / "frames"
+FRAME_DIR.mkdir(parents=True, exist_ok=True)
+
 db_conn = sqlite3.connect(config.DATA_DIR / "data.db", check_same_thread=False, timeout=30)
 db_lock = threading.RLock()
 db = Database(db_conn)
@@ -66,6 +74,9 @@ rule_resolver = RuleResolver(db_conn)
 
 cache = sources.SourceCache(ttl=300.0)
 avatar_cache = AvatarCache(config.DATA_DIR, max_concurrent=3)
+post_store = PostStore(db_conn)
+access = Access(db_conn)
+account_store = AccountStore(db_conn)
 _refresh_lock = asyncio.Lock()
 
 
@@ -83,7 +94,10 @@ app = build_app(database=db, auth=auth, tg_client=client,
                 root_dir=config.ROOT_DIR, source_cache=cache,
                 refresher=refresh_sources, avatar_cache=avatar_cache,
                 events=event_log, queue=work_queue, pause_store=pause_store,
-                rule_resolver=rule_resolver, db_lock=db_lock)
+                rule_resolver=rule_resolver, db_lock=db_lock,
+                post_store=post_store, access=access,
+                account_store=account_store, frame_dir=FRAME_DIR,
+                auth_required=AUTH_REQUIRED)
 
 
 class TelegramSink:
