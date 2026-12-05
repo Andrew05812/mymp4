@@ -107,3 +107,68 @@ CREATE TABLE IF NOT EXISTS admin_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON admin_audit(ts DESC);
 """
+
+# --- 3.7.0 content-management layer -------------------------------------
+
+POSTS_SQL = """
+CREATE TABLE IF NOT EXISTS posts (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id     INTEGER NOT NULL,
+    account_id    INTEGER,
+    origin_chat   INTEGER NOT NULL,
+    origin_msg_id INTEGER NOT NULL,
+    grouped_id    INTEGER,
+    kind          TEXT NOT NULL,
+    media_type    TEXT NOT NULL,
+    caption       TEXT,
+    caption_mode  TEXT NOT NULL DEFAULT 'keep',
+    caption_template TEXT,
+    frame_path    TEXT,
+    frame_source  TEXT NOT NULL DEFAULT 'none',
+    ts            REAL NOT NULL,
+    deleted_at    REAL,
+    UNIQUE(source_id, origin_msg_id)
+);
+CREATE INDEX IF NOT EXISTS idx_posts_source ON posts(source_id);
+CREATE INDEX IF NOT EXISTS idx_posts_grouped ON posts(grouped_id);
+CREATE INDEX IF NOT EXISTS idx_posts_ts ON posts(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_account ON posts(account_id);
+CREATE TABLE IF NOT EXISTS post_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    pos INTEGER NOT NULL,
+    origin_msg_id INTEGER NOT NULL,
+    media_type TEXT NOT NULL,
+    file_ref TEXT,
+    UNIQUE(post_id, origin_msg_id)
+);
+CREATE INDEX IF NOT EXISTS idx_post_items_post ON post_items(post_id, pos);
+"""
+
+ACCESS_SQL = """
+CREATE TABLE IF NOT EXISTS access (
+    user_id    INTEGER PRIMARY KEY,
+    granted_at REAL,
+    expires_at REAL,
+    revoked    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS access_attempts (
+    user_id      INTEGER PRIMARY KEY,
+    fails        INTEGER NOT NULL DEFAULT 0,
+    locked_until REAL,
+    last_fail_at REAL
+);
+"""
+
+ACCOUNTS_SQL = """
+CREATE TABLE IF NOT EXISTS accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT,
+    user_id INTEGER UNIQUE,
+    session_path TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at REAL NOT NULL,
+    last_seen REAL
+);
+CREATE INDEX IF NOT EXISTS idx_accounts_status ON accounts(status);
+"""

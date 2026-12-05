@@ -40,6 +40,8 @@ class Ev:
     QUEUE_PAUSED = "queue.paused"
     QUEUE_RESUMED = "queue.resumed"
     QUEUE_RECOVERED = "queue.recovered"
+    QUEUE_DELETED = "queue.deleted"
+    POST_DELETED = "post.deleted"
     BACKUP_CREATED = "backup.created"
     BACKUP_RESTORED = "backup.restored"
     ADMIN_ACTION = "admin.action"

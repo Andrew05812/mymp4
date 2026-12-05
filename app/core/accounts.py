@@ -1,0 +1,132 @@
+"""Multi-account management (3.7.0).
+
+The main account (e.g. @ad4mp4) is just a normal row — there is no special
+case in the business logic. Each account has its own id, optional username,
+its own Telegram session path, and its own status. Sources carry an
+`account_id`, and the UI can filter/group the unified source list by account.
+
+Runtime note: the *live* wiring of N independent Telethon sessions (each with
+its own session file, flood budget, and error isolation) is a follow-up that
+needs careful handling of device-conflict and session-file security. What is
+implemented here and fully tested is the data model, the account lifecycle
+(add / disable / re-enable / remove-with-consequences-guard), and the unified
+source listing filtered by account — so the UI is real, not a facade.
+"""
+from __future__ import annotations
+
+import time
+
+DEFAULT_ACCOUNT_ID = 1
+
+
+class AccountStore:
+    def __init__(self, conn) -> None:
+        self.conn = conn
+        self.conn.row_factory = conn.row_factory if conn.row_factory else None
+        self._ensure_primary()
+
+    def _ensure_primary(self) -> None:
+        """Guarantee the primary account row exists (id=1)."""
+        row = self.conn.execute("SELECT id FROM accounts WHERE id=?", (DEFAULT_ACCOUNT_ID,)).fetchone()
+        if not row:
+            self.conn.execute(
+                "INSERT INTO accounts(id, username, status, created_at, last_seen) "
+                "VALUES (?,?, 'active', ?, ?)",
+                (DEFAULT_ACCOUNT_ID, "@ad4mp4", time.time(), time.time()))
+            self.conn.commit()
+
+    # -- lifecycle ---------------------------------------------------------
+    def add(self, *, username: str | None = None, user_id: int | None = None,
+            session_path: str | None = None) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO accounts(username, user_id, session_path, status, created_at, last_seen) "
+            "VALUES (?,?,?, 'active', ?, ?)",
+            (username, user_id, session_path, time.time(), time.time()))
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def set_status(self, account_id: int, status: str) -> bool:
+        allowed = {"active", "disabled", "error"}
+        if status not in allowed:
+            raise ValueError(f"bad account status: {status}")
+        cur = self.conn.execute(
+            "UPDATE accounts SET status=?, last_seen=? WHERE id=?",
+            (status, time.time(), account_id))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def disable(self, account_id: int) -> bool:
+        return self.set_status(account_id, "disabled")
+
+    def enable(self, account_id: int) -> bool:
+        return self.set_status(account_id, "active")
+
+    def get(self, account_id: int) -> dict | None:
+        r = self.conn.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone()
+        return dict(r) if r else None
+
+    def list(self, *, include_disabled: bool = True) -> list[dict]:
+        if include_disabled:
+            rows = self.conn.execute("SELECT * FROM accounts ORDER BY id").fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM accounts WHERE status='active' ORDER BY id").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["source_count"] = self.source_count(d["id"])
+            out.append(d)
+        return out
+
+    # -- removal with consequence guard ------------------------------------
+    def source_count(self, account_id: int) -> int:
+        # NULL account_id is the primary account (back-compat).
+        if account_id == DEFAULT_ACCOUNT_ID:
+            n = self.conn.execute(
+                "SELECT COUNT(*) FROM sources WHERE account_id IS NULL OR account_id=?",
+                (account_id,)).fetchone()[0]
+        else:
+            n = self.conn.execute(
+                "SELECT COUNT(*) FROM sources WHERE account_id=?", (account_id,)).fetchone()[0]
+        return int(n)
+
+    def remove(self, account_id: int, *, reassign_sources_to: int | None = None,
+               ) -> dict:
+        """Remove an account. The primary account (id=1) cannot be removed.
+
+        Consequences are explicit and never silent:
+          - history (events) and delivered content are NOT deleted;
+          - sources owned by the account are re-assigned to
+            `reassign_sources_to` (default: primary) so they are not orphaned;
+          - active queue tasks keep their (now detached) reference and are not
+            force-deleted here.
+        Returns a summary dict so the UI can show what happened.
+        """
+        if account_id == DEFAULT_ACCOUNT_ID:
+            return {"ok": False, "error": "primary account cannot be removed"}
+        target = reassign_sources_to or DEFAULT_ACCOUNT_ID
+        n_sources = self.source_count(account_id)
+        self.conn.execute(
+            "UPDATE sources SET account_id=? WHERE account_id=?", (target, account_id))
+        self.conn.execute("DELETE FROM accounts WHERE id=?", (account_id,))
+        self.conn.commit()
+        return {"ok": True, "reassigned_sources": n_sources, "reassigned_to": target}
+
+    # -- unified source listing --------------------------------------------
+    def sources_for_account(self, account_id: int, *, limit: int = 200) -> list[dict]:
+        if account_id == DEFAULT_ACCOUNT_ID:
+            rows = self.conn.execute(
+                "SELECT channel_id, category_id FROM sources "
+                "WHERE account_id IS NULL OR account_id=? ORDER BY channel_id LIMIT ?",
+                (account_id, limit)).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT channel_id, category_id FROM sources WHERE account_id=? "
+                "ORDER BY channel_id LIMIT ?", (account_id, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_source_account(self, source_id: int, account_id: int) -> bool:
+        cur = self.conn.execute(
+            "UPDATE sources SET account_id=? WHERE channel_id=?", (account_id, source_id))
+        self.conn.commit()
+        return cur.rowcount > 0

@@ -30,7 +30,9 @@ class ArchiveIn(BaseModel):
 
 def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                 refresher=None, avatar_cache=None, events=None, queue=None,
-                pause_store=None, rule_resolver=None, db_lock=None):
+                pause_store=None, rule_resolver=None, db_lock=None,
+                post_store=None, access=None, account_store=None,
+                frame_dir=None, auth_required=False):
     app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -180,6 +182,9 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
         ops.register_ops(app, database=database, auth=auth, tg_client=tg_client,
                          events=events, queue=queue, pause_store=pause_store,
                          rule_resolver=rule_resolver, db_lock=db_lock,
-                         source_cache=source_cache, refresher=refresher)
+                         source_cache=source_cache, refresher=refresher,
+                         post_store=post_store, access=access,
+                         account_store=account_store, frame_dir=frame_dir,
+                         auth_required=auth_required)
 
     return app

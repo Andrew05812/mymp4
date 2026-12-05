@@ -1,0 +1,69 @@
+"""Build safe, honest Telegram deep links (3.7.0).
+
+We must never fabricate a link that *looks* right but does not actually open
+the message. Rules:
+
+- Public channel/group with a username:  https://t.me/<username>/<msg_id>
+- Public channel with a numeric id:      https://t.me/c/<chat_id>/<msg_id>
+  (only for channel supergroups where t.me/c is valid; these open for members)
+- Private group / no known public handle: we cannot build a reliable web link,
+  so we return None and the UI falls back to opening the object inside the Mini
+  App (or shows "open in Telegram" guidance). We do NOT invent a URL.
+
+A returned value is always a dict with an optional `url` and a `reason`
+explaining the fallback, so the UI can render an honest state.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass
+class TgLink:
+    url: str | None
+    reason: str = ""
+    # enough to let the UI open the in-app object as a fallback
+    source_id: int | None = None
+    origin_chat: int | None = None
+    origin_msg_id: int | None = None
+
+    def to_dict(self) -> dict:
+        return {"url": self.url, "reason": self.reason,
+                "source_id": self.source_id, "origin_chat": self.origin_chat,
+                "origin_msg_id": self.origin_msg_id}
+
+
+def message_link(*, chat_id: int, msg_id: int, username: str | None = None,
+                 source_id: int | None = None) -> TgLink:
+    """Build a Telegram web link for a specific message, or an honest fallback.
+
+    `username` is the public @username of the chat when known (it is the only
+    input that yields a reliably openable message link). Numeric chat ids are
+    only usable for the `t.me/c/` channel form, which opens for members.
+    """
+    if username:
+        user = username.lstrip("@").strip()
+        if user and not user.startswith("_"):  # avoid t.me/_private forms
+            return TgLink(url=f"https://t.me/{user}/{msg_id}",
+                          source_id=source_id, origin_chat=chat_id,
+                          origin_msg_id=msg_id)
+    # Channel supergroups (chat_id < -1e15 convention) expose t.me/c/<id>.
+    if isinstance(chat_id, int) and chat_id < -1_000_000_000_000_000:
+        return TgLink(url=f"https://t.me/c/{-chat_id}/{msg_id}",
+                      reason="channel link; opens for members",
+                      source_id=source_id, origin_chat=chat_id,
+                      origin_msg_id=msg_id)
+    # Otherwise we cannot guarantee the link opens the right message.
+    return TgLink(url=None,
+                  reason="no public handle; open in-app or from Telegram",
+                  source_id=source_id, origin_chat=chat_id,
+                  origin_msg_id=msg_id)
+
+
+def channel_link(username: str | None, chat_id: int | None = None) -> TgLink:
+    """Link to a channel/group (no specific message)."""
+    if username:
+        user = username.lstrip("@").strip()
+        if user:
+            return TgLink(url=f"https://t.me/{user}")
+    return TgLink(url=None, reason="no public handle", origin_chat=chat_id)

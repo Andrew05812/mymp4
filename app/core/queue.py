@@ -101,6 +101,7 @@ class Queue:
         rows = self.conn.execute(
             "SELECT id FROM queue WHERE status IN (?,?) "
             "AND (next_attempt_at IS NULL OR next_attempt_at<=?) "
+            "AND deleted_at IS NULL "
             "ORDER BY id LIMIT ?",
             (STATUS_PENDING, STATUS_RETRY, now, limit)).fetchall()
         if not rows:
@@ -216,6 +217,48 @@ class Queue:
                        tg_msg_id=row.get("tg_msg_id"), queue_task_id=task_id)
         return ok
 
+    # Statuses that are safe to delete immediately (not mid-irreversible send).
+    DELETE_SAFE = (STATUS_PENDING, STATUS_RETRY, STATUS_FAILED,
+                   STATUS_DEAD_LETTER, STATUS_CANCELLED, STATUS_SUCCEEDED)
+    # Statuses where deletion is unsafe without an explicit, synchronized force
+    # (the task may be actively being delivered right now).
+    DELETE_RISKY = (STATUS_PROCESSING, STATUS_SENDING, STATUS_UNKNOWN)
+
+    def delete(self, task_id: int, *, force: bool = False) -> dict:
+        """Soft-delete a queue task from the active view.
+
+        Returns a dict describing the outcome:
+          {"ok": bool, "status": "deleted"|"already_gone"|"refused",
+           "reason": str|None, "id": task_id}
+
+        - Safe states (pending/retry/failed/dead_letter/cancelled/succeeded) are
+          soft-deleted immediately; the underlying row and its history events are
+          preserved (only `deleted_at` is set, and list/claim/counts skip it).
+        - Risky states (processing/sending/delivery_unknown) are refused unless
+          `force=True`. Even then we only clear the lease and hide the row; the
+          caller is responsible for coordinating with the worker (a task that is
+          truly mid-send is moved to delivery_unknown by recovery, never blindly
+          re-sent). We never delete the row hard and never touch `events`.
+        """
+        row = self.get(task_id)
+        if row is None or row.get("deleted_at") is not None:
+            return {"ok": True, "status": "already_gone", "reason": None, "id": task_id}
+        status = row.get("status")
+        if status in self.DELETE_RISKY and not force:
+            return {"ok": False, "status": "refused", "id": task_id,
+                    "reason": f"task is {status}; confirm to force delete"}
+        self.conn.execute(
+            "UPDATE queue SET deleted_at=?, lease_until=NULL, lease_owner=NULL "
+            "WHERE id=?", (self._now_ts(), task_id))
+        self.conn.commit()
+        self._emit(Ev.QUEUE_DELETED, source_id=row.get("source_id"),
+                   tg_msg_id=row.get("tg_msg_id"), queue_task_id=task_id,
+                   status="deleted", detail=f"was {status}" + (" (forced)" if force else ""))
+        return {"ok": True, "status": "deleted", "reason": None, "id": task_id}
+
+    def delete_many(self, task_ids, *, force: bool = False) -> list[dict]:
+        return [self.delete(t, force=force) for t in task_ids]
+
     def retry(self, task_id: int) -> bool:
         cur = self.conn.execute(
             "UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
@@ -285,7 +328,8 @@ class Queue:
     # -- monitoring -------------------------------------------------------
     def counts(self) -> dict[str, int]:
         rows = self.conn.execute(
-            "SELECT status, COUNT(*) n FROM queue GROUP BY status").fetchall()
+            "SELECT status, COUNT(*) n FROM queue WHERE deleted_at IS NULL "
+            "GROUP BY status").fetchall()
         out = {STATUS_PENDING: 0, STATUS_PROCESSING: 0, STATUS_SENDING: 0,
                STATUS_SUCCEEDED: 0, STATUS_RETRY: 0, STATUS_FAILED: 0,
                STATUS_UNKNOWN: 0, STATUS_DEAD_LETTER: 0, STATUS_CANCELLED: 0}
@@ -295,7 +339,7 @@ class Queue:
 
     def list(self, *, status: str | None = None, limit: int = 50,
              offset: int = 0) -> list[dict]:
-        where, params = [], []
+        where, params = ["deleted_at IS NULL"], []
         if status:
             where.append("status=?"); params.append(status)
         sql = "SELECT * FROM queue"

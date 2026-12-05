@@ -10,7 +10,7 @@ import time
 
 from app.core import schema_v5
 
-CURRENT_VERSION = 6
+CURRENT_VERSION = 7
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS archived (
 
 class Database:
     """Thin, testable repository over a single sqlite connection."""
+
+    def _ensure_column(self, table: str, col: str, coltype: str) -> None:
+        """Idempotent ADD COLUMN (SQLite lacks ALTER ... ADD COLUMN IF NOT EXISTS)."""
+        names = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+        if col not in names:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {coltype}")
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
@@ -105,6 +111,21 @@ class Database:
                     conn.execute("ALTER TABLE queue ADD COLUMN delivered_msg_id INTEGER")
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','6') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 7:
+                # Content-management layer: posts + album items, password
+                # access, and multi-account support. All additive; existing
+                # rows keep working (account_id/post_id/deleted_at default).
+                conn.executescript(schema_v5.POSTS_SQL)
+                conn.executescript(schema_v5.ACCESS_SQL)
+                conn.executescript(schema_v5.ACCOUNTS_SQL)
+                self._ensure_column("queue", "account_id", "INTEGER")
+                self._ensure_column("queue", "post_id", "INTEGER")
+                self._ensure_column("queue", "deleted_at", "REAL")
+                self._ensure_column("sources", "account_id", "INTEGER")
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','7') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             conn.commit()

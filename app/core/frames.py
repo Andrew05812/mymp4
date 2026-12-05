@@ -1,0 +1,164 @@
+"""Random-frame extraction for single videos (3.7.0).
+
+For a single video with no usable thumbnail, generate a "random" frame from the
+middle of the clip. Design goals:
+
+- Never pick a frame in the first/last few percent (blank/transition frames,
+  out-of-range).
+- Probe the real duration so we never seek past the end.
+- Extract to a temp file and only publish (rename/return) on success, so a
+  failed generation never clobbers an existing frame.
+- Bounded, non-blocking-friendly: the caller runs this in a background task.
+
+FFmpeg is an external dependency; if it is unavailable or the file is corrupt
+we raise FrameError and the caller keeps the previous frame.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import random
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+log = logging.getLogger("tg-video.frames")
+
+# Keep the sampled frame strictly inside [lo, hi] fraction of the duration.
+SAMPLE_LO = 0.08
+SAMPLE_HI = 0.92
+_MIN_DURATION_FOR_FRAME = 2.0  # seconds; shorter clips have no good middle
+
+FFMPEG_TIMEOUT = 60  # seconds per probe/extract step
+
+
+class FrameError(Exception):
+    """Raised when a frame cannot be generated (tool missing / corrupt file)."""
+
+
+@dataclass
+class FrameResult:
+    path: str          # absolute path to the extracted frame file
+    width: int
+    height: int
+    at_seconds: float
+
+
+def find_ffmpeg() -> str | None:
+    p = shutil.which("ffmpeg")
+    if p:
+        return p
+    shutil.which("ffprobe")
+    return p
+
+
+def _run(cmd: list[str], timeout: float = FFMPEG_TIMEOUT) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def probe_duration(video_path: str) -> float:
+    """Return the media duration in seconds (best effort) using ffprobe or ffmpeg."""
+    video_path = str(video_path)
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        try:
+            out = _run([ffprobe, "-v", "error", "-show_entries",
+                        "format=duration", "-of", "default=nw=1:nk=1", video_path])
+            m = re.search(r"(\d+(?:\.\d+)?)", out.stdout or "")
+            if m:
+                return float(m.group(1))
+        except (subprocess.SubprocessError, ValueError):
+            pass
+    # Fallback: let ffmpeg report duration from its stderr.
+    ffmpeg = find_ffmpeg()
+    if ffmpeg:
+        try:
+            out = _run([ffmpeg, "-i", video_path, "-f", "null", "-"])
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", out.stderr or "")
+            if m:
+                h, mn, s = m.groups()
+                return int(h) * 3600 + int(mn) * 60 + float(s)
+        except subprocess.SubprocessError:
+            pass
+    return 0.0
+
+
+def pick_sample_time(duration: float, *, rng: random.Random | None = None) -> float:
+    """A random second strictly inside [lo, hi] fraction of the clip."""
+    if duration < _MIN_DURATION_FOR_FRAME:
+        raise FrameError("clip too short for a reliable frame")
+    lo = duration * SAMPLE_LO
+    hi = duration * SAMPLE_HI
+    if hi <= lo:
+        hi = duration - 0.1
+    r = rng or random
+    t = r.uniform(lo, hi)
+    return round(min(max(t, 0.1), max(hi, 0.1)), 3)
+
+
+def extract_frame(video_path: str, *, out_dir: str | Path, post_id: int,
+                  at_seconds: float, fmt: str = "jpg",
+                  ffmpeg: str | None = None,
+                  rng: random.Random | None = None) -> FrameResult:
+    """Extract one frame at `at_seconds` and return the result.
+
+    Writes to a temp file first; the final file is created only on success.
+    Raises FrameError on any failure (tool missing, corrupt file, bad seek).
+    """
+    ff = ffmpeg or find_ffmpeg()
+    if not ff:
+        raise FrameError("ffmpeg not found on PATH")
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / f"frame-{post_id}-{at_seconds:.2f}.{fmt}"
+    final = final.with_name(f"frame-{post_id}.{fmt}")  # stable name per post
+    tmp_fd, tmp_path = tempfile.mkstemp(suffix=f".{fmt}", dir=str(out_dir))
+    os.close(tmp_fd)
+    try:
+        proc = _run([
+            ff, "-y", "-ss", f"{at_seconds}", "-i", str(video_path),
+            "-frames:v", "1", "-q:v", "3", "-vf", "scale='min(960,iw)':-2",
+            tmp_path,
+        ])
+        if proc.returncode != 0 or not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
+            raise FrameError(f"ffmpeg extract failed: {(proc.stderr or '')[-200:]}")
+        # Atomic publish: replace any previous frame only on success.
+        os.replace(tmp_path, final)
+        tmp_path = None
+        w, h = _read_dimensions(final, ff)
+        return FrameResult(path=str(final), width=w, height=h, at_seconds=at_seconds)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def _read_dimensions(img: Path, ffmpeg: str) -> tuple[int, int]:
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        try:
+            out = _run([ffprobe, "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream=width,height",
+                        "-of", "default=nw=1:nk=1", str(img)])
+            lines = [line.strip() for line in (out.stdout or "").splitlines() if line.strip()]
+            if len(lines) >= 2:
+                return int(lines[0]), int(lines[1])
+        except (subprocess.SubprocessError, ValueError):
+            pass
+    return 0, 0
+
+
+def regenerate_frame(video_path: str, *, out_dir: str | Path, post_id: int,
+                     duration: float | None = None,
+                     ffmpeg: str | None = None,
+                     rng: random.Random | None = None) -> FrameResult:
+    """High-level: probe duration, pick a sample time, extract. Raises FrameError."""
+    duration = duration if duration is not None else probe_duration(video_path)
+    at = pick_sample_time(duration, rng=rng)
+    return extract_frame(video_path, out_dir=out_dir, post_id=post_id,
+                         at_seconds=at, ffmpeg=ffmpeg, rng=rng)

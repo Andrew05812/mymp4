@@ -9,13 +9,32 @@ from app.core import importexport
 from app.core import rules as rulesmod
 
 
+def _parse_uid(x_init_data: str) -> int:
+    """Extract the Telegram user id from WebApp initData. `auth.verify` has
+    already validated the signature, so this is only used to route the
+    password-access gate."""
+    import json
+    from urllib.parse import parse_qsl
+    pairs = dict(parse_qsl(x_init_data, keep_blank_values=True, strict_parsing=True))
+    return int(json.loads(pairs["user"])["id"])
+
+
 def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                  pause_store=None, rule_resolver=None, db_lock=None,
-                 source_cache=None, refresher=None):
+                 source_cache=None, refresher=None,
+                 post_store=None, access=None, account_store=None,
+                 frame_dir=None, auth_required=False):
     """Register management routes on an existing FastAPI app."""
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
         auth.verify(x_init_data)
+        # When password auth is enforced, the WebApp signature alone is not
+        # enough: the Telegram user must also hold a valid, non-expired, non
+        # locked access grant. This is what stops direct API access bypass.
+        if auth_required and access is not None:
+            uid = _parse_uid(x_init_data)
+            if not access.is_access_granted(uid):
+                raise HTTPException(status_code=403, detail="access expired or not granted")
 
     def locked(fn):
         def _w(*a, **k):
@@ -339,3 +358,206 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     @app.get("/api/audit", dependencies=[Depends(auth_dep)])
     def audit_log(limit: int = Query(100, ge=1, le=500)):
         return {"items": database.recent_audit(limit)}
+
+    # -- password-gated access (3.7.0, security-sensitive) ---------------
+    # These two endpoints are reached BEFORE access is granted, so they use the
+    # WebApp initData (Telegram identity) but NOT the access-gate. The /auth
+    # status is what the Mini App polls to decide whether to show the app.
+    if access is not None:
+        @app.get("/api/auth/status")
+        def auth_status(x_init_data: str = Header(default="", alias="X-Init-Data")):
+            auth.verify(x_init_data)
+            uid = _parse_uid(x_init_data)
+            granted = access.is_access_granted(uid)
+            locked = access.lockout_remaining(uid) > 0
+            return {"authenticated": granted, "locked": locked,
+                    "lockout_remaining": access.lockout_remaining(uid),
+                    "expires_at": access.expires_at(uid) if granted else None}
+
+        class AuthVerifyIn(BaseModel):
+            password: str = Field(min_length=1, max_length=256)
+
+        @app.post("/api/auth/verify")
+        def auth_verify(r: AuthVerifyIn = Body(...),
+                        x_init_data: str = Header(default="", alias="X-Init-Data")):
+            auth.verify(x_init_data)
+            uid = _parse_uid(x_init_data)
+            res = access.verify(uid, r.password)
+            # Never echo the password back or include it in any detail.
+            if res["ok"]:
+                return {"ok": True, "status": res["status"], "expires_at": res["expires_at"]}
+            if res["status"] == "locked":
+                return {"ok": False, "status": "locked",
+                        "remaining": res["remaining"],
+                        "message": "Слишком много попыток. Попробуйте позже."}
+            return {"ok": False, "status": "invalid",
+                    "remaining": res["remaining"],
+                    "message": "Неверный пароль."}
+
+    # -- posts / content management (3.7.0) -------------------------------
+    if post_store is not None:
+        @app.get("/api/posts", dependencies=[Depends(auth_dep)])
+        def list_posts(source_id: int | None = None, kind: str | None = None,
+                       q: str | None = None, limit: int = Query(100, ge=1, le=500),
+                       offset: int = Query(0, ge=0)):
+            if source_id is None:
+                raise HTTPException(status_code=400, detail="source_id required")
+            items = post_store.list_for_source(source_id, kind=kind, q=q,
+                                               limit=limit, offset=offset)
+            return {"posts": [p.to_dict() for p in items],
+                    "count": post_store.count_for_source(source_id, kind=kind)}
+
+        @app.get("/api/posts/{post_id}", dependencies=[Depends(auth_dep)])
+        def get_post(post_id: int):
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            from app.core import links as tglinks
+            from app.core import post_render
+            d = p.to_dict()
+            src = _source_meta(database, p.source_id, source_cache)
+            d["source"] = src
+            d["link"] = tglinks.message_link(
+                chat_id=p.origin_chat, msg_id=p.origin_msg_id,
+                username=src.get("username"), source_id=p.source_id).to_dict()
+            d["rendered_caption"] = post_render.render_post_caption(p, vars_=_caption_vars(p, src)).to_dict()
+            return d
+
+        class CaptionIn(BaseModel):
+            caption: str = Field(max_length=100000)
+            mode: str = Field(pattern="^(keep|replace|prepend|append|remove)$")
+            template: str | None = Field(default=None, max_length=2000)
+
+        @app.put("/api/posts/{post_id}/caption", dependencies=[Depends(auth_dep)])
+        def put_caption(post_id: int, r: CaptionIn):
+            p = post_store.set_caption(post_id, caption=r.caption, mode=r.mode, template=r.template)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            return p.to_dict()
+
+        @app.post("/api/posts/{post_id}/delete", dependencies=[Depends(auth_dep)])
+        def delete_post(post_id: int):
+            ok = post_store.soft_delete(post_id)
+            if not ok:
+                raise HTTPException(status_code=404, detail="post not found")
+            if events is not None:
+                try:
+                    from app.core.events import Ev
+                    events.record(Ev.POST_DELETED, queue_task_id=None, status="deleted")
+                except Exception:
+                    pass
+            return {"ok": True}
+
+        @app.post("/api/posts/{post_id}/regenerate-frame", dependencies=[Depends(auth_dep)])
+        def regen_frame(post_id: int):
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            if p.kind != "video" or p.grouped_id is not None:
+                raise HTTPException(status_code=409,
+                                    detail="frame regeneration is for single videos only")
+            from app.core import frames
+            try:
+                # Real generation needs the video file; in the local fixture we
+                # accept an injected frame generator so the flow is testable.
+                gen = globals().get("_frame_gen_for_test")
+                if gen is not None:
+                    res = gen(str(p.origin_msg_id), p.id, frame_dir or "./data/frames")
+                else:
+                    raise frames.FrameError("video file not available in this context")
+                post_store.set_frame(post_id, res.path, source="manual")
+                return {"ok": True, "frame": res.path, "at_seconds": res.at_seconds}
+            except frames.FrameError as e:
+                # Previous frame (if any) is preserved; report a clear error.
+                raise HTTPException(status_code=502, detail=f"frame: {e}") from None
+
+        @app.get("/api/frames/{name}")
+        def frame_file(name: str):
+            if frame_dir is None:
+                raise HTTPException(status_code=404, detail="frames unavailable")
+            from pathlib import Path
+
+            from fastapi.responses import FileResponse
+            f = Path(frame_dir) / name
+            if not f.is_file() or not str(f).endswith((".jpg", ".jpeg", ".png")):
+                raise HTTPException(status_code=404, detail="frame not found")
+            return FileResponse(str(f), media_type="image/jpeg")
+
+    # -- queue deletion (3.7.0) -------------------------------------------
+    if queue is not None:
+        @app.post("/api/queue/{task_id}/delete", dependencies=[Depends(auth_dep)])
+        def delete_task(task_id: int, force: bool = Query(False)):
+            r = queue.delete(task_id, force=force)
+            if r["status"] == "refused":
+                raise HTTPException(status_code=409, detail=r["reason"])
+            return r
+
+        class DeleteManyIn(BaseModel):
+            ids: list[int] = Field(min_length=1)
+            force: bool = False
+
+        @app.post("/api/queue/delete", dependencies=[Depends(auth_dep)])
+        def delete_tasks(r: DeleteManyIn):
+            results = queue.delete_many(r.ids, force=r.force)
+            refused = [x for x in results if x["status"] == "refused"]
+            return {"ok": True, "results": results,
+                    "refused": refused}
+
+    # -- multi-account (3.7.0) -------------------------------------------
+    if account_store is not None:
+        @app.get("/api/accounts", dependencies=[Depends(auth_dep)])
+        def list_accounts():
+            return {"accounts": account_store.list()}
+
+        class AccountAddIn(BaseModel):
+            username: str | None = Field(default=None, max_length=64)
+            user_id: int | None = None
+
+        @app.post("/api/accounts", dependencies=[Depends(auth_dep)])
+        def add_account(r: AccountAddIn):
+            aid = account_store.add(username=r.username, user_id=r.user_id)
+            return {"ok": True, "id": aid}
+
+        @app.post("/api/accounts/{account_id}/disable", dependencies=[Depends(auth_dep)])
+        def disable_account(account_id: int):
+            if not account_store.disable(account_id):
+                raise HTTPException(status_code=404, detail="account not found")
+            return {"ok": True}
+
+        @app.post("/api/accounts/{account_id}/enable", dependencies=[Depends(auth_dep)])
+        def enable_account(account_id: int):
+            if not account_store.enable(account_id):
+                raise HTTPException(status_code=404, detail="account not found")
+            return {"ok": True}
+
+        @app.post("/api/accounts/{account_id}/remove", dependencies=[Depends(auth_dep)])
+        def remove_account(account_id: int, reassign_to: int | None = Query(None)):
+            r = account_store.remove(account_id, reassign_sources_to=reassign_to)
+            if not r["ok"]:
+                raise HTTPException(status_code=409, detail=r.get("error", "cannot remove"))
+            return r
+
+
+def _source_meta(database, source_id: int, source_cache=None) -> dict:
+    """Best-effort (title, username) for a source id from the in-memory cache,
+    falling back to the sources table (which only has channel_id + category)."""
+    if source_cache is not None:
+        for src in source_cache.get():
+            if src.id == source_id:
+                d = src.to_dict()
+                return {"channel_id": source_id,
+                        "username": d.get("username"), "title": d.get("title")}
+    return {"channel_id": source_id, "username": None, "title": None}
+
+
+def _caption_vars(post, src: dict) -> dict:
+    import time as _time
+
+    from app.core import rules as _rules
+    t = _time.localtime(post.ts)
+    return _rules.caption_vars(
+        source_title=src.get("title") or "",
+        source_username=src.get("username") or "",
+        date=_time.strftime("%d.%m.%Y", t), time=_time.strftime("%H:%M", t),
+        original_caption=post.caption or "",
+        category="", source_link="")

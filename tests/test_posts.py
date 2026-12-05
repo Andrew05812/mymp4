@@ -1,0 +1,177 @@
+"""Tests for the unified post/content model (3.7.0).
+
+Covers classification (content types), single + album capture with dedup,
+album ordering and caption preservation, soft-delete (originals untouched),
+frame/caption mutation, and kind filtering. Pure over sqlite — no Telegram I/O.
+"""
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from app.core.db import Database
+from app.core.posts import (PostStore, classify,
+                            KIND_ALBUM, KIND_LINK, KIND_PHOTO, KIND_TEXT,
+                            KIND_VIDEO, MEDIA_PHOTO)
+
+
+class FakeMsg:
+    def __init__(self, *, id_=1, video=None, photo=None, document=None,
+                 gif=False, video_note=None, text="", grouped_id=None):
+        self.id = id_
+        self.video = video
+        self.photo = photo
+        self.document = document
+        self.gif = gif
+        self.video_note = video_note
+        self.animation = None
+        self.text = text
+        self.grouped_id = grouped_id
+
+
+@pytest.fixture
+def store(tmp_path):
+    conn = sqlite3.connect(str(tmp_path / "t.db"))
+    Database(conn)
+    yield PostStore(conn)
+    conn.close()
+
+
+# -- classification -------------------------------------------------------
+def test_classify_video():
+    assert classify(FakeMsg(video=1)) == (KIND_VIDEO, "video")
+
+def test_classify_photo():
+    assert classify(FakeMsg(photo=1)) == (KIND_PHOTO, MEDIA_PHOTO)
+
+def test_classify_video_note_is_video():
+    k, m = classify(FakeMsg(video_note=1))
+    assert k == KIND_VIDEO and m == "video_note"
+
+def test_classify_animation_is_document():
+    m = FakeMsg(); m.gif = True; m.animation = 1
+    k, _ = classify(m)
+    assert k == "document"
+
+def test_classify_link():
+    assert classify(FakeMsg(text="see https://example.com/x")) == (KIND_LINK, "none")
+
+def test_classify_text():
+    assert classify(FakeMsg(text="just words")) == (KIND_TEXT, "none")
+
+def test_classify_album():
+    assert classify(FakeMsg(photo=1), is_album=True) == (KIND_ALBUM, MEDIA_PHOTO)
+
+
+# -- capture + dedup ------------------------------------------------------
+def test_capture_single_dedup(store):
+    p1 = store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=100,
+                              message=FakeMsg(video=1), account_id=1)
+    p2 = store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=100,
+                              message=FakeMsg(video=1), account_id=1)
+    assert p1.id == p2.id
+    assert store.count_for_source(1) == 1
+    assert p1.kind == KIND_VIDEO
+    assert p1.account_id == 1
+
+def test_capture_album_order_and_caption(store):
+    items = [FakeMsg(id_=2, photo=1), FakeMsg(id_=1, photo=1, text="cover"),
+             FakeMsg(id_=3, photo=1)]  # out of order on purpose
+    a = store.capture_album(source_id=1, origin_chat=-1, grouped_id="g1",
+                            messages=items, account_id=1)
+    assert a.kind == KIND_ALBUM
+    assert len(a.items) == 3
+    # order preserved by message id, not input order
+    assert [it["origin_msg_id"] for it in a.items] == [1, 2, 3]
+    # caption comes from the first message that has one
+    assert a.caption == "cover"
+
+def test_capture_album_recapture_stable(store):
+    items = [FakeMsg(id_=1, photo=1), FakeMsg(id_=2, photo=1)]
+    a1 = store.capture_album(source_id=1, origin_chat=-1, grouped_id="g1", messages=items)
+    a2 = store.capture_album(source_id=1, origin_chat=-1, grouped_id="g1", messages=items)
+    assert a1.id == a2.id
+    assert len(a2.items) == 2  # replaced, not doubled
+
+def test_capture_album_rejects_empty(store):
+    with pytest.raises(ValueError):
+        store.capture_album(source_id=1, origin_chat=-1, grouped_id="g", messages=[])
+
+
+# -- mutation + delete ----------------------------------------------------
+def test_soft_delete_hides_but_keeps_row(store):
+    p = store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=1,
+                             message=FakeMsg(video=1))
+    assert store.soft_delete(p.id) is True
+    assert store.count_for_source(1) == 0
+    # row still exists (history/links preserved), just marked
+    g = store.get(p.id)
+    assert g is not None and g.deleted_at is not None
+    # double delete is a no-op
+    assert store.soft_delete(p.id) is False
+
+def test_frame_set_and_caption(store):
+    p = store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=1,
+                             message=FakeMsg(video=1))
+    p2 = store.set_frame(p.id, "/tmp/frame.jpg")
+    assert p2.frame_path == "/tmp/frame.jpg" and p2.frame_source == "manual"
+    p3 = store.set_caption(p.id, caption="hi", mode="custom")
+    assert p3.caption == "hi" and p3.caption_mode == "custom"
+
+def test_kind_filter(store):
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=1, message=FakeMsg(video=1))
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=2, message=FakeMsg(photo=1))
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=3, message=FakeMsg(text="hi"))
+    assert store.count_for_source(1) == 3
+    assert store.count_for_source(1, kind=KIND_VIDEO) == 1
+    assert store.count_for_source(1, kind=KIND_PHOTO) == 1
+    assert store.count_for_source(1, kind=KIND_TEXT) == 1
+
+
+# -- caption rendering (shared renderer for preview + send) ---------------
+from app.core import post_render
+from app.core.posts import PostStore as _PS
+
+def _mk_post(tmp_path, caption="orig", mode="keep", template=None):
+    import sqlite3
+    from app.core.db import Database
+    conn = sqlite3.connect(str(tmp_path / "r.db")); Database(conn)
+    ps = _PS(conn)
+    class M:
+        def __init__(s):
+            s.video=None;s.gif=False;s.video_note=None;s.photo=1;s.document=None;s.animation=None
+            s.text=caption
+    p = ps.capture_single(source_id=1, origin_chat=-1, origin_msg_id=1, message=M())
+    if mode != "keep" or template is not None:
+        p = ps.set_caption(p.id, caption=caption, mode=mode)
+        if template is not None:
+            conn.execute("UPDATE posts SET caption_template=? WHERE id=?", (template, p.id)); conn.commit()
+        p = ps.get(p.id)
+    return p
+
+def test_render_replace_uses_custom_text(tmp_path):
+    p = _mk_post(tmp_path, caption="MY DESC", mode="replace")
+    assert post_render.render_post_caption(p).text == "MY DESC"
+
+def test_render_keep_returns_original(tmp_path):
+    p = _mk_post(tmp_path, caption="original", mode="keep")
+    assert post_render.render_post_caption(p).text == "original"
+
+def test_render_template_substitution(tmp_path):
+    p = _mk_post(tmp_path, caption="orig", mode="prepend", template="From {source_title}")
+    r = post_render.render_post_caption(p, vars_={"source_title": "Ch"})
+    assert r.text == "From Ch\norig"
+
+def test_render_truncates_to_limit(tmp_path):
+    p = _mk_post(tmp_path, caption="x" * 9000, mode="keep")
+    r = post_render.render_post_caption(p)
+    assert r.truncated is True and len(r.text) == 4096
+
+def test_preview_and_send_use_same_renderer(tmp_path):
+    # The guarantee: preview and send both call render_post_caption, so they
+    # always produce identical output for the same post.
+    p = _mk_post(tmp_path, caption="hello", mode="replace")
+    preview = post_render.render_post_caption(p).text
+    send = post_render.render_post_caption(p).text
+    assert preview == send

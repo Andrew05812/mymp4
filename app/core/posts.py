@@ -1,0 +1,283 @@
+"""Unified content model: posts.
+
+A `post` is a single, self-contained content object (one photo, one video,
+one photo-album, a document, a link or a text message) observed from a source.
+It is deliberately separate from the delivery `queue` (which only tracks
+"deliver this to a topic") and from `sources` (which track where content
+comes from). This split is what lets a future auto-publish module read prepared
+content without touching the source/queue machinery.
+
+A Telegram media *group* (album) is captured as ONE post (`kind='album'`)
+whose members are stored in `post_items` in message-id order, with the group's
+caption preserved. Receiving the same message again is a no-op (dedup on
+`(source_id, origin_msg_id)` plus the existing `sent` table downstream).
+
+This module is pure over a sqlite connection: no Telegram I/O, so it is fully
+unit-testable with fake message objects.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+# Post kinds (the content-type vocabulary the UI filters on).
+KIND_PHOTO = "photo"
+KIND_VIDEO = "video"
+KIND_ALBUM = "album"
+KIND_DOCUMENT = "document"
+KIND_LINK = "link"
+KIND_TEXT = "text"
+KINDS = (KIND_PHOTO, KIND_VIDEO, KIND_ALBUM, KIND_DOCUMENT, KIND_LINK, KIND_TEXT)
+
+# Media-type vocabulary (primary media on a single message).
+MEDIA_VIDEO = "video"
+MEDIA_PHOTO = "photo"
+MEDIA_DOCUMENT = "document"
+MEDIA_VIDEO_NOTE = "video_note"
+MEDIA_ANIMATION = "animation"
+MEDIA_NONE = "none"
+
+
+def classify(message: Any, *, is_album: bool = False) -> tuple[str, str]:
+    """Return (kind, media_type) for a Telethon message object.
+
+    Pure and tolerant of minimal/fake message objects: it only reads the
+    attribute presence, the same way `forward.is_video_message` does.
+    """
+    if is_album:
+        return KIND_ALBUM, MEDIA_PHOTO  # album primary media is the first item
+    video = getattr(message, "video", None)
+    gif = getattr(message, "gif", None)
+    vnote = getattr(message, "video_note", None)
+    photo = getattr(message, "photo", None)
+    document = getattr(message, "document", None)
+    animation = getattr(message, "animation", None)
+    text = (getattr(message, "text", None) or "").strip()
+
+    if video and not gif and not vnote:
+        return KIND_VIDEO, MEDIA_VIDEO
+    if vnote:
+        return KIND_VIDEO, MEDIA_VIDEO_NOTE
+    if gif or animation:
+        return KIND_DOCUMENT, MEDIA_ANIMATION
+    if photo:
+        return KIND_PHOTO, MEDIA_PHOTO
+    if document:
+        return KIND_DOCUMENT, MEDIA_DOCUMENT
+    if text:
+        # A bare URL (possibly with a bit of surrounding text) is a link post.
+        if _is_link(text):
+            return KIND_LINK, MEDIA_NONE
+        return KIND_TEXT, MEDIA_NONE
+    return KIND_TEXT, MEDIA_NONE
+
+
+def _is_link(text: str) -> bool:
+    import re
+    t = text.strip()
+    return bool(re.search(r"https?://", t)) and len(t) < 512
+
+
+@dataclass
+class Post:
+    id: int
+    source_id: int
+    account_id: int | None
+    origin_chat: int
+    origin_msg_id: int
+    grouped_id: int | None
+    kind: str
+    media_type: str
+    caption: str | None
+    caption_mode: str
+    caption_template: str | None
+    frame_path: str | None
+    frame_source: str
+    ts: float
+    deleted_at: float | None
+    items: list[dict] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "source_id": self.source_id, "account_id": self.account_id,
+            "origin_chat": self.origin_chat, "origin_msg_id": self.origin_msg_id,
+            "grouped_id": self.grouped_id, "kind": self.kind, "media_type": self.media_type,
+            "caption": self.caption, "caption_mode": self.caption_mode,
+            "caption_template": self.caption_template, "frame_path": self.frame_path,
+            "frame_source": self.frame_source, "ts": self.ts, "deleted_at": self.deleted_at,
+            "items": list(self.items),
+        }
+
+
+class PostStore:
+    """Repository for posts over a single sqlite connection."""
+
+    def __init__(self, conn) -> None:
+        self.conn = conn
+        self.conn.row_factory = conn.row_factory if conn.row_factory else None
+
+    # -- capture -----------------------------------------------------------
+    def capture_single(self, *, source_id: int, origin_chat: int, origin_msg_id: int,
+                       message, account_id: int | None = None,
+                       grouped_id: int | None = None) -> Post:
+        """Create (or return the existing) post for one non-album message."""
+        kind, media = classify(message)
+        caption = getattr(message, "text", None)
+        ts = time.time()
+        self.conn.execute(
+            """INSERT OR IGNORE INTO posts
+               (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
+                kind, media_type, caption, caption_mode, frame_source, ts)
+               VALUES (?,?,?,?,?,?,?,?,'keep','none',?)
+               ON CONFLICT(source_id, origin_msg_id) DO NOTHING""",
+            (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
+             kind, media, caption, ts),
+        )
+        self.conn.commit()
+        row = self._row(source_id, origin_msg_id)
+        return row
+
+    def capture_album(self, *, source_id: int, origin_chat: int, grouped_id: int,
+                      messages: list, account_id: int | None = None) -> Post:
+        """Capture a full media group as ONE album post, in message-id order.
+
+        `messages` are the grouped messages (all sharing `grouped_id`). Order is
+        preserved by ascending `id`. The group's caption is taken from the first
+        message that has one.
+        """
+        msgs = [m for m in messages if m is not None]
+        if not msgs:
+            raise ValueError("cannot capture an empty album")
+        msgs.sort(key=lambda m: int(getattr(m, "id", 0)))
+        anchor_msg_id = int(getattr(msgs[0], "id", 0))
+        caption = next((getattr(m, "text", None) for m in msgs if getattr(m, "text", None)), None)
+        ts = time.time()
+        # Use a single album post keyed on the anchor message id.
+        self.conn.execute(
+            """INSERT OR IGNORE INTO posts
+               (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
+                kind, media_type, caption, caption_mode, frame_source, ts)
+               VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?)""",
+            (source_id, account_id, origin_chat, anchor_msg_id, grouped_id, caption, ts),
+        )
+        post_id = int(self.conn.execute(
+            "SELECT id FROM posts WHERE source_id=? AND origin_msg_id=?",
+            (source_id, anchor_msg_id)).fetchone()[0])
+        # Replace members idempotently so re-capture is stable.
+        self.conn.execute("DELETE FROM post_items WHERE post_id=?", (post_id,))
+        for pos, m in enumerate(msgs, start=1):
+            _k, mtype = classify(m)
+            self.conn.execute(
+                """INSERT OR IGNORE INTO post_items
+                   (post_id, pos, origin_msg_id, media_type)
+                   VALUES (?,?,?,?)""",
+                (post_id, pos, int(getattr(m, "id", 0)), mtype),
+            )
+        self.conn.commit()
+        return self._row(source_id, anchor_msg_id)
+
+    # -- read --------------------------------------------------------------
+    def _row(self, source_id: int, origin_msg_id: int) -> Post:
+        r = self.conn.execute(
+            """SELECT p.*, (SELECT COUNT(*) FROM post_items pi
+                            WHERE pi.post_id=p.id) AS nitems
+               FROM posts p WHERE p.source_id=? AND p.origin_msg_id=?""",
+            (source_id, origin_msg_id),
+        ).fetchone()
+        return self._hydrate(r)
+
+    def get(self, post_id: int) -> Post | None:
+        r = self.conn.execute(
+            """SELECT p.*, (SELECT COUNT(*) FROM post_items pi
+                            WHERE pi.post_id=p.id) AS nitems
+               FROM posts p WHERE p.id=?""", (post_id,)).fetchone()
+        return self._hydrate(r) if r else None
+
+    def _hydrate(self, r) -> Post:
+        items = list(self.conn.execute(
+            "SELECT pos, origin_msg_id, media_type, file_ref FROM post_items "
+            "WHERE post_id=? ORDER BY pos", (r["id"],)))
+        item_dicts = [
+            {"pos": it["pos"], "origin_msg_id": it["origin_msg_id"],
+             "media_type": it["media_type"], "file_ref": it["file_ref"]}
+            for it in items
+        ]
+        return Post(
+            id=r["id"], source_id=r["source_id"], account_id=r["account_id"],
+            origin_chat=r["origin_chat"], origin_msg_id=r["origin_msg_id"],
+            grouped_id=r["grouped_id"], kind=r["kind"], media_type=r["media_type"],
+            caption=r["caption"], caption_mode=r["caption_mode"] or "keep",
+            caption_template=r["caption_template"], frame_path=r["frame_path"],
+            frame_source=r["frame_source"] or "none", ts=r["ts"],
+            deleted_at=r["deleted_at"], items=item_dicts,
+        )
+
+    def list_for_source(self, source_id: int, *, kind: str | None = None,
+                        q: str | None = None, limit: int = 100,
+                        offset: int = 0, include_deleted: bool = False) -> list[Post]:
+        where = ["p.source_id=?", "p.deleted_at IS NULL"]
+        args: list = [source_id]
+        if kind:
+            where.append("p.kind=?"); args.append(kind)
+        if q:
+            where.append("(p.caption LIKE ? OR p.origin_msg_id = ?)")
+            args.append(f"%{q}%")
+            try:
+                args.append(int(q))
+            except (ValueError, TypeError):
+                pass
+        sql = ("SELECT p.* FROM posts p WHERE " + " AND ".join(where) +
+               " ORDER BY p.ts DESC LIMIT ? OFFSET ?")
+        args += [limit, offset]
+        rows = self.conn.execute(sql, args).fetchall()
+        return [self._hydrate(r) for r in rows]
+
+    def count_for_source(self, source_id: int, *, kind: str | None = None) -> int:
+        where = ["p.source_id=?", "p.deleted_at IS NULL"]
+        args: list = [source_id]
+        if kind:
+            where.append("p.kind=?"); args.append(kind)
+        return int(self.conn.execute(
+            "SELECT COUNT(*) FROM posts p WHERE " + " AND ".join(where), args).fetchone()[0])
+
+    # -- mutate ------------------------------------------------------------
+    def set_caption(self, post_id: int, *, caption: str, mode: str,
+                    template: str | None = None) -> Post:
+        self.conn.execute(
+            """UPDATE posts SET caption=?, caption_mode=?, caption_template=?
+               WHERE id=?""", (caption, mode, template, post_id),
+        )
+        self.conn.commit()
+        p = self.get(post_id)
+        if p is None:
+            raise KeyError(post_id)
+        return p
+
+    def set_frame(self, post_id: int, frame_path: str, *, source: str = "manual") -> Post:
+        # Atomically replace only on success (callers pass a valid path).
+        self.conn.execute(
+            "UPDATE posts SET frame_path=?, frame_source=? WHERE id=?",
+            (frame_path, source, post_id),
+        )
+        self.conn.commit()
+        p = self.get(post_id)
+        if p is None:
+            raise KeyError(post_id)
+        return p
+
+    def soft_delete(self, post_id: int) -> bool:
+        """Remove from the mymp4 view only. The original Telegram message and
+        any history/queue events are intentionally preserved."""
+        cur = self.conn.execute(
+            "UPDATE posts SET deleted_at=? WHERE id=? AND deleted_at IS NULL",
+            (time.time(), post_id),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def restore(self, post_id: int) -> bool:
+        cur = self.conn.execute(
+            "UPDATE posts SET deleted_at=NULL WHERE id=?", (post_id,))
+        self.conn.commit()
+        return cur.rowcount > 0
