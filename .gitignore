@@ -73,3 +73,8 @@ p2_xiface_local.json
 .qa358/
 .qa358_fixture.log
 .qa358_harness.html
+
+# local QA fixture scratch
+.qa370/
+.qa370_fixture.log
+.initdata.txt

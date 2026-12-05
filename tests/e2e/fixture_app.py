@@ -225,6 +225,37 @@ def seed_events(conn) -> None:
                    dest_chat=-100999000111, correlation="fixture")
 
 
+def seed_posts(post_store, conn) -> None:
+    """Seed a realistic spread of posts (video/photo/album/doc/link/text) for a
+    few sources so the content-management UI has data to show."""
+    class M:
+        def __init__(self, **kw):
+            self.video = kw.get("video"); self.photo = kw.get("photo")
+            self.gif = kw.get("gif", False); self.video_note = kw.get("video_note")
+            self.document = kw.get("document"); self.animation = None
+            self.text = kw.get("text", "")
+            self.id = kw.get("id", 0)
+
+    # source 1001 (ТехноОбзор, public @technoreview): video + photo + link + text
+    post_store.capture_single(source_id=1001, origin_chat=-1001, origin_msg_id=5008,
+                              message=M(video=1, text="Новый обзор гаджета"), account_id=1)
+    post_store.capture_single(source_id=1001, origin_chat=-1001, origin_msg_id=5010,
+                              message=M(photo=1, text="Скриншот продукта"), account_id=1)
+    post_store.capture_single(source_id=1001, origin_chat=-1001, origin_msg_id=5011,
+                              message=M(text="https://example.com/review"), account_id=1)
+    post_store.capture_single(source_id=1001, origin_chat=-1001, origin_msg_id=5012,
+                              message=M(text="Короткий текст без медиа"), account_id=1)
+    # source 1002 (КиноНаходки, @kinonahodki): an album of 3 photos
+    album = [M(id=6001, photo=1, text="Кадр из фильма #1"),
+             M(id=6002, photo=1), M(id=6003, photo=1)]
+    post_store.capture_album(source_id=1002, origin_chat=-1002, grouped_id="grp-1002",
+                             messages=album, account_id=1)
+    # source 1003 (a private group, no username): a document
+    post_store.capture_single(source_id=1003, origin_chat=-1003, origin_msg_id=5020,
+                              message=M(document=1, text="Друг с сайта"), account_id=1)
+    conn.commit()
+
+
 def build_fixture(workdir: Path):
     """Create the throwaway DB and return the objects the app factory needs."""
     workdir = Path(workdir)
@@ -282,6 +313,17 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
     queue = Queue(conn, eventlog=events, worker_id="fixture")
     rules = RuleResolver(conn)
 
+    # 3.7.0 content-management layer: posts, access, accounts, frames dir.
+    from app.core.posts import PostStore
+    from app.core.password_auth import Access
+    from app.core.accounts import AccountStore
+    post_store = PostStore(conn)
+    access = Access(conn)
+    account_store = AccountStore(conn)
+    seed_posts(post_store, conn)
+    frame_dir = workdir / "frames"
+    frame_dir.mkdir(parents=True, exist_ok=True)
+
     client = FakeClient()
 
     async def fixture_refresher() -> int:
@@ -295,7 +337,10 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
                      tg_client=client, root_dir=ROOT, source_cache=cache,
                      refresher=fixture_refresher, avatar_cache=None, events=events, queue=queue,
                      pause_store=pause_store, rule_resolver=rules,
-                     db_lock=threading.RLock())
+                     db_lock=threading.RLock(),
+                     post_store=post_store, access=access,
+                     account_store=account_store, frame_dir=frame_dir,
+                     auth_required=False)
 
     import telegram_mock
     from fastapi.responses import HTMLResponse

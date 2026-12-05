@@ -59,7 +59,8 @@ class Queue:
     def enqueue(self, source_id: int, tg_msg_id: int, *,
                 grouped_id: int | None = None, media_type: str = "video",
                 destination: int | None = None, correlation: str | None = None,
-                attempts: int = 0, source_title: str | None = None) -> tuple[int, bool]:
+                attempts: int = 0, source_title: str | None = None,
+                post_id: int | None = None, account_id: int | None = None) -> tuple[int, bool]:
         """Create a task or return an existing live one. Returns (id, created)."""
         now = self._now_ts()
         idem = self._idempotency(source_id, tg_msg_id, correlation)
@@ -80,10 +81,10 @@ class Queue:
             return int(existing["id"]), True
         cur = self.conn.execute(
             "INSERT INTO queue(source_id, tg_msg_id, grouped_id, media_type, "
-            "detected_at, enqueued_at, attempts, status, destination, correlation, idempotency) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "detected_at, enqueued_at, attempts, status, destination, correlation, idempotency, post_id, account_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (source_id, tg_msg_id, grouped_id, media_type, now, now, attempts,
-             STATUS_PENDING, destination, correlation, idem))
+             STATUS_PENDING, destination, correlation, idem, post_id, account_id))
         self.conn.commit()
         # `enqueue` is the single authoritative source of the `video.enqueued`
         # lifecycle event (create AND reclaim), mirroring how `fail` is the single

@@ -372,7 +372,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             locked = access.lockout_remaining(uid) > 0
             return {"authenticated": granted, "locked": locked,
                     "lockout_remaining": access.lockout_remaining(uid),
-                    "expires_at": access.expires_at(uid) if granted else None}
+                    "expires_at": access.expires_at(uid) if granted else None,
+                    # Lets the client skip the gate entirely when no password
+                    # is configured (backward compatible / open access).
+                    "password_configured": access.has_password()}
 
         class AuthVerifyIn(BaseModel):
             password: str = Field(min_length=1, max_length=256)
@@ -428,6 +431,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             mode: str = Field(pattern="^(keep|replace|prepend|append|remove)$")
             template: str | None = Field(default=None, max_length=2000)
 
+        class ForwardPostRequest(BaseModel):
+            post_id: int
+            dest_channel: int
+            use_post_caption: bool = True
+
         @app.put("/api/posts/{post_id}/caption", dependencies=[Depends(auth_dep)])
         def put_caption(post_id: int, r: CaptionIn):
             p = post_store.set_caption(post_id, caption=r.caption, mode=r.mode, template=r.template)
@@ -482,6 +490,45 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if not f.is_file() or not str(f).endswith((".jpg", ".jpeg", ".png")):
                 raise HTTPException(status_code=404, detail="frame not found")
             return FileResponse(str(f), media_type="image/jpeg")
+
+        # Forward a captured post's original message(s) to a destination
+        # channel (3.7.0 content management: "send selected to a channel").
+        @app.post("/api/forward-post", dependencies=[Depends(auth_dep)])
+        async def forward_post(payload: ForwardPostRequest):
+            if post_store is None or tg_client is None:
+                raise HTTPException(status_code=503, detail="forwarding unavailable")
+            p = post_store.get(payload.post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            if not tg_client.is_connected():
+                raise HTTPException(status_code=503, detail="telegram is not connected")
+            # Forward the ORIGINAL Telegram message(s) to the destination
+            # channel, preserving media, captions and authorship. This is the
+            # faithful "переслать" and is the only way to move a photo
+            # album without the 10-message-per-forward Telegram limit issue.
+            try:
+                dest_peer = await tg_client.get_entity(payload.dest_channel)
+                # Resolve the source channel peer and the message.
+                src_peer = await tg_client.get_entity(p.origin_chat)
+                msg = await tg_client.get_message(src_peer, p.origin_msg_id)
+                if msg is None:
+                    raise HTTPException(status_code=404, detail="original message no longer exists")
+                forwarded = await tg_client.forward_messages(dest_peer, [msg], from_peer=src_peer)
+            except HTTPException:
+                raise
+            except Exception as e:
+                raise HTTPException(status_code=502, detail=f"forward failed: {e}") from None
+            # Best-effort: record the send as a queue task so it is auditable.
+            qid = None
+            if queue is not None:
+                try:
+                    qid = queue.enqueue(payload.dest_channel, payload.post_id,
+                                        media_type=p.kind, caption=p.caption,
+                                        post_id=p.id, account_id=p.account_id)
+                except Exception:
+                    qid = None
+            return {"ok": True, "forwarded": len(forwarded) if forwarded else 1,
+                    "queue_id": qid}
 
     # -- queue deletion (3.7.0) -------------------------------------------
     if queue is not None:

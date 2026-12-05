@@ -20,7 +20,9 @@ var TGV_QUEUE_TONE = {
   processing: 'warn',
   sending: 'warn',
   retry_wait: 'warn',
-  delivery_unknown: 'bad',
+  // 3.6.0 P2-1: an unconfirmed delivery is NOT a confirmed failure. Use the
+  // amber 'warn' tone so users do not read it as a guaranteed error.
+  delivery_unknown: 'warn',
   dead_letter: 'bad',
   failed: 'bad',
   succeeded: 'ok',
@@ -270,6 +272,10 @@ function tgvQueueRow(t) {
   var retryable = status !== 'succeeded' && status !== 'cancelled' &&
     status !== 'processing' && status !== 'sending' && status !== 'delivery_unknown';
   var cancellable = status === 'pending' || status === 'retry_wait';
+  // 3.7.0: a task can be removed from the queue in any state except an active
+  // send. The risky ones (processing/sending/delivery_unknown) need force.
+  var deletable = status !== 'processing' && status !== 'sending';
+  var risky = status === 'processing' || status === 'sending' || status === 'delivery_unknown';
   var act = '';
   if (retryable) {
     act += '<button type="button" class="ghost" data-retry="' + t.id + '">Повторить</button>';
@@ -279,6 +285,9 @@ function tgvQueueRow(t) {
   }
   if (cancellable) {
     act += '<button type="button" class="ghost" data-cancel="' + t.id + '">Отменить</button>';
+  }
+  if (deletable) {
+    act += '<button type="button" class="ghost" data-del="' + t.id + '">Удалить</button>';
   }
   var err = t.last_error
     ? '<div class="qerr">' + tgvEsc(tgvHumanLine(t.last_error) || t.last_error) + '</div>' : '';
@@ -841,7 +850,12 @@ var TGV_PANES = {
   history: { title: 'История', path: '/api/events?limit=50', render: tgvRenderHistory },
   monitor: { title: 'Мониторинг', path: '/api/monitoring', render: tgvRenderMonitor },
   rules: { title: 'Правила обработки', path: null, render: null },
-  backup: { title: 'Резервные копии', path: '/api/backup', render: tgvRenderBackup }
+  backup: { title: 'Резервные копии', path: '/api/backup', render: tgvRenderBackup },
+  // 3.7.0: multi-account section. Rendered by tgvPosts (loaded later), so the
+  // loader delegates to it when present.
+  accounts: { title: 'Аккаунты', path: null, render: function (el) {
+    if (window.tgvPosts && tgvPosts.loadAccounts) tgvPosts.loadAccounts();
+  } }
 };
 
 function tgvToast(msg, kind) {
@@ -1009,6 +1023,29 @@ document.addEventListener('click', function (ev) {
         tgvLoad('queue');
       }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
     });
+    return;
+  }
+
+  // 3.7.0: delete a queue task. A 409 from the server means the task is in a
+  // risky state (processing/sending/delivery_unknown) and needs force -> ask
+  // the user explicitly, then retry with force=true.
+  var del = ev.target.closest('[data-del]');
+  if (del) {
+    var id = del.dataset.del;
+    var doDelete = function (force) {
+      api('/api/queue/' + id + '/delete' + (force ? '?force=true' : ''), 'POST').then(function (r) {
+        tgvToast('Задача #' + id + ' удалена из очереди');
+        tgvLoad('queue');
+      }).catch(function (e) {
+        if (e.message === '409' || /force/i.test(e.message || '') || (e.status === 409)) {
+          tgvConfirm('Задача в активном/неуверенном состоянии. Удалить принудительно?',
+                     'Принудительное удаление').then(function (ok) {
+            if (ok) doDelete(true);
+          });
+        } else { tgvToast('Ошибка: ' + e.message, 'error'); }
+      });
+    };
+    doDelete(false);
     return;
   }
 

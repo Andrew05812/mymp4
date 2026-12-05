@@ -146,11 +146,14 @@ def test_queue_delete_safe_and_refused(env):
 # -- password-gated access -------------------------------------------------
 def test_auth_status_unauthenticated(env):
     c = env["client"]
-    env["access"].set_password("s3cret")
-    r = c.get("/api/auth/status", headers=H(uid=999))  # a non-owner uid would 401 in auth.verify
-    # owner uid but no grant yet
+    # No password configured -> password_configured False, open access.
     r = c.get("/api/auth/status", headers=H())
-    assert r.status_code == 200 and r.json()["authenticated"] is False
+    assert r.status_code == 200
+    body = r.json()
+    assert body["authenticated"] is False
+    assert body["password_configured"] is False
+    env["access"].set_password("s3cret")
+    assert c.get("/api/auth/status", headers=H()).json()["password_configured"] is True
 
 
 def test_auth_verify_flow_and_lockout(env):

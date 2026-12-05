@@ -108,6 +108,11 @@ class Access:
                                                         )).fetchone()
         return row["value"] if row else None
 
+    def has_password(self) -> bool:
+        """True when a password has been configured. Lets the client decide
+        whether to gate at all (no password -> open access)."""
+        return self._stored_hash() is not None
+
     def _grant_days(self) -> int:
         row = self.conn.execute(
             "SELECT value FROM settings WHERE key='auth.access_days'").fetchone()
