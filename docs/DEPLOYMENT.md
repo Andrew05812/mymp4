@@ -97,16 +97,67 @@ unless the public-access task explicitly requires it.
 
 ## Updating
 
+Responsibilities are split between the dev machine (or CI) and the production
+mini PC. **Full QA is NOT run on the production server.**
+
+### 1. Pre-deploy QA — on the dev machine / CI (NOT on GMKtec)
+
+Run the full test suite locally against isolated temp databases before a
+release is allowed to deploy. This is a **gate**: do not deploy until these
+pass locally.
+
+```bash
+# Windows dev machine (or CI)
+python -m pytest tests/            # uses per-test temp SQLite (tmp_path)
+node --test tests/frontend/        # frontend logic tests
+python -m ruff check app/ app.py   # lint
+```
+
+All tests use throwaway SQLite databases under `tmp_path` (see `tests/conftest.py`);
+they never open `data/data.db`. Do not point tests at the production DB.
+
+### 2. Deployment — on GMKtec (production)
+
 ```bash
 cd /home/adelf/projects/tg-video
-git pull
-.venv/bin/python -m compileall -q app.py app/ config.py
-.venv/bin/python -m pytest tests/ -q
-.venv/bin/ruff check app/ app.py
+# WAL-aware backup BEFORE touching code (SQLite online backup API, not `cp`):
+python3 - <<'PY'
+import sqlite3, time
+s = sqlite3.connect("data/data.db")
+d = sqlite3.connect(f"/home/adelf/backups/tg-video/backup-$(date +%Y%m%d-%H%M%S).db")
+with d: s.backup(d)
+PY
+git pull                                            # fast-forward to the released commit
+.venv/bin/python -m compileall -q app.py app/ config.py   # syntax/import check only
 sudo systemctl restart tg-video.service
+```
+
+`compileall` is a safe compile/import check and is the only code-level check
+performed on the server. **Do not run `pytest` or `ruff` on the production
+server** — they are part of pre-deploy QA, not deployment.
+
+### 3. Post-deploy verification — on GMKtec (read-only)
+
+```bash
 sudo systemctl status tg-video.service
 curl -fsS http://127.0.0.1:8080/healthz
+journalctl -u tg-video.service --since "1 min ago" --no-pager
 ```
+
+Expect `telegram_connected:true`, the worker started, and the existing queue
+preserved. Read the queue only with a read-only connection:
+
+```bash
+python3 -c "import sqlite3; c=sqlite3.connect('file:data/data.db?mode=ro',uri=True); c.execute('PRAGMA query_only=ON'); print(c.execute('SELECT status,COUNT(*) FROM queue GROUP BY status').fetchall())"
+```
+
+> **Database safety.** Never run tests, manual `INSERT`/`UPDATE`/`DELETE`,
+> `VACUUM`, or any schema change against `data/data.db` on the production
+> server, and never restore an old backup over a live database. Production
+> checks are read-only. If a release fails, roll back by reverting to the
+> previous commit (`git checkout <commit> -- <files>`) and restarting the
+> service; restore a database backup only as an explicitly reviewed, last-resort
+> action.
 
 ## Runtime data policy
 
