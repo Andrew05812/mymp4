@@ -68,3 +68,5 @@ docs/qa/3.5.4/source-sync/
 .qa356/
 .qa356_fixture.log
 p2_xiface_local.json
+.qa357/
+.qa357_fixture.log

@@ -30,6 +30,53 @@ def make_queue(db, **kw):
     return Queue(db.conn, now_fn=Clock(), **kw)
 
 
+def _count_etype(db, etype):
+    return db.conn.execute("SELECT COUNT(*) FROM events WHERE etype=?", (etype,)).fetchone()[0]
+
+
+def test_enqueue_emits_single_event_on_create(db):
+    """One `video.enqueued` per first-detection (queue is the single source)."""
+    from app.core.events import Ev, EventLog
+    ev = EventLog(db.conn)
+    q = Queue(db.conn, eventlog=ev, now_fn=Clock())
+    q.enqueue(1001, 1, source_title="T")
+    assert _count_etype(db, Ev.VIDEO_ENQUEUED) == 1
+
+
+def test_reenqueue_after_dead_letter_emits_single_event(db):
+    """Regression 3.5.7: a re-detected dead-lettered video must emit exactly ONE
+    `video.enqueued` (the reclaim). Before the fix the handler and queue each
+    emitted one, so one re-detection produced two events."""
+    from app.core.events import Ev, EventLog
+    ev = EventLog(db.conn)
+    q = Queue(db.conn, eventlog=ev, now_fn=Clock())
+    tid, _ = q.enqueue(1001, 1, source_title="T")
+    assert _count_etype(db, Ev.VIDEO_ENQUEUED) == 1
+    q.fail(tid, error="boom", permanent=True)
+    assert q.get(tid)["status"] == STATUS_DEAD_LETTER
+    # New event for the same video -> reclaim path (single authoritative emit).
+    tid2, created = q.enqueue(1001, 1, source_title="T")
+    assert tid2 == tid and created is True
+    assert _count_etype(db, Ev.VIDEO_ENQUEUED) == 2, "reclaim must add exactly 1"
+    row = db.conn.execute(
+        "SELECT detail FROM events WHERE etype=? ORDER BY id DESC LIMIT 1",
+        (Ev.VIDEO_ENQUEUED,)).fetchone()
+    assert row["detail"] == "reclaimed"
+
+
+def test_live_task_reenqueue_is_noop_no_event(db):
+    """Re-enqueuing a live (pending/processing) task returns the existing row
+    and emits NO new event (no state transition)."""
+    from app.core.events import Ev, EventLog
+    ev = EventLog(db.conn)
+    q = Queue(db.conn, eventlog=ev, now_fn=Clock())
+    q.enqueue(1001, 1, source_title="T")
+    base = _count_etype(db, Ev.VIDEO_ENQUEUED)
+    _, created = q.enqueue(1001, 1, source_title="T")
+    assert created is False
+    assert _count_etype(db, Ev.VIDEO_ENQUEUED) == base
+
+
 def test_enqueue_and_dedupe(db):
     q = make_queue(db)
     tid, created = q.enqueue(1001, 1, destination=5)

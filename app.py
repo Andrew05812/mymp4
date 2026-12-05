@@ -153,14 +153,13 @@ async def on_new_message(event):
     if db.is_sent(chat_id, msg_id):
         return
     grouped = getattr(message, "grouped_id", None)
-    tid, created = work_queue.enqueue(
-        chat_id, msg_id, grouped_id=grouped, media_type="video",
-        destination=TARGET_CHAT)
     info = _source_info(chat_id)
-    event_log.record(Ev.VIDEO_ENQUEUED, source_id=chat_id, tg_msg_id=msg_id,
-                  source_title=info[0] if info else None,
-                  queue_task_id=tid, status="pending",
-                  detail="created" if created else "existing")
+    # enqueue() is the single authoritative emitter of `video.enqueued`
+    # (create AND reclaim); the handler no longer records its own copy, which
+    # used to double the event on reclaim (one re-detection -> two events).
+    work_queue.enqueue(
+        chat_id, msg_id, grouped_id=grouped, media_type="video",
+        destination=TARGET_CHAT, source_title=info[0] if info else None)
 
 
 async def queue_worker() -> None:
