@@ -1,0 +1,26 @@
+{
+  "steps": [
+    {
+      "name": "DB single-emit: exactly one 'video.retry' for our transient failure",
+      "ok": true,
+      "detail": "count=1"
+    },
+    {
+      "name": "DB single-emit: exactly one 'video.dead_letter' for the lost video",
+      "ok": true,
+      "detail": "count=1"
+    },
+    {
+      "name": "DB single-emit: NO 'video.delivery_failed' (P4 processor fix)",
+      "ok": true,
+      "detail": "count=0"
+    },
+    {
+      "name": "UI: History renders rows for our events",
+      "ok": true,
+      "detail": "История (9)\n⟳\nТолько проблемы\nВидео потеряно\n05.12 · 07:42:21\n357 Channel\nОтправка не удалась после всех попыток. Задача"
+    }
+  ],
+  "passed": 4,
+  "failed": 0
+}
