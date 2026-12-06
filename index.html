@@ -3,10 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>tg-video</title>
+<meta name="theme-color" content="#2481cc">
+<meta name="apple-mobile-web-app-title" content="mymp4">
+<title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="/static/ui-logic.js?v=3.4.10"></script>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/ui-ui.css?v=3.7.1">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
@@ -163,6 +165,9 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 [hidden]{display:none !important}
 .src .badges{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
 .src .badges .badge{margin-left:0}
+.badge.acc{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+.badge.notlive{background:color-mix(in srgb,var(--dest) 16%,transparent);color:var(--dest)}
+.src.notlive{opacity:.72}
 .src .act button{background:var(--bg);color:var(--accent);font-size:15px;border:1px solid color-mix(in srgb,var(--hint) 26%,transparent);
   line-height:1;display:inline-flex;align-items:center;justify-content:center;
   flex:0 0 44px}
@@ -321,7 +326,7 @@ padding:10px;margin:8px 0;cursor:pointer;position:relative;min-width:0}
 <div class="tgv-banner" id="offlineBanner" role="status"><span>Нет сети</span><button type="button" id="btnOfflineRetry">Повторить</button></div>
 <div class="appbar">
   <div class="logo"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5v14l11-7-11-7Z" fill="currentColor"/></svg></div>
-  <div class="titles"><h1>tg-video</h1><div class="sub" id="connSub">подключение…</div></div>
+  <div class="titles"><h1>mymp4</h1><div class="sub" id="connSub">подключение…</div></div>
   <span class="pill muted" id="connPill" aria-live="polite"><span class="dot" id="connDot"></span><span id="connLabel">…</span></span>
 </div>
 
@@ -730,28 +735,35 @@ function renderSources() {
     const cn = catName(s.category_id);
     const checked = state.selected.has(s.id);
     const d = document.createElement('div');
-    d.className = 'src';
+    d.className = 'src' + (s.live === false ? ' notlive' : '');
     d.dataset.testid = 'source';
+    const titleText = s.title || ('Источник ' + s.id);
     const openAttr = s.username ? ' data-open="' + esc(s.username) + '"' : '';
     const nameClass = 'name' + (s.username ? ' link' : '');
+    const accBadge = (s.account_id && s.account_id !== 1)
+      ? '<span class="badge acc" title="Обслуживает аккаунт #' + s.account_id + '">👤 акк. #' + s.account_id + '</span>' : '';
+    const notliveBadge = (s.live === false)
+      ? '<span class="badge notlive" title="Источник настроен, но сейчас не виден из основного аккаунта">⚠ не читается</span>' : '';
     d.innerHTML =
       '<button type="button" class="check' + (checked ? ' on' : '') + '" ' +
         'data-sel="' + s.id + '" aria-pressed="' + (checked ? 'true' : 'false') + '" ' +
-        'aria-label="\u0412\u044b\u0431\u0440\u0430\u0442\u044c \u0438\u0441\u0442\u043e\u0447\u043d\u0438\u043a ' + esc(s.title) + '">' +
+        'aria-label="\u0412\u044b\u0431\u0440\u0430\u0442\u044c \u0438\u0441\u0442\u043e\u0447\u043d\u0438\u043a ' + esc(titleText) + '">' +
         '<span class="mk" aria-hidden="true">' + (checked ? '\u2713' : '') +
         '</span></button>' +
-      '<div class="avatar" data-av="' + s.id + '"><span class="av-initial">' + esc((s.title || '?')[0].toUpperCase()) + '</span><img alt="" class="av-img" hidden></div>' +
+      '<div class="avatar" data-av="' + s.id + '"><span class="av-initial">' + esc((titleText || '?')[0].toUpperCase()) + '</span><img alt="" class="av-img" hidden></div>' +
       '<div class="body">' +
-        '<div class="' + nameClass + '"' + openAttr + '>' + esc(s.title) + '</div>' +
+        '<div class="' + nameClass + '"' + openAttr + '>' + esc(titleText) + '</div>' +
         '<div class="badges">' + kindBadge(s.kind) +
           (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') +
+          accBadge + notliveBadge +
           (S.paused && S.paused[s.id] ? '<span class="badge pause" data-paused="' + s.id + '" title="Пауза: ' + esc(pauseLabel(S.paused[s.id])) + '">⏸ ' + esc(pauseLabel(S.paused[s.id])) + '</span>' : '') + '</div>' +
         '<div class="meta">ID ' + s.id +
           (s.members != null ? ' · ' + fmtNum(s.members) + ' уч.' : '') +
           (s.username ? ' · @' + esc(s.username) : '') + '</div>' +
       '</div>' +
       '<div class="act">' +
-        '<select data-assign="' + s.id + '" aria-label="\u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u044f \u0434\u043b\u044f ' + esc(s.title) + '">' + catOptions(s.category_id) + '</select>' +
+        '<select data-assign="' + s.id + '" aria-label="\u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u044f \u0434\u043b\u044f ' + esc(titleText) + '">' + catOptions(s.category_id) + '</select>' +
+        '<button type="button" class="ghost iconbtn sm" data-acc="' + s.id + '" title="Аккаунт источника" aria-label="Аккаунт источника">\ud83d\udc64</button>' +
         (mode === 'archive'
           ? '<button type="button" class="ghost iconbtn sm" data-restore="' + s.id + '" title="\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c" aria-label="\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c">' + ICON_RESTORE + '</button>'
           : '<button type="button" class="ghost iconbtn sm" data-arch="' + s.id + '" title="\u0412 \u0430\u0440\u0445\u0438\u0432" aria-label="\u0412 \u0430\u0440\u0445\u0438\u0432">' + ICON_ARCH + '</button>') +
@@ -1141,6 +1153,32 @@ async function archiveSources(ids, archived) {
   } catch (e) { toast('Ошибка: ' + e.message); }
 }
 
+async function pickSourceAccount(cid) {
+  let acc;
+  try { acc = await api('/api/accounts'); }
+  catch (e) { toast('Не удалось загрузить аккаунты'); return; }
+  const list = (acc && acc.accounts) || [];
+  const options = [{ label: 'Основной аккаунт', meta: 'по умолчанию', value: 0 }];
+  list.forEach((a) => {
+    if (a.id === 1) return;
+    const meta = (a.connected || a.runtime_status === 'connected') ? 'подключён' : (a.runtime_status || 'не подключён');
+    options.push({ label: a.username || ('аккаунт #' + a.id), meta: meta, value: a.id });
+  });
+  const val = await tgvUI.pick({
+    title: 'Аккаунт источника',
+    description: 'Какой Telegram-аккаунт читает этот источник?',
+    options: options,
+    cancelLabel: 'Отмена',
+  });
+  if (val === null) return; // cancelled
+  const account_id = (val === 0 ? null : val);
+  try {
+    await api('/api/sources/' + cid + '/account', 'PUT', { account_id: account_id });
+    toast('Аккаунт обновлён');
+    await load();
+  } catch (e) { toast('Ошибка: ' + e.message); }
+}
+
 document.getElementById('sourcesList').addEventListener('click', (ev) => {
   const open = ev.target.closest('[data-open]');
   if (open) {
@@ -1162,6 +1200,8 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
   }
   const copy = ev.target.closest('[data-copy]');
   if (copy) { copyId(copy.dataset.copy); return; }
+  const acc = ev.target.closest('[data-acc]');
+  if (acc) { pickSourceAccount(+acc.dataset.acc); return; }
   const pz = ev.target.closest('[data-pause]');
   if (pz) { openPauseModal(+pz.dataset.pause); return; }
   const rzm = ev.target.closest('[data-resume]');

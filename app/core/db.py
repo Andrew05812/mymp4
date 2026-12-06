@@ -236,6 +236,27 @@ class Database:
         rows = self.conn.execute("SELECT channel_id, category_id FROM sources").fetchall()
         return {int(r["channel_id"]): int(r["category_id"]) for r in rows}
 
+    def all_sources(self) -> dict[int, dict]:
+        """Every configured source with its category + owning account.
+
+        Returns ``{channel_id: {"category_id": int|None, "account_id": int|None}}``.
+        Used so the unified catalog shows ALL configured sources (across every
+        account) even ones the primary client cannot currently see — no source
+        is ever silently hidden just because it left the primary's dialog list.
+        """
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(sources)")}
+        has_acc = "account_id" in cols
+        rows = self.conn.execute("SELECT channel_id, category_id" +
+                                 (", account_id" if has_acc else "") +
+                                 " FROM sources").fetchall()
+        out: dict[int, dict] = {}
+        for r in rows:
+            out[int(r["channel_id"])] = {
+                "category_id": int(r["category_id"]) if r["category_id"] is not None else None,
+                "account_id": (int(r["account_id"]) if has_acc and r["account_id"] is not None else None),
+            }
+        return out
+
     def set_assignment(self, channel_id: int, category_id: int) -> None:
         if not self._category_exists(category_id):
             raise ValueError("category does not exist")

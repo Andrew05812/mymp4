@@ -85,3 +85,10 @@ p2_xiface_local.json
 .qa372/
 .qa372.log
 .fulltest.log
+
+# linux QA build logs
+.linux_build.log
+.linux_build_err.log
+.manual_test_data/
+.qa372_fixture.log
+.qa372/

@@ -1,6 +1,7 @@
 """Operational API endpoints: event history, queue, pause, rules, monitoring,
 settings, import/export, quick-add, backup info and admin audit."""
 import time
+from pathlib import Path
 
 from fastapi import Body, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -17,6 +18,23 @@ def _parse_uid(x_init_data: str) -> int:
     from urllib.parse import parse_qsl
     pairs = dict(parse_qsl(x_init_data, keep_blank_values=True, strict_parsing=True))
     return int(json.loads(pairs["user"])["id"])
+
+
+def _safe_under(base: "Path", candidate: "Path") -> "Path | None":
+    """Return `candidate` only if it resolves to a real file strictly inside
+    `base`. Guards the public frame/media endpoints against `../` traversal
+    and symlink escapes (all file serving must stay within its directory).
+    Returns None when the path is not a contained, existing file."""
+    try:
+        base_r = Path(base).resolve()
+        cand_r = Path(candidate).resolve()
+    except (OSError, ValueError):
+        return None
+    if not cand_r.is_file():
+        return None
+    if base_r not in cand_r.parents:
+        return None
+    return cand_r
 
 
 def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
@@ -169,6 +187,34 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     def source_resume_one(channel_id: int):
         pause_store.unpause(channel_id)
         return {"ok": True}
+
+    class SourceAccountIn(BaseModel):
+        account_id: int | None = None  # None == primary/unassigned
+
+    @app.put("/api/sources/{channel_id}/account", dependencies=[Depends(auth_dep)])
+    def source_set_account(channel_id: int, body: SourceAccountIn):
+        """Bind / re-assign a configured source to a Telegram account (§6.2).
+
+        `account_id` is the owning account (None == the primary account). The
+        source must already be configured (present in the catalog); the account
+        (if any) must exist. The per-account client filter and the forward
+        client selection both read this binding, so the change takes effect for
+        new events immediately.
+        """
+        if account_store is None:
+            raise HTTPException(status_code=503, detail="multi-account not available")
+        rows = database.all_sources()
+        if channel_id not in rows:
+            raise HTTPException(status_code=404, detail="source not configured")
+        if body.account_id is not None and body.account_id != 1:
+            if account_store.get(body.account_id) is None:
+                raise HTTPException(status_code=404, detail="account not found")
+        ok = account_store.set_source_account(channel_id, body.account_id)
+        if not ok:
+            raise HTTPException(status_code=409, detail="cannot assign source to account")
+        database.audit("source.account", target=str(channel_id),
+                       detail=f"account_id={body.account_id}")
+        return {"ok": True, "channel_id": channel_id, "account_id": body.account_id}
 
     @app.get("/api/pauses", dependencies=[Depends(auth_dep)])
     def list_pauses():
@@ -489,11 +535,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         def frame_file(name: str):
             if frame_dir is None:
                 raise HTTPException(status_code=404, detail="frames unavailable")
-            from pathlib import Path
-
             from fastapi.responses import FileResponse
-            f = Path(frame_dir) / name
-            if not f.is_file() or not str(f).endswith((".jpg", ".jpeg", ".png")):
+            f = _safe_under(Path(frame_dir), Path(frame_dir) / name)
+            if f is None or f.suffix.lower() not in (".jpg", ".jpeg", ".png"):
                 raise HTTPException(status_code=404, detail="frame not found")
             return FileResponse(str(f), media_type="image/jpeg")
 
@@ -515,11 +559,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=404, detail="item not found")
             # Videos: prefer the generated frame (no full download needed).
             if p.kind == "video" and p.frame_path and pos == 1:
-                from pathlib import Path
-
                 from fastapi.responses import FileResponse as _FRv
-                fp = Path(p.frame_path)
-                if fp.is_file():
+                fp = _safe_under(frame_dir, Path(p.frame_path))
+                if fp is not None:
                     return _FRv(str(fp), media_type="image/jpeg")
             file_id = item.get("file_id")
             if not file_id:

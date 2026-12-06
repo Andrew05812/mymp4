@@ -1,0 +1,91 @@
+{
+  "steps": [
+    {
+      "name": "fixture reachable + signed initData available",
+      "ok": true,
+      "detail": "auth_date=1796571707&query_id=AAFqa-fixt"
+    },
+    {
+      "name": "a channel source is available",
+      "ok": true,
+      "detail": "n=8"
+    },
+    {
+      "name": "C: album of 2 -> ONE post with exactly 2 items",
+      "ok": true,
+      "detail": "found=True n_items=2"
+    },
+    {
+      "name": "C: album of 2 has ordered items + real file_ids",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "C: album of 3 -> ONE post with exactly 3 items",
+      "ok": true,
+      "detail": "found=True n_items=3"
+    },
+    {
+      "name": "C: album of 3 has ordered items + real file_ids",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "C: album of 5 -> ONE post with exactly 5 items",
+      "ok": true,
+      "detail": "found=True n_items=5"
+    },
+    {
+      "name": "C: album of 5 has ordered items + real file_ids",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "C: album of 10 -> ONE post with exactly 10 items",
+      "ok": true,
+      "detail": "found=True n_items=10"
+    },
+    {
+      "name": "C: album of 10 has ordered items + real file_ids",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "D: /media serves a real, renderable image (PNG magic)",
+      "ok": true,
+      "detail": "http=200 len=234 magic=b'\\x89PNG\\r\\n\\x1a\\n'"
+    },
+    {
+      "name": "D: second /media request is a cache hit (identical bytes)",
+      "ok": true,
+      "detail": "http=200 equal=True"
+    },
+    {
+      "name": "D: frame regeneration is rejected for an album (not 2xx)",
+      "ok": true,
+      "detail": "http=409 {'detail': 'frame regeneration is for single videos only'}"
+    },
+    {
+      "name": "E: custom forward to a stable dest succeeds",
+      "ok": true,
+      "detail": "{'ok': True, 'mode': 'custom', 'delivered_msg_id': 700001, 'caption_truncated': False, 'queue_id': None}"
+    },
+    {
+      "name": "E: preview caption == forwarded caption (single renderer)",
+      "ok": true,
+      "detail": "preview='E2E custom caption'"
+    },
+    {
+      "name": "E: timed-out forward returns delivery_unknown (no silent duplicate)",
+      "ok": true,
+      "detail": "http=200 {'ok': False, 'status': 'delivery_unknown', 'mode': 'custom', 'detail': 'Состояние отправки неизвестно: сообщение могло "
+    },
+    {
+      "name": "J: re-delivering the same message creates no duplicate",
+      "ok": true,
+      "detail": "n_matches=1"
+    }
+  ],
+  "passed": 17,
+  "failed": 0
+}

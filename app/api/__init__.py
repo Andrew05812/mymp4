@@ -85,13 +85,33 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
         cats = database.list_categories()
         assigns = database.all_assignments()
         archived = database.archived_set()
+        try:
+            src_rows = database.all_sources()
+        except AttributeError:
+            src_rows = {cid: {"category_id": cid, "account_id": None} for cid in assigns}
         cached = source_cache.get() if source_cache else []
         items = []
+        seen = set()
         for src in cached:
             d = src.to_dict()
             d["category_id"] = assigns.get(src.id)
             d["archived"] = src.id in archived
+            d["account_id"] = (src_rows.get(src.id) or {}).get("account_id")
+            d["live"] = True  # this account's client currently sees it
             items.append(d)
+            seen.add(src.id)
+        # Unified catalog (§6.2): every CONFIGURED source must appear, even if
+        # the primary client can no longer see it (e.g. it left the primary's
+        # dialogs, or it is served by a secondary account). These are flagged
+        # live=False so the UI can show them (with a note) instead of hiding
+        # them -- no source is ever silently lost.
+        for cid, meta in src_rows.items():
+            if cid in seen:
+                continue
+            items.append({"id": cid, "title": None, "username": None, "kind": None,
+                          "members": None, "category_id": meta.get("category_id"),
+                          "archived": cid in archived,
+                          "account_id": meta.get("account_id"), "live": False})
         return {"categories": cats, "sources": items}
 
     def _find_category_by_name(name: str, exclude_id: int | None = None) -> dict | None:

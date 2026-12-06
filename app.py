@@ -9,8 +9,10 @@ any tasks left mid-flight from a previous run.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import signal
 import sqlite3
 import threading
 
@@ -302,14 +304,53 @@ async def main() -> None:
                          owner_id=OWNER_ID, interval=NOTIFY_INTERVAL,
                          database=db, pause_store=pause_store, source_cache=cache),
             name="tg-video-monitor")
+    # Explicit SIGTERM/SIGINT handling (production reliability): systemd sends
+    # SIGTERM on stop/restart. Without an in-process handler, uvicorn may exit
+    # on its own without ever running the finally block below -- so pending
+    # albums would not be flushed, secondary account clients would not be
+    # closed cleanly and the SVC_STOP event would be lost. Resolving stop_task
+    # makes asyncio.wait return so the full graceful-shutdown finally block runs.
+    # On Windows add_signal_handler is unavailable (NotImplementedError) -- the
+    # fake-client disconnect path (tests) still covers it there.
+    loop = asyncio.get_running_loop()
+    stop_task = loop.create_future()
+
+    def _on_signal(sig):
+        log.info("tg-video: received %s, stopping cleanly", sig)
+        server.should_exit = True
+        if not stop_task.done():
+            stop_task.set_result(None)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _on_signal)
+        except (NotImplementedError, ValueError):
+            pass
+
     try:
         done, _pending = await asyncio.wait(
-            {server_task, telegram_task}, return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            await task
-        if telegram_task in done and not server_task.done():
-            raise RuntimeError("Telethon disconnected unexpectedly")
+            {server_task, telegram_task, stop_task},
+            return_when=asyncio.FIRST_COMPLETED)
+        signalled = stop_task in done
+        if signalled:
+            # Clean, signal-driven stop: tear down the long-running tasks so the
+            # finally block can gather them and finish the graceful shutdown.
+            server.should_exit = True
+            for t in (telegram_task, worker_task, monitor_task):
+                if t is not None and not t.done():
+                    t.cancel()
+        else:
+            for task in done:
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await task
+            if telegram_task in done and not server_task.done():
+                raise RuntimeError("Telethon disconnected unexpectedly")
     finally:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, ValueError):
+                pass
         # Capture any album still settling before we go down (so a pending
         # group is not silently lost on restart).
         try:

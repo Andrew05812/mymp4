@@ -547,7 +547,7 @@ function tgvRestore(path) {
 // -- data export/import (C4) --------------------------------------------------
 function tgvDownload(kind) {
   var url = kind === 'csv' ? '/api/export/csv' : '/api/export';
-  var name = kind === 'csv' ? 'tg-video-sources.csv' : 'tg-video-config.json';
+  var name = kind === 'csv' ? 'mymp4-sources.csv' : 'mymp4-config.json';
   fetch(url, { headers: { 'X-Init-Data': tg.initData } }).then(function (r) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.blob();
