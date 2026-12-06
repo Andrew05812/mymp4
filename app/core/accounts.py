@@ -45,6 +45,32 @@ class AccountStore:
         self.conn.commit()
         return int(cur.lastrowid)
 
+    def set_user_id(self, account_id: int, user_id: int | None) -> bool:
+        """Store the account's real Telegram user id (set after a successful
+        QR login). Never logs the value."""
+        cur = self.conn.execute(
+            "UPDATE accounts SET user_id=? WHERE id=?", (user_id, account_id))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def set_runtime(self, account_id: int, *, status: str | None = None,
+                    last_error: str | None = None, last_connected: float | None = None) -> bool:
+        """Persist runtime state back to the account row (connected/error/...)."""
+        sets, args = [], []
+        if status is not None:
+            sets.append("status=?"); args.append(status)
+        if last_error is not None:
+            sets.append("last_error=?"); args.append(last_error)
+        if last_connected is not None:
+            sets.append("last_connected=?"); args.append(last_connected)
+        if not sets:
+            return False
+        args.append(account_id)
+        cur = self.conn.execute(
+            f"UPDATE accounts SET {', '.join(sets)} WHERE id=?", args)
+        self.conn.commit()
+        return cur.rowcount > 0
+
     def set_status(self, account_id: int, status: str) -> bool:
         allowed = {"active", "disabled", "error"}
         if status not in allowed:

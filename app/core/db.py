@@ -10,7 +10,7 @@ import time
 
 from app.core import schema_v5
 
-CURRENT_VERSION = 7
+CURRENT_VERSION = 8
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -126,6 +126,21 @@ class Database:
                 self._ensure_column("sources", "account_id", "INTEGER")
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','7') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 8:
+                # 3.7.1: real media metadata so the Mini App can show actual
+                # thumbnails / file info (not decorative icons), plus explicit
+                # multi-account lifecycle columns. All additive; existing rows
+                # keep working (new columns default to NULL/0).
+                self._ensure_column("post_items", "file_id", "TEXT")
+                self._ensure_column("post_items", "file_name", "TEXT")
+                self._ensure_column("post_items", "file_size", "INTEGER")
+                self._ensure_column("accounts", "is_primary", "INTEGER NOT NULL DEFAULT 0")
+                self._ensure_column("accounts", "last_error", "TEXT")
+                self._ensure_column("accounts", "last_connected", "REAL")
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','8') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             conn.commit()

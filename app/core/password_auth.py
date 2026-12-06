@@ -26,8 +26,10 @@ import time
 
 ACCESS_DAYS = 7
 
-# Lockout durations after each failed attempt index (1-based). After the last
-# entry, the account remains locked indefinitely until the password is changed.
+# Lockout durations per escalation level (1-based). A level is escalated only
+# after every 5 consecutive wrong attempts (ATTEMPTS_PER_LEVEL). Once the last
+# level is reached the user stays at the longest lock until a successful login
+# or an operator reset (set_password) clears the counter.
 LOCKOUT_SEQUENCE = [
     60,        # 1 min
     300,       # 5 min
@@ -40,7 +42,23 @@ LOCKOUT_SEQUENCE = [
     172800,    # 2 days
     604800,    # 7 days
 ]
-MAX_BEFORE_HARD_LOCK = len(LOCKOUT_SEQUENCE)
+MAX_LEVEL = len(LOCKOUT_SEQUENCE)
+ATTEMPTS_PER_LEVEL = 5  # one lockout level per 5 consecutive wrong attempts
+
+
+def lock_level_for(fails: int) -> int:
+    """Escalated lockout level (0..MAX_LEVEL) for a consecutive-failure count.
+
+    0 means no lock yet (fewer than 5 consecutive failures). A successful login
+    resets the failure counter, which lowers the level again; while a lock is
+    active, verify() short-circuits first, so the state cannot be bypassed by
+    restart / reopen / new session.
+    """
+    if fails < ATTEMPTS_PER_LEVEL:
+        return 0
+    return min(fails // ATTEMPTS_PER_LEVEL, MAX_LEVEL)
+
+
 
 
 # -- hashing ---------------------------------------------------------------
@@ -171,16 +189,23 @@ class Access:
             self.conn.commit()
             return {"ok": True, "status": "granted", "remaining": 0,
                     "expires_at": expires}
-        # failure
+        # failure — escalate the lockout level every 5 consecutive wrong
+        # attempts. Between levels there is no lock, but the streak is
+        # persisted so it survives a restart and cannot be cleared by
+        # reopening / a new session. (In production each request holds the
+        # database lock, so this read-modify-write is serialized.)
         row = self.conn.execute(
             "SELECT fails FROM access_attempts WHERE user_id=?", (user_id,
                                                                   )).fetchone()
         fails = (row["fails"] + 1) if row else 1
-        if fails >= MAX_BEFORE_HARD_LOCK:
-            dur = LOCKOUT_SEQUENCE[-1]  # stays at the longest lock
+        level = lock_level_for(fails)
+        if level <= 0:
+            dur = 0  # fewer than 5 consecutive failures: no lock yet
+        elif level >= MAX_LEVEL:
+            dur = LOCKOUT_SEQUENCE[-1]  # at/over the last level: stay at 7 days
         else:
-            dur = LOCKOUT_SEQUENCE[min(fails - 1, len(LOCKOUT_SEQUENCE) - 1)]
-        locked_until = now + dur
+            dur = LOCKOUT_SEQUENCE[level - 1] if (fails % ATTEMPTS_PER_LEVEL == 0) else 0
+        locked_until = now + dur if dur else 0.0
         self.conn.execute(
             """INSERT INTO access_attempts(user_id, fails, locked_until, last_fail_at)
                VALUES (?,?,?,?)

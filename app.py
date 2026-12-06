@@ -20,9 +20,11 @@ from telethon import events
 import config
 from app.api import build_app
 from app.core import forward, sources
+from app.core.account_manager import AccountManager
 from app.core.accounts import AccountStore
 from app.core.auth import TelegramAuth
 from app.core.avatars import AvatarCache
+from app.core.capture import PostCapture
 from app.core.db import Database
 from app.core.events import Ev, EventLog
 from app.core.password_auth import Access
@@ -75,9 +77,32 @@ rule_resolver = RuleResolver(db_conn)
 cache = sources.SourceCache(ttl=300.0)
 avatar_cache = AvatarCache(config.DATA_DIR, max_concurrent=3)
 post_store = PostStore(db_conn)
+post_capture = PostCapture(post_store)
 access = Access(db_conn)
 account_store = AccountStore(db_conn)
 _refresh_lock = asyncio.Lock()
+
+
+def _source_account_of(chat_id) -> int | None:
+    """Which account owns this source (None == unassigned/primary). Used by the
+    per-account client filter so a secondary account only handles its own
+    sources."""
+    with db_lock:
+        row = db_conn.execute(
+            "SELECT account_id FROM sources WHERE channel_id=?", (chat_id,)).fetchone()
+        return row[0] if row else None
+
+
+def _make_real_client(session_name: str):
+    """Production client factory: a real Telethon client over the MTProxy, one
+    session file per account. Tests/E2E inject a stand-in instead."""
+    return config.make_telegram_client(session_name)
+
+
+account_manager = AccountManager(
+    account_store, _make_real_client,
+    on_event=lambda acc_id, msg: _handle_incoming(msg.chat_id, acc_id, msg),
+    source_account_of=_source_account_of)
 
 
 async def refresh_sources() -> int:
@@ -96,7 +121,7 @@ app = build_app(database=db, auth=auth, tg_client=client,
                 events=event_log, queue=work_queue, pause_store=pause_store,
                 rule_resolver=rule_resolver, db_lock=db_lock,
                 post_store=post_store, access=access,
-                account_store=account_store, frame_dir=FRAME_DIR,
+                account_store=account_store, account_manager=account_manager, frame_dir=FRAME_DIR,
                 auth_required=AUTH_REQUIRED)
 
 
@@ -151,6 +176,40 @@ def _route_exists(chat_id):
         return db.assignment_for(chat_id) is not None
 
 
+async def _handle_incoming(source_id: int, account_id, message) -> None:
+    """Shared capture + forward gate for every account's incoming messages.
+
+    Called from the primary account's ``on_new_message`` AND from each secondary
+    account's handler (via the AccountManager). ``account_id`` is None for the
+    primary account (stored as NULL in the DB) or the real id for a secondary.
+    """
+    # 1) Capture every content type into the content library (video, photo,
+    #    album, document, animation, link, text). Album items are buffered and
+    #    flushed as ONE post after a short settling window. This is the real
+    #    pipeline integration: posts now come from live Telegram, not just a
+    #    test seed.
+    try:
+        await post_capture.on_message(message, source_id=source_id, account_id=account_id)
+    except Exception:
+        log.exception("post capture failed for chat=%s", source_id)
+    # 2) Forwarding: only qualifying videos enter the work queue. (The library
+    #    above records everything regardless of the forwarding rules.)
+    if not forward.is_video_message(message):
+        return
+    msg_id = getattr(message, "id", None) or 0
+    if db.is_sent(source_id, msg_id):
+        return
+    grouped = getattr(message, "grouped_id", None)
+    info = _source_info(source_id)
+    # enqueue() is the single authoritative emitter of `video.enqueued`
+    # (create AND reclaim); the handler no longer records its own copy, which
+    # used to double the event on reclaim (one re-detection -> two events).
+    work_queue.enqueue(
+        source_id, msg_id, grouped_id=grouped, media_type="video",
+        destination=TARGET_CHAT, source_title=info[0] if info else None,
+        account_id=account_id)
+
+
 @client.on(events.NewMessage())
 async def on_new_message(event):
     if getattr(event, "outgoing", False) or getattr(event, "is_private", None) is True:
@@ -160,20 +219,8 @@ async def on_new_message(event):
         return
     if pause_store.is_paused(chat_id):
         return
-    message = event.message
-    if not forward.is_video_message(message):
-        return
-    msg_id = getattr(message, "id", None) or 0
-    if db.is_sent(chat_id, msg_id):
-        return
-    grouped = getattr(message, "grouped_id", None)
-    info = _source_info(chat_id)
-    # enqueue() is the single authoritative emitter of `video.enqueued`
-    # (create AND reclaim); the handler no longer records its own copy, which
-    # used to double the event on reclaim (one re-detection -> two events).
-    work_queue.enqueue(
-        chat_id, msg_id, grouped_id=grouped, media_type="video",
-        destination=TARGET_CHAT, source_title=info[0] if info else None)
+    # Primary account: account_id is None (== the primary / id=1 in the DB).
+    await _handle_incoming(chat_id, None, event.message)
 
 
 async def queue_worker() -> None:
@@ -187,8 +234,24 @@ async def queue_worker() -> None:
             if not tasks:
                 await asyncio.sleep(QUEUE_POLL_INTERVAL)
                 continue
-            await asyncio.gather(*[
-                _tg_processor.process(client, work_queue, t) for t in tasks])
+
+            async def _proc(t):
+                # Pick the client that actually saw the message: the primary
+                # client for the primary account, or that account's own client.
+                if account_manager is not None:
+                    try:
+                        c = account_manager.client_for(t.get("account_id"))
+                    except RuntimeError as e:
+                        # Account not connected: don't silently drop — mark the
+                        # task failed (retryable) so it is not lost.
+                        work_queue.fail(t["id"], error=str(e), permanent=False)
+                        log.warning("task %s deferred: %s", t.get("id"), e)
+                        return
+                else:
+                    c = client
+                await _tg_processor.process(c, work_queue, t)
+
+            await asyncio.gather(*[_proc(t) for t in tasks])
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -204,6 +267,16 @@ async def main() -> None:
         raise RuntimeError("Telegram session not authorized; run 'python login_qr.py' once.")
     me = await client.get_me()
     log.info("Telegram user session authorized (user_id=%s)", me.id)
+
+    # Multi-account runtime: register the main client as the primary account's
+    # live client, then connect any additional active accounts. Failures on a
+    # secondary account are isolated (recorded as 'error') and never stop the
+    # primary pipeline.
+    account_manager.set_primary_client(client)
+    try:
+        await account_manager.start_all()
+    except Exception:
+        log.exception("secondary account startup failed (primary continues)")
 
     recovered = work_queue.recover()
     event_log.record(Ev.QUEUE_RECOVERED,

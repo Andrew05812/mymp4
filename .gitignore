@@ -77,4 +77,6 @@ p2_xiface_local.json
 # local QA fixture scratch
 .qa370/
 .qa370_fixture.log
+.qa371/
+.qa371_fixture.log
 .initdata.txt

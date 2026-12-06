@@ -60,6 +60,13 @@ class _FakeEntity:
         self.participants_count = members
 
 
+class _MsgMedia:
+    """A minimal InputMedia stand-in (truthy, so album/single send paths work)."""
+    def __init__(self, id_="qa-media"):
+        self.id = id_
+        self.size = 2048
+
+
 class _FakeDialog:
     """Minimal Dialog stand-in for sources.enumerate_sources()."""
 
@@ -92,7 +99,80 @@ class FakeClient:
     def is_connected(self) -> bool:
         return True
 
+    # -- 3.7.1: full Telethon surface for the AccountManager + forward paths --
+    async def connect(self):
+        self._connected = True
+
+    async def disconnect(self):
+        self._connected = False
+
+    async def is_user_authorized(self) -> bool:
+        return True
+
+    def add_event_handler(self, handler, filter):
+        self._handlers = getattr(self, "_handlers", [])
+        self._handlers.append((handler, filter))
+
+    async def qr_login(self):
+        class _Qr:
+            url = "https://qr.telegram.example/fixture"
+        return _Qr()
+
+    async def get_me(self):
+        class _Me:
+            id = 555001
+            username = "qa_second_account"
+        return _Me()
+
+    async def get_message(self, chat, msg_id):
+        class _Msg:
+            def __init__(s):
+                s.id = msg_id
+                s.media = _MsgMedia()
+                s.text = ""
+        return _Msg()
+
+    async def get_messages(self, chat, ids=None, limit=None):
+        ids = list(ids) if ids else []
+        class _Msg:
+            def __init__(s, mid):
+                s.id = mid
+                s.media = _MsgMedia()
+                s.text = ""
+        return [_Msg(i) for i in ids]
+
+    async def send_file(self, chat, media, *, caption, reply_to=None):
+        self._sends = getattr(self, "_sends", [])
+        self._sends.append(("file", media, caption))
+        class _R:
+            id = 700000 + len(self._sends)
+        return _R()
+
+    async def send_message(self, chat, text, **kw):
+        self._sends = getattr(self, "_sends", [])
+        self._sends.append(("message", text, text))
+        class _R:
+            id = 710000 + len(self._sends)
+        return _R()
+
+    async def forward_messages(self, dest, msgs, from_peer=None):
+        self._sends = getattr(self, "_sends", [])
+        self._sends.append(("forward", list(msgs), None))
+        return list(msgs)
+
+    async def download_media(self, file_id, file=None, **kw):
+        if file:
+            with open(file, "wb") as fh:
+                fh.write(b"\xff\xd8\xff\xe0FIXTURE\xff\xd9")
+        return file
+
     async def get_entity(self, ref):
+        # A numeric channel/user id is a valid peer (e.g. a destination).
+        try:
+            n = int(ref)
+            return _FakeEntity(n, f"Channel {n}", None, broadcast=True, group=False, members=0)
+        except (ValueError, TypeError):
+            pass
         key = str(ref).strip()
         if key.startswith("@"):
             key = key[1:]
@@ -326,6 +406,25 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
 
     client = FakeClient()
 
+    # 3.7.1: wire the REAL capture pipeline the same way app.py does, so the
+    # E2E can drive real post capture (the only faked part is Telegram event
+    # delivery — see the /api/_qa/inject-message endpoint below).
+    from app.core.capture import PostCapture
+    from app.core.account_manager import AccountManager
+    post_capture = PostCapture(post_store)
+
+    def _qa_client_factory(session_name):
+        return FakeClient()
+
+    async def _qa_on_event(account_id, message):
+        await post_capture.on_message(message, source_id=message.chat_id,
+                                      account_id=account_id)
+
+    account_manager = AccountManager(
+        account_store, _qa_client_factory, on_event=_qa_on_event,
+        source_account_of=lambda cid: None)  # QA: explicit account_id is passed
+    account_manager.set_primary_client(client)
+
     async def fixture_refresher() -> int:
         """Production refresh_sources semantics: enumerate the client's
         dialogs and replace the cache, without any Telegram I/O."""
@@ -339,8 +438,40 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
                      pause_store=pause_store, rule_resolver=rules,
                      db_lock=threading.RLock(),
                      post_store=post_store, access=access,
-                     account_store=account_store, frame_dir=frame_dir,
+                     account_store=account_store, account_manager=account_manager,
+                     frame_dir=frame_dir,
                      auth_required=False)
+
+    # QA-only: simulate an incoming Telegram message and drive it through the
+    # REAL PostCapture (the isolated-transport boundary). Production has no such
+    # endpoint; messages arrive via Telethon's on_new_message instead.
+    @app.post('/api/_qa/inject-message', include_in_schema=False)
+    async def inject_message(body: dict):
+        source_id = int(body.get("source_id", 0))
+        msg_id = int(body.get("msg_id", 0))
+        kind = body.get("kind", "photo")
+
+        class _Media:
+            id = body.get("file_id") or f"qafile-{msg_id}"
+            size = 2048
+            file_name = (f"doc_{msg_id}.pdf" if kind == "document" else None)
+
+        class _Msg:
+            pass
+        m = _Msg()
+        m.id = msg_id
+        m.chat_id = source_id
+        m.text = body.get("caption", "")
+        m.grouped_id = body.get("grouped_id")
+        m.gif = False
+        m.video_note = None
+        m.animation = None
+        m.document = _Media() if kind == "document" else None
+        m.video = _Media() if kind == "video" else None
+        m.photo = _Media() if kind in ("photo", "album") else None
+        await post_capture.on_message(m, source_id=source_id,
+                                      account_id=body.get("account_id"))
+        return {"ok": True, "source_id": source_id, "msg_id": msg_id}
 
     import telegram_mock
     from fastapi.responses import HTMLResponse

@@ -38,8 +38,57 @@ def init_data_for(bot_token: str = BOT, owner: int = OWNER, uid: int | None = No
 
 
 class FakeClient:
-    async def is_connected(self):
+    def __init__(self):
+        self.sends = []          # (op, media_or_text, caption)
+        self._authorized = True
+
+    # The real Telethon client exposes is_connected() synchronously, and the
+    # forward endpoint calls it without await. Keep it sync to match.
+    def is_connected(self):
         return True
+
+    class _Peer:
+        def __init__(s, ref):
+            s.ref = ref
+
+    class _Msg:
+        def __init__(s, mid, media, text=""):
+            s.id = mid
+            s.media = media
+            s.text = text
+
+    async def get_entity(self, ref):
+        return self._Peer(ref)
+
+    async def get_message(self, chat, msg_id):
+        return self._Msg(msg_id, media=object())
+
+    async def get_messages(self, chat, ids=None, limit=None):
+        ids = list(ids) if ids else []
+        return [self._Msg(i, media=object()) for i in ids]
+
+    async def send_file(self, chat, media, *, caption, reply_to=None):
+        self.sends.append(("file", media, caption))
+        class R:
+            id = 900000 + len(self.sends)
+        return R()
+
+    async def send_message(self, chat, text, **kw):
+        self.sends.append(("message", text, text))
+        class R:
+            id = 910000 + len(self.sends)
+        return R()
+
+    async def download_media(self, file_id, file=None, **kw):
+        # Write a tiny non-empty file so the media endpoint has real bytes to serve.
+        if file:
+            with open(file, "wb") as fh:
+                fh.write(b"\xff\xd8\xff\xe0FAKEIMG\xff\xd9")  # minimal JPEG-ish
+        return file
+
+    async def forward_messages(self, dest, msgs, from_peer=None):
+        self.sends.append(("forward", msgs, None))
+        return list(msgs)
 
 
 @pytest.fixture
@@ -52,14 +101,15 @@ def env(tmp_path):
     access = Access(conn)
     account_store = AccountStore(conn)
     auth = authmod.TelegramAuth(bot_tokens=[BOT], owner_id=OWNER, max_age_seconds=3600)
+    tg = FakeClient()
     from app.api import build_app
-    app = build_app(database=db, auth=auth, tg_client=FakeClient(), events=el,
+    app = build_app(database=db, auth=auth, tg_client=tg, events=el,
                     queue=queue, pause_store=None, rule_resolver=None,
                     source_cache=None, refresher=None,
                     post_store=post_store, access=access, account_store=account_store,
                     frame_dir=tmp_path / "frames", auth_required=False)
     yield {"db": db, "conn": conn, "queue": queue, "posts": post_store,
-           "access": access, "accounts": account_store,
+           "access": access, "accounts": account_store, "tg": tg,
            "client": TestClient(app)}
     conn.close()
 
@@ -159,18 +209,17 @@ def test_auth_status_unauthenticated(env):
 def test_auth_verify_flow_and_lockout(env):
     c = env["client"]
     env["access"].set_password("s3cret")
-    # wrong
-    r = c.post("/api/auth/verify", json={"password": "nope"}, headers=H())
-    assert r.status_code == 200 and r.json()["ok"] is False
-    # locked now (60s)
+    # 5 consecutive wrong attempts -> first lockout level (1 minute)
+    for _ in range(5):
+        r = c.post("/api/auth/verify", json={"password": "nope"}, headers=H())
+        assert r.status_code == 200 and r.json()["ok"] is False
     assert c.get("/api/auth/status", headers=H()).json()["locked"] is True
-    # correct -> granted 7 days
+    # correct -> still locked from the 5-streak within 60s
     r = c.post("/api/auth/verify", json={"password": "s3cret"},
                headers=H(), )
-    # still locked from the wrong attempt within 60s -> locked
     assert r.json()["status"] == "locked"
     # simulate lockout expiry by advancing the stored lock
-    env["conn"].execute("UPDATE access_attempts SET locked_until=0")
+    env["conn"].execute("UPDATE access_attempts SET locked_until=0, fails=0")
     env["conn"].commit()
     r = c.post("/api/auth/verify", json={"password": "s3cret"}, headers=H())
     assert r.json()["ok"] is True and r.json()["status"] == "granted"
@@ -232,3 +281,112 @@ def test_api_blocked_when_auth_required(tmp_path):
     access.verify(OWNER, "pw")
     r = c.get("/api/posts", params={"source_id": 1}, headers=H())
     assert r.status_code == 200
+
+
+# -- forwarding: original vs custom description (single renderer) -----------
+def _album(env, msg_ids=(6001, 6002, 6003), caption="альбом"):
+    class M:
+        def __init__(s, mid):
+            s.id = mid
+            s.photo = object()
+            s.video = None
+            s.gif = False
+            s.video_note = None
+            s.document = None
+            s.animation = None
+            s.text = caption if mid == msg_ids[0] else ""
+    return env["posts"].capture_album(
+        source_id=100, origin_chat=-1000, grouped_id=777,
+        messages=[M(i) for i in msg_ids])
+
+
+def test_custom_forward_uses_preview_caption(env):
+    """The caption sent in custom mode is EXACTLY the preview's rendered caption
+    (single renderer: preview and send cannot diverge)."""
+    c, posts = env["client"], env["posts"]
+    p = _seed_post(env, msg_id=5101, kind="video", caption="оригинал")
+    # user edits to 'replace' with a custom description
+    posts.set_caption(p.id, caption="Моя новая подпись", mode="replace")
+    # preview caption via the API
+    preview = c.get(f"/api/posts/{p.id}", headers=H()).json()["rendered_caption"]["text"]
+    # custom forward
+    r = c.post("/api/forward-post",
+               json={"post_id": p.id, "dest_channel": 55, "mode": "custom"},
+               headers=H())
+    assert r.status_code == 200 and r.json()["ok"] and r.json()["mode"] == "custom"
+    (op, media, sent_caption), = env["tg"].sends
+    assert op == "file"
+    assert sent_caption == preview  # single renderer: identical
+    assert sent_caption == "Моя новая подпись"
+
+
+def test_custom_forward_album_sends_media_group(env):
+    c, posts = env["client"], env["posts"]
+    a = _album(env)
+    posts.set_caption(a.id, caption="Описание альбома", mode="replace")
+    r = c.post("/api/forward-post",
+               json={"post_id": a.id, "dest_channel": 55, "mode": "custom"},
+               headers=H())
+    assert r.status_code == 200 and r.json()["ok"]
+    (op, media, caption), = env["tg"].sends
+    assert op == "file"
+    assert isinstance(media, list) and len(media) == 3  # the 3 album items
+    assert caption == "Описание альбома"
+
+
+def test_custom_forward_text_sends_message(env):
+    c, posts = env["client"], env["posts"]
+    p = _seed_post(env, msg_id=5102, kind="text", caption="ссылка https://t.me/x")
+    posts.set_caption(p.id, caption="текст поста", mode="replace")
+    r = c.post("/api/forward-post",
+               json={"post_id": p.id, "dest_channel": 55, "mode": "custom"},
+               headers=H())
+    assert r.status_code == 200
+    (op, text, _cap), = env["tg"].sends
+    assert op == "message" and text == "текст поста"
+
+
+def test_original_forward_preserves(env):
+    """mode=original still uses a faithful forward (no re-rendered caption)."""
+    c = env["client"]
+    p = _seed_post(env, msg_id=5103, kind="video", caption="оригинал")
+    posts = env["posts"]
+    posts.set_caption(p.id, caption="заменено", mode="replace")
+    r = c.post("/api/forward-post",
+               json={"post_id": p.id, "dest_channel": 55, "mode": "original"},
+               headers=H())
+    assert r.status_code == 200 and r.json()["mode"] == "original"
+    (op, _msgs, _cap), = env["tg"].sends
+    assert op == "forward"
+
+
+# -- real media (thumbnails) -----------------------------------------------
+def test_media_endpoint_serves_real_bytes(env):
+    """When the client can download, /media serves the real asset bytes (cached)."""
+    c, posts = env["client"], env["posts"]
+
+    class Media:
+        id = "AQADreal-photo-fileid"
+        size = 42
+
+    class M:
+        photo = Media()
+        video = None; gif = False; video_note = None; document = None
+        animation = None; text = ""
+    p = posts.capture_single(source_id=100, origin_chat=-1000, origin_msg_id=7001,
+                             message=M(), account_id=None)
+    assert p.items and p.items[0]["file_id"] == "AQADreal-photo-fileid"
+    r = c.get(f"/api/posts/{p.id}/media?pos=1", headers=H())
+    assert r.status_code == 200
+    assert len(r.content) > 0  # real bytes (the fake JPEG)
+    # second request is served from cache (still 200, same bytes)
+    r2 = c.get(f"/api/posts/{p.id}/media?pos=1", headers=H())
+    assert r2.status_code == 200 and r2.content == r.content
+
+
+def test_media_endpoint_404_without_file_id(env):
+    """A post with no real file_id (e.g. pure text) -> clean 404, not an error."""
+    c = env["client"]
+    p = _seed_post(env, msg_id=7002, kind="text", caption="no media here")
+    r = c.get(f"/api/posts/{p.id}/media?pos=1", headers=H())
+    assert r.status_code == 404

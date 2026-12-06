@@ -95,3 +95,19 @@ button:focus-visible,select:focus-visible,input:focus-visible,[data-sel]:focus-v
   transform:translate(-50%,-50%);width:max(100%,44px);height:max(100%,44px);
   border-radius:inherit;pointer-events:auto}
 select{min-height:44px}
+
+/* 3.7.1 — real media previews, document files, account runtime status */
+.mwrap{position:relative;width:100%;height:100%;min-height:100%;background:color-mix(in srgb,var(--hint) 12%,transparent)}
+.mwrap .mreal{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.mwrap .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:30px;color:var(--hint)}
+.postcard .pthumb .mwrap{border-radius:12px;overflow:hidden}
+.preview .pmedia .album .acell{position:relative;aspect-ratio:1/1;overflow:hidden}
+.preview .pmedia .album .acell .ph{font-size:34px}
+.preview .pmedia .mwrap:not(.album .mwrap){min-height:220px}
+.preview .pmedia .docfile{display:flex;align-items:center;gap:12px;padding:24px;font-size:34px}
+.preview .pmedia .docfile .docinfo{font-size:15px}
+.preview .pmedia .docfile .docname{font-weight:600;overflow-wrap:anywhere}
+.preview .pmedia .docfile .docsize{color:var(--hint);font-size:13px;margin-top:2px}
+.sdot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:middle;background:var(--hint)}
+.sdot.ok{background:#2fa96b}.sdot.warn{background:#e0a52a}.sdot.err{background:#e05252}.sdot.off{background:var(--hint)}
+.account .aerr{font-size:11px;color:var(--dest);margin-top:2px;overflow-wrap:anywhere}

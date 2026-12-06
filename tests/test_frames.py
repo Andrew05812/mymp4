@@ -51,7 +51,10 @@ def test_real_extract_and_regenerate(tmp_path):
     res = frames.regenerate_frame(str(vid), out_dir=tmp_path, post_id=1, ffmpeg=ff)
     assert os.path.exists(res.path) and os.path.getsize(res.path) > 0
     assert res.width > 0 and res.height > 0
-    assert 0.8 <= res.at_seconds <= 7.2  # inside the safe band of 8s
+    # the frame must sit in the middle of the video (robust to ffmpeg duration
+    # rounding): between 20% and 80% of the probed duration
+    dur = frames.probe_duration(str(vid))
+    assert dur > 0 and 0.2 * dur <= res.at_seconds <= 0.8 * dur
 
     # regenerate -> stable path, still a valid file
     res2 = frames.regenerate_frame(str(vid), out_dir=tmp_path, post_id=1, ffmpeg=ff)

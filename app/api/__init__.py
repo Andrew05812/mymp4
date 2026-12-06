@@ -32,6 +32,7 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                 refresher=None, avatar_cache=None, events=None, queue=None,
                 pause_store=None, rule_resolver=None, db_lock=None,
                 post_store=None, access=None, account_store=None,
+                account_manager=None,
                 frame_dir=None, auth_required=False):
     app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -184,7 +185,8 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                          rule_resolver=rule_resolver, db_lock=db_lock,
                          source_cache=source_cache, refresher=refresher,
                          post_store=post_store, access=access,
-                         account_store=account_store, frame_dir=frame_dir,
+                         account_store=account_store, account_manager=account_manager,
+                         frame_dir=frame_dir,
                          auth_required=auth_required)
 
     return app

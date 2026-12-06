@@ -34,6 +34,23 @@
       });
     });
   }
+  function mediaUrl(postId, pos) {
+    // Real media for a post item (photo/document/animation) or its frame
+    // (video). Served by the API from the item's Telegram file_id. Returns a
+    // URL the browser can load directly; if it 404s (isolated transport / no
+    // real file) the <img onerror> falls back to the content-type icon.
+    return '/api/posts/' + encodeURIComponent(postId) + '/media?pos=' + (pos || 1);
+  }
+  // <img> that falls back to a decorative icon when the real media is absent.
+  // Wrapped in .mwrap so it occupies a single grid/flex cell.
+  function mediaImg(post, pos, icon) {
+    var i = esc(icon || '▪️');
+    return '<div class="mwrap">' +
+      '<img class="mreal" loading="lazy" src="' + esc(mediaUrl(post.id, pos)) + '" alt="' + i + '" ' +
+      'onerror="this.remove();var n=this.parentElement.querySelector(\'.ph\');if(n)n.style.display=\'flex\'">' +
+      '<div class="ph" style="display:none">' + i + '</div>' +
+      '</div>';
+  }
   function initData() {
     // The app's global `tg` (ui-logic/index.html) holds the signed init data —
     // the same source the core api() uses. Fall back to TELEGRAM.WebApp.
@@ -66,7 +83,10 @@
   }
 
   function postThumb(p) {
-    if (p.items && p.items.length && p.items[0].thumb_url) return '<img src="' + esc(p.items[0].thumb_url) + '" alt="">';
+    // Prefer a REAL asset (photo/document/animation thumbnail, or the video
+    // frame). Fall back to the content-type icon only when there is no real
+    // media to show.
+    if (p.items && p.items.length && p.items[0].file_id) return mediaImg(p, 1, kindInfo(p.kind).icon);
     var ki = kindInfo(p.kind); return ki.icon;
   }
   function postTitle(p) {
@@ -149,14 +169,23 @@
       state.previewPost = d;
       var ki = kindInfo(d.kind);
       var media;
-      if (d.items && d.items.length > 1) {
+      if (d.kind === 'album' && d.items && d.items.length > 1) {
+        // A real album: show every item's actual asset (or its icon if absent).
         media = '<div class="album">' + d.items.map(function (it) {
-          return it.thumb_url ? '<img src="' + esc(it.thumb_url) + '" alt="">' : '<div class="ph">' + kindIcon(it.media_type) + '</div>';
+          var icon = kindIcon(it.media_type);
+          var inner = it.file_id ? mediaImg(d, it.pos, icon) : '<div class="ph">' + icon + '</div>';
+          return '<div class="acell">' + inner + '</div>';
         }).join('') + '</div>';
-      } else if (d.items && d.items.length && d.items[0].thumb_url) {
-        media = '<img src="' + esc(d.items[0].thumb_url) + '" alt="">';
+      } else if (d.items && d.items.length && (d.items[0].file_id || (d.kind === 'video' && d.frame_url))) {
+        // Single photo / video-with-frame / document: real asset, icon fallback.
+        media = mediaImg(d, 1, ki.icon);
+      } else if (d.kind === 'document') {
+        var it0 = (d.items && d.items[0]) || {};
+        media = '<div class="docfile">' + ki.icon +
+          '<div class="docinfo"><div class="docname">' + esc(it0.file_name || 'Документ') + '</div>' +
+          (it0.file_size ? '<div class="docsize">' + esc(fmtBytes(it0.file_size)) + '</div>' : '') + '</div></div>';
       } else {
-        media = '<div class="ph" style="height:120px">' + (d.frame_url ? '' : ki.icon) + '</div>';
+        media = '<div class="ph" style="height:120px">' + ki.icon + '</div>';
       }
       var cap = esc(d.rendered_caption.text) || '<span style="color:var(--hint)">— (без текста) —</span>';
       var links = '';
@@ -183,6 +212,10 @@
     }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });
   }
   function kindIcon(k) { return KIND_ICON[k] || '▪️'; }
+  function fmtBytes(n) { if (!n) return ''; if (n < 1024) return n + ' Б';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' КБ';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' МБ';
+    return (n / 1073741824).toFixed(2) + ' ГБ'; }
   function closePreview() { byId('previewModal').classList.remove('open'); }
 
   // -- editor ----------------------------------------------------------------
@@ -224,7 +257,7 @@
       sheet.querySelectorAll('[data-mode]').forEach(function (b) { b.onclick = function () { setMode(b.getAttribute('data-mode')); }; });
       byId('edSave').onclick = function () {
         var r = compute(); if (r.over) { toast('Текст длиннее 4096', 'error'); return; }
-        api('/api/posts/' + d.id + '/caption', 'PUT', { caption: textarea.value, mode: mode === 'tpl' ? 'replace' : (mode === 'original' ? 'original' : 'replace') })
+        api('/api/posts/' + d.id + '/caption', 'PUT', { caption: textarea.value, mode: mode === 'tpl' ? 'replace' : (mode === 'original' ? 'keep' : 'replace') })
           .then(function () { toast('Сохранено'); closeEditor(); if (state.sourceId) refreshPosts(); })
           .catch(function (e) { toast(e.message, 'error'); });
       };
@@ -246,11 +279,12 @@
   // -- forward (send selected to a channel) ----------------------------------
   function openForward() {
     var body = byId('forwardBody');
-    body.innerHTML = '<p style="font-size:13px;color:var(--hint)">' + state.selected.size + ' пост(ов) выбрано. Выберите канал и режим:</p>' +
+    body.innerHTML = '<p style="font-size:13px;color:var(--hint)" style="margin-bottom:10px">' + state.selected.size + ' пост(ов) выбрано. Выберите канал:</p>' +
       '<select id="fwdDest" aria-label="Канал"></select>' +
-      '<div class="emode" style="margin-top:10px">' +
-      '  <label style="font-size:13px;display:flex;align-items:center;gap:6px;min-height:44px"><input type="checkbox" id="fwdUseCaption" checked> Описания из поста</label>' +
+      '<div class="emode" style="margin-top:12px">' +
+      '  <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px;min-height:44px"><input type="checkbox" id="fwdUseCaption" style="margin-top:3px" checked> <span><b>Переслать с описанием поста.</b> Используется описание из редактора (рассчитывается тем же механизмом, что предпросмотр).</span></label>' +
       '</div>' +
+      '<p style="font-size:12px;color:var(--hint);margin-top:8px">Если снять галочку — честная пересылка оригинала (сохраняется авторство и исходный текст).</p>' +
       '<div class="pactions" style="margin-top:14px"><button type="button" class="btn" id="fwdGo">Переслать</button><button type="button" class="btn plain" id="fwdCancel">Отмена</button></div>';
     byId('forwardModal').classList.add('open');
     // populate channels from sources (kind=channel)
@@ -272,7 +306,8 @@
           if (state.sourceId) refreshPosts();
           toast(failed ? 'Готово: ' + (ids.length - failed) + ' ок, ' + failed + ' ошиб.' : 'Переслано ' + ids.length);
           return; }
-        api('/api/forward-post', 'POST', { post_id: ids[i], dest_channel: destId, use_post_caption: byId('fwdUseCaption').checked })
+        var mode = byId('fwdUseCaption').checked ? 'custom' : 'original';
+        api('/api/forward-post', 'POST', { post_id: ids[i], dest_channel: destId, mode: mode })
           .then(function () { done++; }).catch(function (e) { failed++; console.warn('forward', e.message); })
           .then(function () { next(i + 1); });
       })(0);
@@ -293,30 +328,94 @@
     if (srcEl) srcEl.closest('.src').scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
-  // -- accounts section ------------------------------------------------------
+  // -- accounts section (real runtime: connect / QR login / status / pause) --
   function loadAccounts() {
     var box = byId('accList'); if (!box) return;
-    api('/api/accounts').then(function (j) {
-      if (byId('accInfo')) byId('accInfo').textContent = j.accounts.length + ' аккаунт(ов)';
-      box.innerHTML = '';
-      j.accounts.forEach(function (a) {
-        var ini = (a.username || a.title || '•').replace('@', '').charAt(0).toUpperCase();
-        var node = el(
-          '<div class="account" data-acc="' + a.id + '">' +
-          '  <div class="aic">' + esc(ini) + '</div>' +
-          '  <div class="ainfo"><b>' + esc(a.title) + (a.is_primary ? ' · основной' : '') + '</b>' +
-          '    <span>' + esc(a.username || 'нет юзернейма') + ' · ID ' + a.tg_id + ' · источников: ' + a.source_count + (a.status !== 'active' ? ' · ' + a.status : '') + '</span></div>' +
-          '  <div class="aacts">' +
-          (a.is_primary ? '' : '<button type="button" class="btn plain" data-act="toggle">' + (a.status === 'active' ? 'Пауза' : 'Вкл') + '</button>' +
-          '<button type="button" class="btn" data-act="remove" style="background:var(--dest);color:#fff">Удалить</button>') +
-          '  </div></div>');
-        var t = node.querySelector('[data-act="toggle"]');
-        if (t) t.onclick = function () { api('/api/accounts/' + a.id + '/' + (a.status === 'active' ? 'disable' : 'enable'), 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
-        var rm = node.querySelector('[data-act="remove"]');
-        if (rm) rm.onclick = function () { if (confirm('Удалить аккаунт и переназначить его источники на основной?')) api('/api/accounts/' + a.id + '/remove', 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
-        box.appendChild(node);
-      });
-    }).catch(function (e) { box.innerHTML = '<div style="padding:16px;color:var(--hint)">' + esc(e.message) + '</div>'; });
+    // Merge the static list with the LIVE runtime status so a row being
+    // 'active' is never shown as connected unless its client really is.
+    Promise.all([api('/api/accounts'), api('/api/accounts/live').catch(function () { return { accounts: [] }; })])
+      .then(function (res) {
+        var accounts = res[0].accounts || [];
+        var live = {};
+        (res[1].accounts || []).forEach(function (a) { live[a.id] = a; });
+        if (byId('accInfo')) byId('accInfo').textContent = accounts.length + ' аккаунт(ов)';
+        box.innerHTML = '';
+        accounts.forEach(function (a) {
+          var lv = live[a.id] || {};
+          var rs = lv.runtime_status || 'disconnected';
+          var connected = !!lv.connected;
+          var paused = !!lv.paused;
+          var ini = ((a.username || '•').replace('@', '')).charAt(0).toUpperCase();
+          var statusText, dot;
+          if (a.is_primary) { statusText = 'основной' + (connected ? ' · подключён' : ''); dot = connected ? 'ok' : 'off'; }
+          else if (paused) { statusText = 'пауза'; dot = 'warn'; }
+          else if (connected) { statusText = 'подключён'; dot = 'ok'; }
+          else if (rs === 'error') { statusText = 'ошибка'; dot = 'err'; }
+          else if (rs === 'unauthenticated') { statusText = 'нужна авторизация'; dot = 'warn'; }
+          else { statusText = 'не подключён'; dot = 'off'; }
+          var err = lv.last_error ? '<div class="aerr">' + esc(lv.last_error) + '</div>' : '';
+          // action buttons differ by state
+          var acts = '';
+          if (!a.is_primary) {
+            if (!connected) {
+              acts += '<button type="button" class="btn" data-act="connect">Подключить</button>' +
+                      '<button type="button" class="btn plain" data-act="login">Войти по QR</button>';
+            } else {
+              acts += '<button type="button" class="btn plain" data-act="toggle">' + (paused ? 'Вкл' : 'Пауза') + '</button>' +
+                      '<button type="button" class="btn plain" data-act="disconnect">Отключить</button>';
+            }
+            acts += '<button type="button" class="btn" data-act="remove" style="background:var(--dest);color:#fff">Удалить</button>';
+          }
+          var node = el(
+            '<div class="account" data-acc="' + a.id + '">' +
+            '  <div class="aic">' + esc(ini) + '</div>' +
+            '  <div class="ainfo"><b>' + esc(a.username || ('аккаунт ' + a.id)) + '</b>' +
+            '    <span><i class="sdot ' + dot + '"></i>' + esc(statusText) +
+            ' · ' + esc(a.user_id ? ('TG ' + a.user_id) : 'нет TG-id') +
+            ' · источников: ' + (a.source_count != null ? a.source_count : 0) + '</span>' + err + '</div>' +
+            '  <div class="aacts">' + acts + '</div></div>');
+          var cbtn = node.querySelector('[data-act="connect"]');
+          if (cbtn) cbtn.onclick = function () { cbtn.disabled = true; cbtn.textContent = '…';
+            api('/api/accounts/' + a.id + '/connect', 'POST').then(function (r) { toast(r.connected ? 'Подключён' : 'Не удалось: ' + (r.runtime_status || ''), r.connected ? 'ok' : 'error'); loadAccounts(); }).catch(function (e) { toast(e.message, 'error'); cbtn.disabled = false; cbtn.textContent = 'Подключить'; }); };
+          var lbtn = node.querySelector('[data-act="login"]');
+          if (lbtn) lbtn.onclick = function () { startLogin(a.id); };
+          var t = node.querySelector('[data-act="toggle"]');
+          if (t) t.onclick = function () { api('/api/accounts/' + a.id + '/' + (paused ? 'enable' : 'disable'), 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
+          var dbtn = node.querySelector('[data-act="disconnect"]');
+          if (dbtn) dbtn.onclick = function () { api('/api/accounts/' + a.id + '/disconnect', 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
+          var rm = node.querySelector('[data-act="remove"]');
+          if (rm) rm.onclick = function () { if (confirm('Удалить аккаунт и переназначить его источники на основной?')) api('/api/accounts/' + a.id + '/remove', 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
+          box.appendChild(node);
+        });
+      })
+      .catch(function (e) { box.innerHTML = '<div style="padding:16px;color:var(--hint)">' + esc(e.message) + '</div>'; });
+  }
+
+  // QR login flow: request the QR, show it in a modal, poll until authorized.
+  function startLogin(accountId) {
+    api('/api/accounts/' + accountId + '/login', 'POST').then(function (r) {
+      if (!r.ok) { toast('Не удалось начать вход: ' + (r.error || ''), 'error'); return; }
+      showLoginModal(accountId, r.qr_png);
+    }).catch(function (e) { toast(e.message, 'error'); });
+  }
+  function showLoginModal(accountId, qrPng) {
+    var modal = el('<div class="modal" id="loginModal"><div class="sheet" style="max-width:360px">' +
+      '<div class="theader"><h3>Подключение аккаунта</h3><button type="button" class="x" data-close aria-label="Закрыть">✕</button></div>' +
+      '<div class="loginbody">' +
+      (qrPng ? '<img src="data:image/png;base64,' + qrPng + '" alt="QR" style="width:220px;height:220px;image-rendering:pixelated;margin:0 auto;display:block;border:8px solid #fff;box-shadow:0 2px 12px rgba(0,0,0,.3)">' : '') +
+      '<p style="font-size:13px;color:var(--hint);margin-top:14px;text-align:center">Откройте Telegram → Настройки → Устройства → <b>Добавить устройство</b> и отсканируйте QR.</p>' +
+      '<p id="loginStatus" style="font-size:13px;text-align:center;min-height:18px">Ожидание…</p>' +
+      '</div></div></div>');
+    document.body.appendChild(modal);
+    var poll = setInterval(function () {
+      api('/api/accounts/' + accountId + '/login')
+        .then(function (s) {
+          var st = byId('loginStatus'); if (st) st.textContent = s.status === 'authorized' ? 'Готово!' : (s.status === 'error' ? 'Ошибка' : 'Ожидание…');
+          if (s.status === 'authorized') { clearInterval(poll); setTimeout(function () { modal.remove(); loadAccounts(); toast('Аккаунт подключён', 'ok'); }, 700); }
+          else if (s.status === 'error') { clearInterval(poll); }
+        }).catch(function () { /* keep polling */ });
+    }, 2000);
+    modal.querySelector('[data-close]').onclick = function () { clearInterval(poll); modal.remove(); };
   }
   function addAccount() {
     var uname = prompt('Юзернейм или @username нового аккаунта (или ID):');

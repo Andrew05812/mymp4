@@ -1,0 +1,121 @@
+{
+  "steps": [
+    {
+      "name": "fixture reachable + signed initData available",
+      "ok": true,
+      "detail": "auth_date=1796527434&query_id=AAFqa-fixt"
+    },
+    {
+      "name": "a channel source is available",
+      "ok": true,
+      "detail": "n=8"
+    },
+    {
+      "name": "A: inject a photo message (real PostCapture)",
+      "ok": true,
+      "detail": "http=200"
+    },
+    {
+      "name": "A: the photo appears as a post in the library",
+      "ok": true,
+      "detail": "n_posts=5"
+    },
+    {
+      "name": "A: the post carries a real file_id for the thumbnail",
+      "ok": true,
+      "detail": "[{'pos': 1, 'origin_msg_id': 1427434, 'media_type': 'photo', 'file_ref': None, 'file_id': 'fileA527434', 'file_name': No"
+    },
+    {
+      "name": "C: 3 grouped items become ONE album post",
+      "ok": true,
+      "detail": "n_albums=1"
+    },
+    {
+      "name": "C: the album has exactly 3 items, in order",
+      "ok": true,
+      "detail": "nitems=3"
+    },
+    {
+      "name": "C: each album item has a real file_id",
+      "ok": true,
+      "detail": "['album0527434', 'album1527434', 'album2527434']"
+    },
+    {
+      "name": "B: add a second account",
+      "ok": true,
+      "detail": "id=2"
+    },
+    {
+      "name": "B: connect the account (real client lifecycle)",
+      "ok": true,
+      "detail": "{'id': 2, 'username': '@qa_second', 'user_id': None, 'session_path': None, 'status': 'active', 'created_at': 1796527438."
+    },
+    {
+      "name": "B: live status shows the new account as connected",
+      "ok": true,
+      "detail": "{'id': 2, 'username': '@qa_second', 'user_id': None, 'session_path': None, 'status': 'active', 'created_at': 1796527438."
+    },
+    {
+      "name": "B: pause is reflected in the live list",
+      "ok": true,
+      "detail": "{'id': 2, 'username': '@qa_second', 'user_id': None, 'session_path': None, 'status': 'disabled', 'created_at': 179652743"
+    },
+    {
+      "name": "B: remove the account; others intact (primary first)",
+      "ok": true,
+      "detail": "ids=[1, 3]"
+    },
+    {
+      "name": "D: first wrong attempt is NOT locked (streak<5)",
+      "ok": true,
+      "detail": "{'ok': False, 'status': 'invalid', 'remaining': 0, 'message': 'Неверный пароль.'}"
+    },
+    {
+      "name": "D: after 5 consecutive wrong attempts the user is locked",
+      "ok": true,
+      "detail": "{'authenticated': False, 'locked': True, 'lockout_remaining': 59, 'expires_at': None, 'password_configured': True}"
+    },
+    {
+      "name": "D: correct password is blocked while locked (no bypass)",
+      "ok": true,
+      "detail": "{'ok': False, 'status': 'locked', 'remaining': 59, 'message': 'Слишком много попыток. Попробуйте позже.'}"
+    },
+    {
+      "name": "D: access restored for the UI (password cleared)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "E: set a custom description on the captured post",
+      "ok": true,
+      "detail": "http=200"
+    },
+    {
+      "name": "E: custom forward succeeds",
+      "ok": true,
+      "detail": "{'ok': True, 'mode': 'custom', 'delivered_msg_id': 700001, 'caption_truncated': False, 'queue_id': None}"
+    },
+    {
+      "name": "E: preview caption == sent caption (single renderer)",
+      "ok": true,
+      "detail": "preview='Описание для сценария E'"
+    },
+    {
+      "name": "F: real media endpoint serves the asset bytes",
+      "ok": true,
+      "detail": "status=200 bytes=13"
+    },
+    {
+      "name": "G/F: the captured post renders in the source's post list",
+      "ok": true,
+      "detail": "cards=6"
+    },
+    {
+      "name": "F: opening a post shows the preview (real media URL used)",
+      "ok": true,
+      "detail": "opened=True"
+    }
+  ],
+  "passed": 23,
+  "failed": 0
+}

@@ -23,6 +23,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                  pause_store=None, rule_resolver=None, db_lock=None,
                  source_cache=None, refresher=None,
                  post_store=None, access=None, account_store=None,
+                 account_manager=None,
                  frame_dir=None, auth_required=False):
     """Register management routes on an existing FastAPI app."""
 
@@ -435,6 +436,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             post_id: int
             dest_channel: int
             use_post_caption: bool = True
+            # "original" (default): faithful forward_messages (preserves caption
+            # + authorship). "custom": re-send the media with the post's RENDERED
+            # caption (exactly what the in-app preview shows, via post_render).
+            # Albums respect Telegram's 10-media group limit.
+            mode: str = Field(default="original", pattern="^(original|custom)$")
 
         @app.put("/api/posts/{post_id}/caption", dependencies=[Depends(auth_dep)])
         def put_caption(post_id: int, r: CaptionIn):
@@ -491,6 +497,51 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=404, detail="frame not found")
             return FileResponse(str(f), media_type="image/jpeg")
 
+        # Real media for a captured post's item, by its Telegram file_id (3.7.1).
+        # Serves the ACTUAL asset (photo/document/animation) so the Mini App
+        # shows a real thumbnail, not a decorative icon. Downloaded on demand
+        # and cached to disk. Videos use their generated frame when present.
+        # Fails cleanly (404/503) when the client cannot download (e.g. the
+        # isolated E2E transport) — the UI then falls back to the type icon.
+        @app.get("/api/posts/{post_id}/media")
+        async def post_media(post_id: int, pos: int = Query(1, ge=1, le=10)):
+            if post_store is None or tg_client is None:
+                raise HTTPException(status_code=503, detail="media unavailable")
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            item = next((it for it in p.items if it["pos"] == pos), None)
+            if item is None:
+                raise HTTPException(status_code=404, detail="item not found")
+            # Videos: prefer the generated frame (no full download needed).
+            if p.kind == "video" and p.frame_path and pos == 1:
+                from pathlib import Path
+
+                from fastapi.responses import FileResponse as _FRv
+                fp = Path(p.frame_path)
+                if fp.is_file():
+                    return _FRv(str(fp), media_type="image/jpeg")
+            file_id = item.get("file_id")
+            if not file_id:
+                raise HTTPException(status_code=404, detail="no real media for this item")
+            from pathlib import Path as _P
+
+            from fastapi.responses import FileResponse as _FR
+
+            from app.core import media_cache
+            cache_dir = _P(frame_dir).parent / "media-cache" if frame_dir else None
+            if cache_dir is None:
+                raise HTTPException(status_code=503, detail="media cache unavailable")
+            path = await media_cache.get_or_download(tg_client, file_id, cache_dir,
+                                                     key=f"{post_id}-{pos}",
+                                                     media_type=item["media_type"])
+            if path is None:
+                raise HTTPException(status_code=404, detail="media not downloadable")
+            mt = ("video/mp4" if item["media_type"] in ("video", "video_note")
+                  else "image/png" if item["media_type"] == "animation"
+                  else "application/octet-stream")
+            return _FR(str(path), media_type=mt)
+
         # Forward a captured post's original message(s) to a destination
         # channel (3.7.0 content management: "send selected to a channel").
         @app.post("/api/forward-post", dependencies=[Depends(auth_dep)])
@@ -502,6 +553,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=404, detail="post not found")
             if not tg_client.is_connected():
                 raise HTTPException(status_code=503, detail="telegram is not connected")
+            if payload.mode == "custom":
+                return await _forward_custom(p, payload.dest_channel, database,
+                                             source_cache, tg_client, queue)
             # Forward the ORIGINAL Telegram message(s) to the destination
             # channel, preserving media, captions and authorship. This is the
             # faithful "переслать" and is the only way to move a photo
@@ -527,7 +581,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                         post_id=p.id, account_id=p.account_id)
                 except Exception:
                     qid = None
-            return {"ok": True, "forwarded": len(forwarded) if forwarded else 1,
+            return {"ok": True, "mode": "original",
+                    "forwarded": len(forwarded) if forwarded else 1,
                     "queue_id": qid}
 
     # -- queue deletion (3.7.0) -------------------------------------------
@@ -566,15 +621,22 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             return {"ok": True, "id": aid}
 
         @app.post("/api/accounts/{account_id}/disable", dependencies=[Depends(auth_dep)])
-        def disable_account(account_id: int):
-            if not account_store.disable(account_id):
+        async def disable_account(account_id: int):
+            if account_store.get(account_id) is None:
                 raise HTTPException(status_code=404, detail="account not found")
+            if account_manager is not None:
+                # Runtime pause: stops this account's live pipeline AND the DB.
+                return await account_manager.pause(account_id)
+            account_store.disable(account_id)
             return {"ok": True}
 
         @app.post("/api/accounts/{account_id}/enable", dependencies=[Depends(auth_dep)])
-        def enable_account(account_id: int):
-            if not account_store.enable(account_id):
+        async def enable_account(account_id: int):
+            if account_store.get(account_id) is None:
                 raise HTTPException(status_code=404, detail="account not found")
+            if account_manager is not None:
+                return await account_manager.resume(account_id)
+            account_store.enable(account_id)
             return {"ok": True}
 
         @app.post("/api/accounts/{account_id}/remove", dependencies=[Depends(auth_dep)])
@@ -583,6 +645,40 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if not r["ok"]:
                 raise HTTPException(status_code=409, detail=r.get("error", "cannot remove"))
             return r
+
+    # -- live multi-account runtime (3.7.1) ---------------------------
+    # Real per-account Telethon clients: connect / QR-login / status / pause /
+    # resume / disconnect. These are the operations that were DB-only in 3.7.0.
+    # All behind the same auth as the rest of the app (WebApp identity + the
+    # password access-gate when enabled), so account management is centralized.
+    if account_manager is not None:
+        @app.get("/api/accounts/live", dependencies=[Depends(auth_dep)])
+        def accounts_live():
+            return {"accounts": account_manager.status_all()}
+
+        @app.post("/api/accounts/{account_id}/connect", dependencies=[Depends(auth_dep)])
+        async def account_connect(account_id: int):
+            if account_store.get(account_id) is None:
+                raise HTTPException(status_code=404, detail="account not found")
+            return await account_manager.connect(account_id)
+
+        @app.post("/api/accounts/{account_id}/login", dependencies=[Depends(auth_dep)])
+        async def account_login_start(account_id: int):
+            if account_store.get(account_id) is None:
+                raise HTTPException(status_code=404, detail="account not found")
+            return await account_manager.login_start(account_id)
+
+        @app.get("/api/accounts/{account_id}/login", dependencies=[Depends(auth_dep)])
+        async def account_login_poll(account_id: int):
+            if account_store.get(account_id) is None:
+                raise HTTPException(status_code=404, detail="account not found")
+            return await account_manager.login_poll(account_id)
+
+        @app.post("/api/accounts/{account_id}/disconnect", dependencies=[Depends(auth_dep)])
+        async def account_disconnect(account_id: int):
+            if account_store.get(account_id) is None:
+                raise HTTPException(status_code=404, detail="account not found")
+            return await account_manager.disconnect(account_id)
 
 
 def _source_meta(database, source_id: int, source_cache=None) -> dict:
@@ -595,6 +691,62 @@ def _source_meta(database, source_id: int, source_cache=None) -> dict:
                 return {"channel_id": source_id,
                         "username": d.get("username"), "title": d.get("title")}
     return {"channel_id": source_id, "username": None, "title": None}
+
+
+async def _forward_custom(post, dest_channel, database, source_cache, client, queue):
+    """Send a captured post to a channel WITH the user's (post) description.
+
+    Telegram's `forward_messages` cannot change the caption, so a custom
+    description requires re-sending the media. The caption is computed with the
+    SAME renderer as the in-app preview (`post_render.render_post_caption` +
+    `_caption_vars`), so what the user previewed is exactly what is sent.
+    """
+    from app.core import post_render
+    from app.core.posts import KIND_ALBUM, KIND_LINK, KIND_TEXT
+
+    try:
+        dest_peer = await client.get_entity(dest_channel)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"destination not reachable: {e}") from None
+
+    src = _source_meta(database, post.source_id, source_cache)
+    caption = post_render.render_post_caption(post, vars_=_caption_vars(post, src)).text
+
+    delivered = None
+    try:
+        if post.kind == KIND_ALBUM:
+            ids = [it["origin_msg_id"] for it in post.items]
+            if not ids:
+                raise HTTPException(status_code=400, detail="album has no media items")
+            msgs = await client.get_messages(post.origin_chat, ids=ids)
+            media = [m.media for m in (msgs or []) if m is not None and m.media is not None]
+            # Enforce Telegram's media-group cap (defensive; albums are ≤10).
+            media = media[:10]
+            if not media:
+                raise HTTPException(status_code=404, detail="album media no longer available")
+            delivered = await client.send_file(dest_peer, media, caption=caption)
+        elif post.kind in (KIND_TEXT, KIND_LINK):
+            delivered = await client.send_message(dest_peer, caption or (post.caption or ""))
+        else:
+            msg = await client.get_message(post.origin_chat, post.origin_msg_id)
+            if msg is None or msg.media is None:
+                raise HTTPException(status_code=404, detail="original media no longer exists")
+            delivered = await client.send_file(dest_peer, msg.media, caption=caption)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"send failed: {e}") from None
+
+    qid = None
+    if queue is not None:
+        try:
+            qid = queue.enqueue(dest_channel, post.origin_msg_id, media_type=post.kind,
+                                caption=caption, post_id=post.id, account_id=post.account_id)
+        except Exception:
+            qid = None
+    return {"ok": True, "mode": "custom",
+            "delivered_msg_id": getattr(delivered, "id", None),
+            "caption_truncated": False, "queue_id": qid}
 
 
 def _caption_vars(post, src: dict) -> dict:

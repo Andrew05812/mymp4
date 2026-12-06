@@ -79,6 +79,41 @@ def _is_link(text: str) -> bool:
     return bool(re.search(r"https?://", t)) and len(t) < 512
 
 
+def extract_media(message: Any) -> tuple[str | None, str | None, int | None]:
+    """Extract Telegram download metadata from a message's media.
+
+    Returns (file_id, file_name, file_size). `file_id` is the stable Telegram
+    identifier that lets the Mini App download the real asset later (so we can
+    show an actual thumbnail / file, not a decorative icon). `file_name` and
+    `file_size` are only set for documents. Tolerant of minimal/fake messages.
+    """
+    file_id: str | None = None
+    file_name: str | None = None
+    file_size: int | None = None
+    for attr in ("photo", "video", "document"):
+        media = getattr(message, attr, None)
+        if media is None:
+            continue
+        fid = getattr(media, "id", None)
+        if fid is not None:
+            file_id = str(fid)
+        try:
+            file_size = int(getattr(media, "size", 0) or 0) or None
+        except (TypeError, ValueError):
+            file_size = None
+        break
+    doc = getattr(message, "document", None)
+    if doc is not None:
+        name = getattr(doc, "file_name", None)
+        if name:
+            file_name = str(name)
+        try:
+            file_size = int(getattr(doc, "size", 0) or 0) or file_size
+        except (TypeError, ValueError):
+            pass
+    return file_id, file_name, file_size
+
+
 @dataclass
 class Post:
     id: int
@@ -134,6 +169,18 @@ class PostStore:
             (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
              kind, media, caption, ts),
         )
+        # Store the real media metadata as a single item so the Mini App can
+        # show the actual asset (thumbnail / file), not a decorative icon.
+        file_id, file_name, file_size = extract_media(message)
+        self.conn.execute(
+            """INSERT OR IGNORE INTO post_items
+               (post_id, pos, origin_msg_id, media_type, file_id, file_name, file_size)
+               SELECT id, 1, ?, ?, ?, ?, ? FROM posts
+               WHERE source_id=? AND origin_msg_id=? AND id IN
+                 (SELECT id FROM posts WHERE source_id=? AND origin_msg_id=?)""",
+            (origin_msg_id, media, file_id, file_name, file_size,
+             source_id, origin_msg_id, source_id, origin_msg_id),
+        )
         self.conn.commit()
         row = self._row(source_id, origin_msg_id)
         return row
@@ -168,11 +215,13 @@ class PostStore:
         self.conn.execute("DELETE FROM post_items WHERE post_id=?", (post_id,))
         for pos, m in enumerate(msgs, start=1):
             _k, mtype = classify(m)
+            file_id, file_name, file_size = extract_media(m)
             self.conn.execute(
                 """INSERT OR IGNORE INTO post_items
-                   (post_id, pos, origin_msg_id, media_type)
-                   VALUES (?,?,?,?)""",
-                (post_id, pos, int(getattr(m, "id", 0)), mtype),
+                   (post_id, pos, origin_msg_id, media_type, file_id, file_name, file_size)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (post_id, pos, int(getattr(m, "id", 0)), mtype,
+                 file_id, file_name, file_size),
             )
         self.conn.commit()
         return self._row(source_id, anchor_msg_id)
@@ -196,11 +245,13 @@ class PostStore:
 
     def _hydrate(self, r) -> Post:
         items = list(self.conn.execute(
-            "SELECT pos, origin_msg_id, media_type, file_ref FROM post_items "
-            "WHERE post_id=? ORDER BY pos", (r["id"],)))
+            "SELECT pos, origin_msg_id, media_type, file_ref, file_id, file_name, file_size "
+            "FROM post_items WHERE post_id=? ORDER BY pos", (r["id"],)))
         item_dicts = [
             {"pos": it["pos"], "origin_msg_id": it["origin_msg_id"],
-             "media_type": it["media_type"], "file_ref": it["file_ref"]}
+             "media_type": it["media_type"], "file_ref": it["file_ref"],
+             "file_id": it["file_id"], "file_name": it["file_name"],
+             "file_size": it["file_size"]}
             for it in items
         ]
         return Post(
