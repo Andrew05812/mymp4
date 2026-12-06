@@ -1,5 +1,6 @@
 """Operational API endpoints: event history, queue, pause, rules, monitoring,
 settings, import/export, quick-add, backup info and admin audit."""
+import functools
 import time
 from pathlib import Path
 
@@ -56,6 +57,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=403, detail="access expired or not granted")
 
     def locked(fn):
+        # functools.wraps keeps fn's real signature so FastAPI still resolves
+        # the route's typed parameters (body/header) through the wrapper.
+        @functools.wraps(fn)
         def _w(*a, **k):
             if db_lock is not None:
                 with db_lock:
@@ -412,6 +416,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     # status is what the Mini App polls to decide whether to show the app.
     if access is not None:
         @app.get("/api/auth/status")
+        @locked
         def auth_status(x_init_data: str = Header(default="", alias="X-Init-Data")):
             auth.verify(x_init_data)
             uid = _parse_uid(x_init_data)
@@ -428,8 +433,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             password: str = Field(min_length=1, max_length=256)
 
         @app.post("/api/auth/verify")
+        @locked
         def auth_verify(r: AuthVerifyIn = Body(...),
                         x_init_data: str = Header(default="", alias="X-Init-Data")):
+            # @locked(): the failure counter is a read-modify-write on a shared
+            # SQLite connection. Holding the db lock makes concurrent wrong
+            # attempts serialize (no lost increments), which also caps brute
+            # force to one hash per lock-hold. The cost is one argon2/PBKDF2
+            # hash under the lock (~100-300ms) -- bounded and attacker-only.
             auth.verify(x_init_data)
             uid = _parse_uid(x_init_data)
             res = access.verify(uid, r.password)
@@ -443,6 +454,59 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             return {"ok": False, "status": "invalid",
                     "remaining": res["remaining"],
                     "message": "Неверный пароль."}
+
+        class AuthSetPasswordIn(BaseModel):
+            # 8+ chars: this is where the shared access password is CREATED,
+            # so enforce a real floor at creation (verify above stays at 1 so
+            # an already-set password of any length can still be re-entered).
+            password: str = Field(min_length=8, max_length=256)
+
+        @app.post("/api/auth/set-password")
+        @locked
+        def auth_set_password(r: AuthSetPasswordIn = Body(...),
+                              x_init_data: str = Header(default="", alias="X-Init-Data")):
+            """Owner-only bootstrap / reset of the access password.
+
+            Gated by the *owner's Telegram identity* (valid WebApp initData whose
+            user.id == OWNER_ID), NOT by the access grant -- so the owner can
+            safely set the FIRST password (bootstrap) or reset a forgotten one
+            even while locked out. This is the controlled admin path and the
+            only way to establish the password without hand-editing the DB.
+            The password is hashed (argon2id/PBKDF2), never stored or logged in
+            plaintext, and setting it clears any active lockout.
+            """
+            auth.verify(x_init_data)
+            uid = _parse_uid(x_init_data)
+            if uid != auth.owner_id:
+                raise HTTPException(status_code=403, detail="not owner")
+            was_configured = access.has_password()
+            access.set_password(r.password)
+            database.audit("auth.set-password", target="owner", user_id=uid,
+                           detail="bootstrap" if not was_configured else "reset")
+            return {"ok": True, "password_configured": True,
+                    "initialized": not was_configured}
+
+        class AuthRevokeIn(BaseModel):
+            user_id: int
+
+        @app.post("/api/auth/revoke")
+        @locked
+        def auth_revoke(r: AuthRevokeIn = Body(...),
+                        x_init_data: str = Header(default="", alias="X-Init-Data")):
+            """Owner-only revocation of a specific user's access grant.
+
+            Gated by the owner's Telegram identity (like set-password), so the
+            owner can revoke a user's access without hand-editing the DB. The
+            revoked user loses access immediately; they must re-authenticate
+            (enter the password) to regain it.
+            """
+            auth.verify(x_init_data)
+            uid = _parse_uid(x_init_data)
+            if uid != auth.owner_id:
+                raise HTTPException(status_code=403, detail="not owner")
+            ok = access.revoke(r.user_id)
+            database.audit("auth.revoke", target=str(r.user_id), user_id=uid)
+            return {"ok": True, "revoked": ok, "user_id": r.user_id}
 
     # -- posts / content management (3.7.0) -------------------------------
     if post_store is not None:

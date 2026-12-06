@@ -157,8 +157,18 @@ def regenerate_frame(video_path: str, *, out_dir: str | Path, post_id: int,
                      duration: float | None = None,
                      ffmpeg: str | None = None,
                      rng: random.Random | None = None) -> FrameResult:
-    """High-level: probe duration, pick a sample time, extract. Raises FrameError."""
+    """High-level: probe duration, pick a sample time, extract. Raises FrameError.
+
+    Checks for ffmpeg up front so a host without it (e.g. GMKtec K12) gets a
+    clear, actionable message instead of a misleading 'clip too short' (which is
+    what a 0.0 best-effort probe would otherwise surface from pick_sample_time).
+    """
+    ff = ffmpeg or find_ffmpeg()
+    if not ff:
+        raise FrameError(
+            "ffmpeg is not installed; video frame generation is unavailable "
+            "(install ffmpeg to enable thumbnails). Existing frames are kept.")
     duration = duration if duration is not None else probe_duration(video_path)
     at = pick_sample_time(duration, rng=rng)
     return extract_frame(video_path, out_dir=out_dir, post_id=post_id,
-                         at_seconds=at, ffmpeg=ffmpeg, rng=rng)
+                         at_seconds=at, ffmpeg=ff, rng=rng)
