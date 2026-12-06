@@ -54,12 +54,17 @@ NOTIFY_ENABLED = (os.getenv("NOTIFY_ENABLED", "1").strip().lower() in ("1", "tru
 NOTIFY_INTERVAL = config.float_env("NOTIFY_INTERVAL", 900.0)
 
 client = config.make_telegram_client()
-auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE)
 
 # 3.7.0: password-gated access + multi-account. The password hash is set via
 # the admin `settings` table (or a one-time setup command); AUTH_REQUIRED gates
 # the API behind an active access grant. Frame output lives under data/frames.
 AUTH_REQUIRED = (os.getenv("AUTH_REQUIRED", "0").strip().lower() in ("1", "true", "yes"))
+# Multi-user access (3.7.2): allow several Telegram users to share one catalog,
+# each gated by the per-user password grant. Only relaxed when the password gate
+# is active, so an AUTH_REQUIRED-off deployment stays owner-only (no widening).
+AUTH_MULTI_USER = (os.getenv("AUTH_MULTI_USER", "0").strip().lower() in ("1", "true", "yes"))
+ENFORCE_OWNER = (not AUTH_MULTI_USER) or (not AUTH_REQUIRED)
+auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE, enforce_owner=ENFORCE_OWNER)
 FRAME_DIR = config.DATA_DIR / "frames"
 FRAME_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -305,6 +310,12 @@ async def main() -> None:
         if telegram_task in done and not server_task.done():
             raise RuntimeError("Telethon disconnected unexpectedly")
     finally:
+        # Capture any album still settling before we go down (so a pending
+        # group is not silently lost on restart).
+        try:
+            post_capture.flush_all()
+        except Exception:
+            log.exception("flushing pending albums at shutdown failed")
         server.should_exit = True
         for task in (server_task, telegram_task, worker_task, monitor_task):
             if task is not None and not task.done():
@@ -313,8 +324,15 @@ async def main() -> None:
                              return_exceptions=True)
         if monitor_task is not None:
             await asyncio.gather(monitor_task, return_exceptions=True)
+        # Cleanly close every account's client (secondary accounts included),
+        # not just the primary one.
+        try:
+            await account_manager.stop_all()
+        except Exception:
+            log.exception("stopping secondary account clients failed")
         if client.is_connected():
             await client.disconnect()
+        log.info("tg-video: graceful shutdown complete")
         event_log.record(Ev.SVC_STOP, detail="graceful")
 
 

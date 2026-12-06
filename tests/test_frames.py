@@ -47,19 +47,43 @@ def test_real_extract_and_regenerate(tmp_path):
          "-pix_fmt", "yuv420p", str(vid)],
         capture_output=True, timeout=60, check=True)
     assert frames.probe_duration(str(vid)) == pytest.approx(8.0, abs=0.3)
+    dur = frames.probe_duration(str(vid))
 
-    res = frames.regenerate_frame(str(vid), out_dir=tmp_path, post_id=1, ffmpeg=ff)
+    # Pass the (stable) probed duration explicitly so the assertion below is
+    # deterministic: the design invariant is that the sampled frame is strictly
+    # inside [SAMPLE_LO, SAMPLE_HI] of the clip (never the blank first/last few
+    # percent). Earlier this asserted [0.2, 0.8], which was too tight for a
+    # random pick in [0.08, 0.92] and caused intermittent false failures.
+    res = frames.regenerate_frame(str(vid), out_dir=tmp_path, post_id=1, ffmpeg=ff, duration=dur)
     assert os.path.exists(res.path) and os.path.getsize(res.path) > 0
     assert res.width > 0 and res.height > 0
-    # the frame must sit in the middle of the video (robust to ffmpeg duration
-    # rounding): between 20% and 80% of the probed duration
-    dur = frames.probe_duration(str(vid))
-    assert dur > 0 and 0.2 * dur <= res.at_seconds <= 0.8 * dur
+    assert frames.SAMPLE_LO * dur - 0.05 <= res.at_seconds <= frames.SAMPLE_HI * dur + 0.05
 
-    # regenerate -> stable path, still a valid file
-    res2 = frames.regenerate_frame(str(vid), out_dir=tmp_path, post_id=1, ffmpeg=ff)
+    # regenerate -> stable path (same file), still a valid file
+    res2 = frames.regenerate_frame(str(vid), out_dir=tmp_path, post_id=1, ffmpeg=ff, duration=dur)
     assert res2.path == res.path
     assert os.path.getsize(res2.path) > 0
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg not available")
+def test_regen_makes_a_new_frame(tmp_path):
+    """Re-generation must produce a NEW random frame (different pick), not
+    silently return the previous one — verified with two distinct RNG seeds."""
+    import random as _random
+    ff = frames.find_ffmpeg()
+    vid = tmp_path / "v.mp4"
+    subprocess.run(
+        [ff, "-y", "-f", "lavfi", "-i", "testsrc=duration=8:size=320x240:rate=25",
+         "-pix_fmt", "yuv420p", str(vid)],
+        capture_output=True, timeout=60, check=True)
+    dur = frames.probe_duration(str(vid))
+    r1 = frames.regenerate_frame(str(vid), out_dir=tmp_path, post_id=7, ffmpeg=ff,
+                                 duration=dur, rng=_random.Random(1))
+    r2 = frames.regenerate_frame(str(vid), out_dir=tmp_path, post_id=7, ffmpeg=ff,
+                                 duration=dur, rng=_random.Random(99))
+    # different seed -> a different sampled second (a genuinely new frame)
+    assert r1.at_seconds != r2.at_seconds, \
+        f"re-generation did not make a new frame: {r1.at_seconds} == {r2.at_seconds}"
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg not available")

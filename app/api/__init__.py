@@ -51,6 +51,21 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
         auth.verify(x_init_data)
+        # Same password gate as the ops endpoints (ops.py): with AUTH_REQUIRED
+        # on, a valid WebApp signature alone is NOT enough — the Telegram user
+        # must also hold a valid access grant. Without this, /api/state and the
+        # main management routes bypass the password gate entirely (a real
+        # bypass that is especially dangerous in multi-user mode).
+        if auth_required and access is not None:
+            import json as _json
+            from urllib.parse import parse_qsl as _pql
+            try:
+                _pairs = dict(_pql(x_init_data, keep_blank_values=True, strict_parsing=True))
+                _uid = int(_json.loads(_pairs["user"])["id"])
+            except Exception:
+                raise HTTPException(status_code=401, detail="invalid init data")
+            if not access.is_access_granted(_uid):
+                raise HTTPException(status_code=403, detail="access expired or not granted")
 
     @app.get("/healthz")
     async def healthz():

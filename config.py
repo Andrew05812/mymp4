@@ -14,7 +14,9 @@ from dotenv import dotenv_values, load_dotenv
 from telethon import TelegramClient, connection
 
 ROOT_DIR = Path(__file__).resolve().parent
-DATA_DIR = ROOT_DIR / "data"
+# DATA_DIR is env-overridable so a real startup/shutdown test can run in a
+# fully isolated data directory; it defaults to the production path.
+DATA_DIR = Path(os.getenv("MYMP4_DATA_DIR", str(ROOT_DIR / "data"))).expanduser()
 DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 try:
     DATA_DIR.chmod(0o700)
@@ -100,6 +102,16 @@ def get_mtproxy_secret() -> str:
 
 
 def make_telegram_client(session_name: str = "session") -> TelegramClient:
+    # Dependency seam (used by the real startup/shutdown test): an env var can
+    # point to a module:attr that builds the client, so the production
+    # entrypoint can run end-to-end without real Telegram. Unset in production
+    # -> the real MTProxy client below.
+    override = os.getenv("MYMP4_TELEGRAM_CLIENT_FACTORY", "").strip()
+    if override:
+        import importlib
+        mod_name, _, attr = override.partition(":")
+        module = importlib.import_module(mod_name)
+        return getattr(module, attr)(session_name)
     api_id = int_env("API_ID", 0)
     if api_id <= 0:
         raise RuntimeError("API_ID должен быть положительным целым числом")

@@ -10,11 +10,25 @@ back to the content-type icon. It never fakes a real asset.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
 
 log = logging.getLogger(__name__)
+
+# Per-key download locks: two concurrent requests for the same (post,pos) must
+# not both download and write the same cache file (partial-write race). Keys are
+# bounded by the number of posts, so the dict stays finite.
+_locks: dict[str, asyncio.Lock] = {}
+
+
+def _lock_for(key: str) -> asyncio.Lock:
+    lock = _locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _locks[key] = lock
+    return lock
 
 # Extension per media type for the on-disk cache (best-effort; the API serves
 # with an explicit media_type, so the extension only aids identification).
@@ -50,16 +64,21 @@ async def get_or_download(client, file_id: str, cache_dir, *, key: str,
         return None
     ext = _EXT.get(media_type, ".bin")
     path = cache_dir / f"{_safe_name(key)}{ext}"
+    # Fast path: already cached (no lock needed).
     if path.is_file() and path.stat().st_size > 0:
         return path
-    try:
-        await dl(file_id, file=str(path))
-    except Exception as e:  # isolated: a bad download must not 500 the API
-        log.warning("media download failed key=%s: %s", key, e)
-        return None
-    try:
-        if not path.is_file() or path.stat().st_size == 0:
+    async with _lock_for(key):
+        # Re-check under the lock: another coroutine may have just filled it.
+        if path.is_file() and path.stat().st_size > 0:
+            return path
+        try:
+            await dl(file_id, file=str(path))
+        except Exception as e:  # isolated: a bad download must not 500 the API
+            log.warning("media download failed key=%s: %s", key, e)
             return None
-    except OSError:
-        return None
-    return path
+        try:
+            if not path.is_file() or path.stat().st_size == 0:
+                return None
+        except OSError:
+            return None
+        return path

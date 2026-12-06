@@ -571,6 +571,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             except HTTPException:
                 raise
             except Exception as e:
+                if _delivery_error_kind(e) == "unknown":
+                    return {"ok": False, "status": "delivery_unknown", "mode": "original",
+                            "detail": ("Состояние пересылки неизвестно: сообщение могло уже "
+                                       "быть доставлено. Автоповтор не выполняется, чтобы не "
+                                       "создавать дубликат — проверьте канал и при необходимости "
+                                       "отправьте повторно вручную.")}
                 raise HTTPException(status_code=502, detail=f"forward failed: {e}") from None
             # Best-effort: record the send as a queue task so it is auditable.
             qid = None
@@ -693,6 +699,35 @@ def _source_meta(database, source_id: int, source_cache=None) -> dict:
     return {"channel_id": source_id, "username": None, "title": None}
 
 
+def _delivery_error_kind(exc: BaseException) -> str:
+    """Classify a send failure for safe retry semantics.
+
+    * ``'definite'`` — Telegram answered that the send was rejected *before*
+      delivering (FloodWait, forbidden, invalid peer, ...): the message was NOT
+      sent, so a retry is safe.
+    * ``'unknown'`` — a timeout / connection / transport error: the request may
+      have reached Telegram and been delivered even though the client saw no
+      confirmation. A retry could duplicate, so the UI must NOT auto-retry and
+      should ask the user to verify in the channel first.
+    """
+    name = type(exc).__name__
+    definite = {"FloodWaitError", "ChatWriteForbiddenError", "ChannelPrivateError",
+                "PeerIdInvalidError", "UsernameInvalidError", "UsernameOccupiedError",
+                "ChatForwardsRestrictedError",
+                "MessageIdInvalidError", "ChatAdminRequiredError"}
+    if name in definite:
+        return "definite"
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return "unknown"
+    try:
+        import telethon.errors as _te
+        if isinstance(exc, _te.RPCError):
+            return "definite" if name in definite else "unknown"
+    except Exception:
+        pass
+    return "unknown"
+
+
 async def _forward_custom(post, dest_channel, database, source_cache, client, queue):
     """Send a captured post to a channel WITH the user's (post) description.
 
@@ -735,6 +770,12 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
     except HTTPException:
         raise
     except Exception as e:
+        if _delivery_error_kind(e) == "unknown":
+            return {"ok": False, "status": "delivery_unknown", "mode": "custom",
+                    "detail": ("Состояние отправки неизвестно: сообщение могло уже "
+                               "быть доставлено. Автоповтор не выполняется, чтобы не "
+                               "создавать дубликат — проверьте канал и при необходимости "
+                               "отправьте повторно вручную.")}
         raise HTTPException(status_code=502, detail=f"send failed: {e}") from None
 
     qid = None

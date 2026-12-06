@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import os
 import hmac
 import json
+import os
 import shutil
 import sqlite3
-import tempfile
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -39,8 +39,7 @@ from app.core.events import EventLog
 from app.core.pause import PauseStore
 from app.core.queue import Queue
 from app.core.rules import RuleResolver
-from app.core.sources import (Source, SourceCache, SourceKind,
-                              enumerate_sources)
+from app.core.sources import Source, SourceCache, SourceKind, enumerate_sources
 
 FIXTURE_TOKEN = "1000000001:e2e-visual-qa-token"
 OWNER_ID = 424242100
@@ -67,6 +66,36 @@ class _MsgMedia:
         self.size = 2048
 
 
+def _color_for(file_id: str):
+    """A stable, distinct RGB color derived from a file_id (so each album item
+    renders its own real asset in the screenshots)."""
+    import hashlib
+    h = hashlib.sha1((file_id or "").encode("utf-8")).digest()
+    return (h[0], h[1], h[2])
+
+
+def _make_png(width: int, height: int, rgb) -> bytes:
+    """Build a valid solid-color PNG using only the stdlib (no Pillow needed)."""
+    import struct
+    import zlib
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    r, g, b = rgb
+    raw = bytearray()
+    row = bytes([r, g, b]) * width
+    for _ in range(height):
+        raw.append(0)  # filter: none
+        raw.extend(row)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)  # 8-bit RGB
+    return (b"\x89PNG\r\n\x1a\n"
+            + _chunk(b"IHDR", ihdr)
+            + _chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+            + _chunk(b"IEND", b""))
+
+
 class _FakeDialog:
     """Minimal Dialog stand-in for sources.enumerate_sources()."""
 
@@ -85,8 +114,9 @@ class _FakeDialog:
 class FakeClient:
     """Telethon client stand-in: reports connected, performs no network I/O."""
 
-    # Resolvable entities for the quick-add (C1) scenario in E2E.
-    _ENTITIES = {
+    # Resolvable entities for the quick-add (C1) scenario in E2E. Read-only
+    # reference table (never mutated) — intentionally class-level.
+    _ENTITIES = {  # noqa: RUF012
         "technoreview": (1001, "ТехноОбзор", "technoreview", True, False, 184500),
         "newqa_channel": (2001, "QA Новый канал", "newqa_channel", True, False, 500),
         "qa_forum": (-2002, "QA Форум", "qa_forum", False, True, 60),
@@ -94,6 +124,8 @@ class FakeClient:
         # fixture DB: refresh must pick it up exactly like production.
         "qa_newin_dialogs": (3001, "QA Новый эфир", "qa_newin_dialogs",
                              True, False, 1234),
+        # A destination whose sends always time out (delivery_unknown scenario).
+        "unstable": (999999, "Unstable", "unstable", True, False, 0),
     }
 
     def is_connected(self) -> bool:
@@ -142,6 +174,8 @@ class FakeClient:
         return [_Msg(i) for i in ids]
 
     async def send_file(self, chat, media, *, caption, reply_to=None):
+        if getattr(chat, "id", None) == 999999:
+            raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
         self._sends.append(("file", media, caption))
         class _R:
@@ -149,6 +183,8 @@ class FakeClient:
         return _R()
 
     async def send_message(self, chat, text, **kw):
+        if getattr(chat, "id", None) == 999999:
+            raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
         self._sends.append(("message", text, text))
         class _R:
@@ -156,14 +192,24 @@ class FakeClient:
         return _R()
 
     async def forward_messages(self, dest, msgs, from_peer=None):
+        if getattr(dest, "id", None) == 999999:
+            raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
         self._sends.append(("forward", list(msgs), None))
         return list(msgs)
 
     async def download_media(self, file_id, file=None, **kw):
+        """Write a REAL, valid PNG (distinct color per file_id) to `file`.
+
+        This lets the E2E exercise the genuine media pipeline (file_id ->
+        download -> disk cache -> HTTP serve -> browser render) with actual
+        renderable bytes, and lets a test assert the cache avoids re-download.
+        """
+        self._downloads = getattr(self, "_downloads", {})
+        self._downloads[file_id] = self._downloads.get(file_id, 0) + 1
         if file:
             with open(file, "wb") as fh:
-                fh.write(b"\xff\xd8\xff\xe0FIXTURE\xff\xd9")
+                fh.write(_make_png(160, 100, _color_for(file_id)))
         return file
 
     async def get_entity(self, ref):
@@ -189,7 +235,7 @@ class FakeClient:
         for sid, title, kind, user, mem, _c, _a in SOURCES:
             seen.add(sid)
             yield _FakeDialog(sid, title, kind, user, mem)
-        for key, (id_, title, username, broadcast, group, members) in \
+        for key, (id_, title, username, _b, group, members) in \
                 self._ENTITIES.items():
             # newqa_channel is resolvable but NOT in the dialogs: it must stay
             # out of the source list (tests the "not in dialogs" C1 branch).
@@ -378,7 +424,8 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
     # One deliberately corrupt copy (old) for the negative path...
     (backup_mod.BACKUP_DIR / "data-20261125-030000.sqlite3").write_bytes(b"fixture")
     # ...and one valid copy (newest) taken from the seeded database.
-    import datetime, sqlite3 as _sq
+    import datetime
+    import sqlite3 as _sq
     valid = backup_mod.BACKUP_DIR / "data-20261201-000000.sqlite3"
     _s = _sq.connect(str(workdir / "data" / "data.db"))
     _t = _sq.connect(str(valid))
@@ -394,9 +441,9 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
     rules = RuleResolver(conn)
 
     # 3.7.0 content-management layer: posts, access, accounts, frames dir.
-    from app.core.posts import PostStore
-    from app.core.password_auth import Access
     from app.core.accounts import AccountStore
+    from app.core.password_auth import Access
+    from app.core.posts import PostStore
     post_store = PostStore(conn)
     access = Access(conn)
     account_store = AccountStore(conn)
@@ -409,8 +456,8 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
     # 3.7.1: wire the REAL capture pipeline the same way app.py does, so the
     # E2E can drive real post capture (the only faked part is Telegram event
     # delivery — see the /api/_qa/inject-message endpoint below).
-    from app.core.capture import PostCapture
     from app.core.account_manager import AccountManager
+    from app.core.capture import PostCapture
     post_capture = PostCapture(post_store)
 
     def _qa_client_factory(session_name):

@@ -18,8 +18,18 @@ class TelegramAuth:
     """Validates Telegram Mini App initData against one or more trusted bot
     tokens. Telegram signs initData with the token of the bot from which the
     Mini App was opened, so supporting several bots requires trying each
-    trusted token. The owner allowlist is still enforced."""
-    def __init__(self, bot_tokens, owner_id: int, max_age_seconds: int = 3600) -> None:
+    trusted token. The owner allowlist is still enforced.
+
+    ``enforce_owner`` (default True) keeps the historical single-owner model.
+    When the deployment opts into multi-user access (``AUTH_MULTI_USER``) the
+    initData layer still proves the request is a genuine, fresh Mini App open
+    from a trusted bot, but the per-user PASSWORD gate (Access) becomes the
+    real authorization for any user — enabling several users to share one
+    catalog. It is only relaxed when the password gate is active, so an
+    unauthenticated (AUTH_REQUIRED off) deployment stays owner-only.
+    """
+    def __init__(self, bot_tokens, owner_id: int, max_age_seconds: int = 3600,
+                 enforce_owner: bool = True) -> None:
         if isinstance(bot_tokens, str):
             bot_tokens = [bot_tokens]
         self.bot_tokens = [t for t in (bot_tokens or []) if t]
@@ -27,6 +37,7 @@ class TelegramAuth:
         self.bot_token = self.bot_tokens[0] if self.bot_tokens else ""
         self.owner_id = int(owner_id)
         self.max_age_seconds = max_age_seconds
+        self.enforce_owner = enforce_owner
 
     @staticmethod
     def _secret_key(bot_token: str) -> bytes:
@@ -63,7 +74,7 @@ class TelegramAuth:
                 raise HTTPException(status_code=401, detail="expired init data")
 
             user = json.loads(data["user"])
-            if int(user["id"]) != self.owner_id:
+            if self.enforce_owner and int(user["id"]) != self.owner_id:
                 raise HTTPException(status_code=403, detail="not owner")
         except HTTPException:
             raise
