@@ -1,0 +1,75 @@
+# 3.7.6 — QA Report
+
+Scope: full functional + UX audit of the mymp4 Mini App (3.7.3→3.7.5 baseline
+already solid), the §9 storage/cleanup feature, and regression. Testing ran on a
+local fixture backend (`fixture_app.py`) with a **fake** Telegram transport —
+nothing here exercised real Telegram, a real account, or the production server.
+
+## P1 — caption-text search returned HTTP 500 (FIXED)
+
+**Symptom.** Any non-numeric search query in the posts list (e.g. `q=Смешное`)
+returned `500` — *sqlite3.ProgrammingError: Incorrect number of bindings
+supplied*.
+
+**Root cause.** In `app/core/posts.py`, `list_for_source()` always appended the
+`OR p.origin_msg_id = ?` placeholder to the `WHERE`, but only bound its argument
+when `q` was numeric. A text query produced a SQL string with one more `?` than
+there were bound values.
+
+**Fix.** The `origin_msg_id` placeholder is now added **only** when `q` is
+numeric; text queries filter on `caption LIKE` alone.
+
+**Regression test.** `tests/test_posts.py::test_list_for_source_q_text_no_binding_error`
+(text search matches by caption, numeric `q` matches `origin_msg_id`, no-match
+returns empty — no error).
+
+## P3 — missing/unavailable media showed a broken placeholder (FIXED)
+
+A post item whose cached media was absent (e.g. not yet fetched, or cleaned)
+rendered a **broken-image** glyph at 320px. Now it renders a dimmed placeholder
+with an explicit **"недоступно"** label (`.ph.unavailable`), which is honest
+about the state instead of implying a render error.
+
+## P3 — bottom nav labels cramped at 320px (FIXED)
+
+The 8-tab bottom bar's text labels touched at ≤320px. Tightened the label
+font/letter-spacing in the `≤380px` breakpoint. Icons remain the primary target;
+all tabs stay reachable with no horizontal scroll at any of the 9 tested widths.
+
+## Storage / cleanup (§9) — NEW
+
+See `storage-cleanup.md`. Summary: read-only disk diagnostics + **safe,
+idempotent, orphan-only** cleanup. User media is **never** TTL-deleted — a file
+is removable only if it no longer maps to a live post item. This also fixes the
+production finding of 71 unbounded `restore-safety-*.db` files (now self-pruned
+to the newest 5).
+
+## What was NOT a bug (investigated, no change)
+
+- **Modal overlap in full-page screenshots.** Measured bounding boxes of every
+  fixed-position modal across tab switches: modals are `position:fixed`, so a
+  full-page capture paints them at the scroll offset they had when opened — a
+  **screenshot artifact**, not a layout defect. In-viewport (non-full-page)
+  screenshots show a single, correctly-stacked modal. No change.
+
+## Functional verification (fixture, 28/28 PASS)
+
+Content types (video/photo/link/text/album/document) all render with
+`rendered_caption` + source + link; album is 3 items ordered 1,2,3 (all photo);
+captions round-trip special chars, long (4k) text, and `remove`; rendering is
+deterministic (single renderer, so preview == applied); filter by kind; text and
+numeric search; forward (original + custom, album forwarded as a group); soft
+delete hides from list (media retained); error paths (404/400/422) correct.
+
+## Regression
+
+- **pytest:** 317 passed (306 from 3.7.5 + 10 storage + 1 q-search regression).
+- **ruff:** `app/` clean. (A few pre-existing import-order hints in `tests/` —
+  out of scope; my new/edited files are clean.)
+- **JS/HTML syntax:** `node --check` clean on all `static/ui-*.js`; inline
+  `<script>` blocks parse.
+- **Linux/Ubuntu 24.04 (Docker):** 12/12 — real `app.py` entrypoint, v→v9
+  migration, SIGTERM graceful shutdown, FFmpeg frame generation, Unicode path,
+  Telethon 1.45.0 API surface.
+- **Browser E2E (fixture):** functional 28/28, storage clean flow
+  (report → confirm → orphans removed), 9-width adaptive (no overflow).
