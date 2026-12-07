@@ -32,3 +32,17 @@ Stated honestly; separates what is confirmed from what is not.
    posts/queue rows before a rollback is needed, a plain restore of the pre-deploy
    backup would drop that new data. The runbook preserves the migrated DB first
    and reconciles the delta rather than doing a destructive rollback.
+
+## Production log note (benign, not a defect)
+
+On a **signal-initiated** shutdown (e.g. `systemctl restart`), the journal shows a
+benign `asyncio.exceptions.CancelledError` traceback from the **Starlette lifespan's
+`await receive()`**, logged as an `ERROR` by uvicorn. This is expected: when SIGTERM
+arrives, the lifespan task blocked waiting for the shutdown message is cancelled. It
+is **not** a fault — the shutdown is clean. Verified in production:
+`received 15, stopping cleanly` → Telethon disconnects → `graceful shutdown complete`
+→ (benign lifespan CancelledError) → systemd `Deactivated successfully` → new process
+starts + re-authorizes. No action taken: there is no functional impact, and suppressing
+it would require wrapping the FastAPI/Starlette lifespan in `try/except
+CancelledError` (delicate, not worth a redeploy for log cosmetics). If it is ever a
+nuisance, that is the place to look.
