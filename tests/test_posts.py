@@ -11,9 +11,16 @@ import sqlite3
 import pytest
 
 from app.core.db import Database
-from app.core.posts import (PostStore, classify,
-                            KIND_ALBUM, KIND_LINK, KIND_PHOTO, KIND_TEXT,
-                            KIND_VIDEO, MEDIA_PHOTO)
+from app.core.posts import (
+    KIND_ALBUM,
+    KIND_LINK,
+    KIND_PHOTO,
+    KIND_TEXT,
+    KIND_VIDEO,
+    MEDIA_PHOTO,
+    PostStore,
+    classify,
+)
 
 
 class FakeMsg:
@@ -75,6 +82,23 @@ def test_capture_single_dedup(store):
     assert p1.kind == KIND_VIDEO
     assert p1.account_id == 1
 
+
+def test_list_for_source_q_text_no_binding_error(store):
+    """Regression (3.7.6): a non-numeric q (caption-text search) used to 500 with
+    'Incorrect number of bindings' because the origin_msg_id placeholder was added
+    unconditionally while its arg was bound only for numeric q."""
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=100,
+                         message=FakeMsg(photo=1, text="Привет мир"), account_id=1)
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=200,
+                         message=FakeMsg(photo=1, text="Другое"), account_id=1)
+    # text search (non-numeric): matches by caption, must NOT raise
+    rows = store.list_for_source(1, q="Привет")
+    assert [r.origin_msg_id for r in rows] == [100]
+    # numeric q also matches origin_msg_id
+    assert any(r.origin_msg_id == 200 for r in store.list_for_source(1, q="200"))
+    # no-match text search -> empty (not an error)
+    assert store.list_for_source(1, q="zzz-no-match") == []
+
 def test_capture_album_order_and_caption(store):
     items = [FakeMsg(id_=2, photo=1), FakeMsg(id_=1, photo=1, text="cover"),
              FakeMsg(id_=3, photo=1)]  # out of order on purpose
@@ -133,8 +157,10 @@ def test_kind_filter(store):
 from app.core import post_render
 from app.core.posts import PostStore as _PS
 
+
 def _mk_post(tmp_path, caption="orig", mode="keep", template=None):
     import sqlite3
+
     from app.core.db import Database
     conn = sqlite3.connect(str(tmp_path / "r.db")); Database(conn)
     ps = _PS(conn)

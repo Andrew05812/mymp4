@@ -444,6 +444,41 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         database.audit("backup.restore.plan", target=r.backup_path)
         return plan
 
+    # -- storage: disk diagnostics + safe cleanup (3.7.6 §9) ---------------
+    def _storage_data_dir() -> Path | None:
+        return Path(frame_dir).parent if frame_dir else None
+
+    @app.get("/api/storage", dependencies=[Depends(auth_dep)])
+    def storage_report():
+        """Read-only disk-usage diagnostics (auth: any allowed user)."""
+        from app.core import storage
+        dd = _storage_data_dir()
+        if dd is None:
+            raise HTTPException(status_code=503, detail="storage unavailable")
+        return storage.storage_report(database.conn, dd)
+
+    class StorageCleanIn(BaseModel):
+        dry_run: bool = False
+
+    @app.post("/api/storage/clean")
+    @locked
+    def storage_clean(r: StorageCleanIn = Body(...),
+                      x_init_data: str = Header(default="", alias="X-Init-Data")):
+        """Owner-only, idempotent cleanup of orphans + old restore-safety files.
+
+        Identity-gated (like user management), NOT behind the access grant, so
+        the owner can tidy disk state even while their own grant is locked.
+        """
+        from app.core import storage
+        owner = _require_owner(x_init_data)
+        dd = _storage_data_dir()
+        if dd is None:
+            raise HTTPException(status_code=503, detail="storage unavailable")
+        res = storage.clean_storage(database.conn, dd, dry_run=r.dry_run)
+        if not r.dry_run:
+            database.audit("storage.clean", target=str(res["removed_count"]), user_id=owner)
+        return res
+
     # -- audit ------------------------------------------------------------
     @app.get("/api/audit", dependencies=[Depends(auth_dep)])
     def audit_log(limit: int = Query(100, ge=1, le=500)):

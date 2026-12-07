@@ -510,9 +510,18 @@ function tgvRenderBackup(d) {
     '<div class="toolbar"><button type="button" data-opensettings>Настройки</button></div></div>' +
     '<div class="card" style="margin:8px 0"><b>Последние операции</b>' +
     '<div id="auditList" class="mstats">…</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Хранилище</b>' +
+    '<div class="mstats">Кэши медиа, кадры, служебные копии. Очистка удаляет ' +
+    'только осиротевшие файлы (без пользователя данных, без оригиналов).</div>' +
+    '<div id="storageInfo" class="mstats" style="margin:6px 0">Загрузка…</div>' +
+    '<div class="toolbar">' +
+    '<button type="button" class="ghost" data-storageclean="preview">Проверить</button>' +
+    '<button type="button" class="ghost" data-storageclean="run">Очистить</button>' +
+    '</div></div>' +
     '<div class="card" style="margin:8px 0"><b>Куда сохраняются</b>' +
     '<div class="mstats">' + tgvEsc(d.backup_dir) + '</div>' + disk + '</div>';
   tgvLoadAudit();
+  tgvLoadStorage();
 }
 // -- backup restore plan (C3) -----------------------------------------------
 function tgvRestore(path) {
@@ -631,6 +640,58 @@ function tgvLoadAudit() {
   }).catch(function () {
     el.innerHTML = '<div class="mstats">Не удалось загрузить журнал</div>';
   });
+}
+
+// -- storage: disk diagnostics + safe cleanup (3.7.6 §9) -----------------
+function tgvRenderStorageInfo(d) {
+  if (!d) return;
+  var row = function (name, o) {
+    var orphan = (o && o.orphan_count) ? ' · <span style="color:var(--warn,#b26a00)">' + o.orphan_count + ' осирот.</span>' : '';
+    return '<div class="mstats">' + tgvEsc(name) + ': ' + tgvSize(o ? o.bytes : 0) +
+      (o && o.count != null ? ' · ' + o.count + ' фай.' : '') + orphan + '</div>';
+  };
+  var parts = [];
+  if (isFinite(d.db_bytes)) parts.push(row('База данных', { bytes: d.db_bytes }));
+  parts.push(row('Кэши медиа', d.media_cache));
+  parts.push(row('Кадры', d.frames));
+  if (d.restore_safety) {
+    parts.push('<div class="mstats">Служебные копии: ' + tgvSize(d.restore_safety.bytes) +
+      ' · ' + d.restore_safety.count + ' · можно очистить ' + d.restore_safety.prunable_count +
+      ' (хранится ' + d.restore_safety.keep + ')</div>');
+  }
+  if (d.disk_free != null && isFinite(d.disk_free) && d.disk_free >= 0) {
+    parts.push('<div class="mstats">Свободно: ' + tgvSize(d.disk_free) +
+      (d.disk_total != null && isFinite(d.disk_total) && d.disk_total > 0 ? ' из ' + tgvSize(d.disk_total) : '') + '</div>');
+  }
+  document.getElementById('storageInfo').innerHTML = parts.join('');
+}
+
+function tgvLoadStorage() {
+  var el = document.getElementById('storageInfo');
+  if (!el) return;
+  api('/api/storage').then(tgvRenderStorageInfo).catch(function () {
+    el.innerHTML = '<div class="mstats">Хранилище недоступно</div>';
+  });
+}
+
+function tgvStorageClean(mode) {
+  // mode: 'preview' (dry-run) or 'run' (actually clean). Both owner-only.
+  api('/api/storage/clean', 'POST', { dry_run: mode === 'preview' })
+    .then(function (r) {
+      var n = r.removed_count || 0;
+      if (mode === 'preview') {
+        tgvToast(n ? 'Можно освободить: ' + n + ' файл(ов) (кэш/кадры/служебные)' : 'Очищать нечего',
+          n ? undefined : undefined);
+        tgvLoadStorage();
+      } else if (!window.confirm('Удалить ' + n + ' осиротевших фай(ов)? Это действие необратимо.')) {
+        return;
+      } else {
+        tgvToast(n ? 'Освобождено: ' + n + ' фай(ов)' : 'Уже чисто');
+        tgvLoadStorage();
+      }
+    }).catch(function (e) {
+      tgvToast('Ошибка: ' + e.message, 'error');
+    });
 }
 
 // -- rules editor ----------------------------------------------------------
@@ -1064,6 +1125,9 @@ document.addEventListener('click', function (ev) {
     }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
     return;
   }
+
+  var stg = ev.target.closest('[data-storageclean]');
+  if (stg) { tgvStorageClean(stg.dataset.storageclean); return; }
 
   var restore = ev.target.closest('[data-restore]');
   if (restore) { tgvRestore(restore.dataset.restore); return; }

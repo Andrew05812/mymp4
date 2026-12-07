@@ -48,7 +48,7 @@
   function _showMediaIcon(imgEl) {
     imgEl.style.display = 'none';
     var ph = imgEl.parentElement && imgEl.parentElement.querySelector('.ph');
-    if (ph) ph.style.display = 'flex';
+    if (ph) { ph.style.display = 'flex'; ph.classList.add('unavailable'); }
   }
   function loadMedia(postId, pos, imgEl) {
     var key = postId + ':' + (pos || 1);

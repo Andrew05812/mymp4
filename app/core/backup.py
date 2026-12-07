@@ -122,6 +122,13 @@ def restore_plan(database, backup_path: str) -> dict:
         b = sqlite3.connect(str(d))
         cur.backup(b); b.close(); cur.close()
         safety = str(d)
+        # Keep restore-safety snapshots bounded (3.7.6 §9): prune all but the
+        # newest few so a long-lived server does not accumulate them forever.
+        try:
+            from app.core import storage as _storage
+            _storage.prune_restore_safety(DATA_DIR)
+        except Exception:  # pruning is best-effort; never fail the restore plan
+            pass
     except Exception as exc:
         return {"ok": False, "error": f"safety backup failed: {exc}"}
     return {

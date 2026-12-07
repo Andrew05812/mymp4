@@ -83,6 +83,10 @@ p2_xiface_local.json
 .qa371_fixture.log
 .initdata.txt
 
+# QA 3.7.6 fixture scratch (evidence lives under docs/qa/3.7.6/)
+.qa376/
+.qa376_fixture.log
+
 # QA 3.7.2 runtime artifacts (evidence committed under docs/qa/3.7.2/)
 .qa372/
 .qa372.log

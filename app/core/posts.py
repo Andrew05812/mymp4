@@ -272,12 +272,17 @@ class PostStore:
         if kind:
             where.append("p.kind=?"); args.append(kind)
         if q:
-            where.append("(p.caption LIKE ? OR p.origin_msg_id = ?)")
-            args.append(f"%{q}%")
-            try:
+            # Numeric q also matches the original Telegram message id; a text
+            # q only searches the caption. The origin_msg_id placeholder is
+            # added (and its arg bound) only for the numeric case so the bound
+            # parameter count always matches the placeholders.
+            if q.lstrip("-").isdigit():
+                where.append("(p.caption LIKE ? OR p.origin_msg_id = ?)")
+                args.append(f"%{q}%")
                 args.append(int(q))
-            except (ValueError, TypeError):
-                pass
+            else:
+                where.append("p.caption LIKE ?")
+                args.append(f"%{q}%")
         sql = ("SELECT p.* FROM posts p WHERE " + " AND ".join(where) +
                " ORDER BY p.ts DESC LIMIT ? OFFSET ?")
         args += [limit, offset]
