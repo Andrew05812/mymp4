@@ -42,6 +42,21 @@ def test_password_never_plaintext(acc):
     assert a._stored_hash()
 
 
+def test_unicode_and_whitespace_password_roundtrip(acc):
+    # §4.2: Cyrillic + mixed + special chars + spaces round-trip EXACTLY. The
+    # frontend passes the raw value (no trim); the backend hashes the exact
+    # string, so leading/trailing whitespace is significant (no normalization).
+    a, _ = acc
+    pwd = "Пароль «с кириллицей» !@# $ %^&*   "
+    a.set_password(pwd)
+    assert a.verify(1, pwd, now=1000.0)["status"] == "granted"
+    # a trimmed / altered variant must NOT be accepted
+    assert a.verify(1, pwd.rstrip(), now=1000.0)["status"] != "granted"
+    assert a.verify(1, pwd[: len(pwd) - 1], now=1000.0)["status"] != "granted"
+    # still hashed, never stored in plaintext
+    assert pwd not in a._stored_hash()
+
+
 def test_verify_correct_grants_7_days(acc):
     a, _ = acc
     r = a.verify(1, PWD, now=1000.0)

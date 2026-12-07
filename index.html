@@ -304,6 +304,24 @@ padding:10px;margin:8px 0;cursor:pointer;position:relative;min-width:0}
 .account .ainfo span{font-size:12px;color:var(--hint)}
 .account .aacts{display:flex;gap:6px}
 .account .aacts button{min-height:40px;padding:6px 10px;font-size:13px}
+/* Access management (3.7.5) */
+.asrc,.aadd{background:var(--sec);border:1px solid var(--line);border-radius:10px;color:var(--txt);padding:10px 12px;font-size:14px;min-width:0}
+.asrc{flex:1 1 100%}
+.aadd{flex:1 1 140px}
+.accrow{display:flex;align-items:center;gap:10px;background:var(--sec);border-radius:var(--radius);padding:12px;margin:8px 0}
+.accrow .aic{width:40px;height:40px;border-radius:50%;background:color-mix(in srgb,var(--accent) 15%,transparent);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;flex:0 0 auto}
+.accrow .ainfo{flex:1;min-width:0}
+.accrow .ainfo b{font-size:15px;display:block;overflow-wrap:anywhere}
+.accrow .ainfo .ameta{font-size:12px;color:var(--hint);overflow-wrap:anywhere}
+.accrow .aacts{display:flex;gap:6px;flex:0 0 auto}
+.accrow .aacts button{min-height:40px;padding:6px 10px;font-size:13px}
+.abadge{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:20px;margin-top:3px}
+.abadge.owner{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
+.abadge.allowed{background:color-mix(in srgb,#2fa96b 18%,transparent);color:#2fa96b}
+.abadge.awaiting_first_login{background:color-mix(in srgb,var(--hint) 20%,transparent);color:var(--hint)}
+.abadge.blocked{background:color-mix(in srgb,#e0a52a 22%,transparent);color:#b8860b}
+.abadge.revoked,.badge.not_allowed{background:color-mix(in srgb,#e05252 16%,transparent);color:#e05252}
+@media (max-width:560px){.accrow{flex-wrap:wrap}.accrow .aacts{width:100%;justify-content:flex-end}}
 
 /* Auth screen (password gate) */
 #authScreen{position:fixed;inset:0;z-index:300;background:var(--bg);display:none;flex-direction:column;
@@ -324,6 +342,7 @@ padding:10px;margin:8px 0;cursor:pointer;position:relative;min-width:0}
 </head>
 <body>
 <div class="tgv-banner" id="offlineBanner" role="status"><span>Нет сети</span><button type="button" id="btnOfflineRetry">Повторить</button></div>
+<div class="tgv-banner tgv-banner-warn" id="ffmpegBanner" role="alert"><span>⚠ FFmpeg не установлен — превью кадров видео недоступны. Все остальные функции работают. Установите <code>ffmpeg</code> + <code>ffprobe</code> на сервере для полного функционала.</span></div>
 <div class="appbar">
   <div class="logo"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5v14l11-7-11-7Z" fill="currentColor"/></svg></div>
   <div class="titles"><h1>mymp4</h1><div class="sub" id="connSub">подключение…</div></div>
@@ -411,6 +430,7 @@ padding:10px;margin:8px 0;cursor:pointer;position:relative;min-width:0}
   <button type="button" id="tab-rules" data-tab="rules" role="tab" aria-selected="false" aria-controls="ops-rules"><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h14"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="7" cy="18" r="2"/></svg></span>Правила</button>
   <button type="button" id="tab-backup" data-tab="backup" role="tab" aria-selected="false" aria-controls="ops-backup"><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></span>Резерв</button>
   <button type="button" id="tab-accounts" data-tab="accounts" role="tab" aria-selected="false" aria-controls="ops-accounts"><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg></span>Аккаунты</button>
+  <button type="button" id="tab-access" data-tab="access" role="tab" aria-selected="false" aria-controls="ops-access" hidden><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 8.5 8 11 4.6-2.5 8-6 8-11V5z"/><path d="m9 12 2 2 4-4"/></svg></span>Доступ</button>
 </nav>
 <div id="ops-queue" role="tabpanel" aria-labelledby="tab-queue" hidden></div>
 <div id="ops-history" role="tabpanel" aria-labelledby="tab-history" hidden></div>
@@ -424,6 +444,18 @@ padding:10px;margin:8px 0;cursor:pointer;position:relative;min-width:0}
   </div>
   <div id="accList"></div>
   <p style="font-size:12px;color:var(--hint);margin:10px 2px">Источники можно привязать к аккаунту в карточке источника. Удаление аккаунта переназначает его источники на основной.</p>
+</div>
+
+<div id="ops-access" role="tabpanel" aria-labelledby="tab-access" hidden>
+  <div class="listbar" style="margin-top:8px">
+    <input type="search" id="accessSearch" placeholder="Поиск: ID, имя, @username" class="asrc" aria-label="Поиск пользователей">
+  </div>
+  <div class="listbar">
+    <input type="text" id="accessAddId" placeholder="Telegram ID пользователя" inputmode="numeric" class="aadd" aria-label="Telegram ID">
+    <button type="button" class="btn" id="accessAddBtn">Разрешить</button>
+  </div>
+  <div id="accessList"></div>
+  <p style="font-size:12px;color:var(--hint);margin:10px 2px">Вы (владелец) всегда имеете доступ. Другие пользователи разрешаются по Telegram ID и входят по общему паролю (доступ на 7 дней). Отзыв сразу блокирует доступ; повторное разрешение требует повторного входа.</p>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -865,6 +897,11 @@ function hideOffline() {
   if (b) b.classList.remove('show');
 }
 
+function setFfmpegBanner(show) {
+  const b = document.getElementById('ffmpegBanner');
+  if (b) b.classList.toggle('show', !!show);
+}
+
 async function load() {
   const seq = ++loadSeq;
   if (!lastOk) showSkeleton();
@@ -876,6 +913,7 @@ async function load() {
     S.paused = await loadPauses();
     window.tgvState = S;
     setConn(d.telegram !== false, d.telegram === false ? 'нет связи' : 'онлайн');
+    setFfmpegBanner(d.ffmpeg_available === false);
     lastOk = Date.now();
     render();
     hideOffline();
@@ -1299,17 +1337,29 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.4.10"></script>
+<script src="/static/ui-ops.js?v=3.7.5"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
-  <div class="alogin">
+  <div class="alogin" id="verifyForm">
     <h2>Доступ к mymp4</h2>
     <p>Введите пароль администратора</p>
     <input type="password" id="authPwd" placeholder="Пароль" autocomplete="current-password" aria-label="Пароль">
     <button type="button" class="btn asubmit" id="authSubmit">Войти</button>
     <div class="aerr" id="authErr" aria-live="polite"></div>
     <div class="alock" id="authLock" aria-live="polite"></div>
+  </div>
+  <div class="alogin" id="bootForm" style="display:none">
+    <h2>Начальная настройка</h2>
+    <p>Задайте общий пароль доступа (минимум 8 символов). Он хранится в виде хеша.</p>
+    <input type="password" id="bootPwd" placeholder="Новый пароль" autocomplete="new-password" aria-label="Новый пароль">
+    <input type="password" id="bootPwd2" placeholder="Повторите пароль" autocomplete="new-password" aria-label="Повторите пароль">
+    <button type="button" class="btn asubmit" id="bootSubmit">Установить пароль</button>
+    <div class="aerr" id="bootErr" aria-live="polite"></div>
+  </div>
+  <div class="alogin" id="noticeForm" style="display:none">
+    <h2>Доступ ограничен</h2>
+    <p id="noticeMsg">Пароль доступа ещё не задан. Обратитесь к владельцу.</p>
   </div>
 </div>
 
@@ -1335,6 +1385,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.7.1"></script>
+<script src="/static/ui-posts.js?v=3.7.5"></script>
 </body>
 </html>

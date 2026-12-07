@@ -85,7 +85,9 @@ cache = sources.SourceCache(ttl=300.0)
 avatar_cache = AvatarCache(config.DATA_DIR, max_concurrent=3)
 post_store = PostStore(db_conn)
 post_capture = PostCapture(post_store)
-access = Access(db_conn)
+# 3.7.5: the owner (OWNER_ID) is implicit in the allow-list; when set, every
+# other user must have an allowed_users row to pass the password gate.
+access = Access(db_conn, owner_id=OWNER_ID)
 account_store = AccountStore(db_conn)
 _refresh_lock = asyncio.Lock()
 

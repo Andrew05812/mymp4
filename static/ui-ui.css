@@ -61,6 +61,8 @@
 .tgv-banner.show{display:flex}
 .tgv-banner button{margin-left:auto;background:var(--dest);color:#fff;min-height:34px;
   padding:4px 12px;font-size:13px}
+.tgv-banner-warn{background:color-mix(in srgb,#e0a52a 20%,var(--bg));color:#8a6508}
+.tgv-banner-warn code{font-family:var(--mono,monospace);font-size:12px;background:color-mix(in srgb,#e0a52a 14%,transparent);padding:1px 4px;border-radius:4px}
 
 /* ---- focus + reduced motion --------------------------------------- */
 button:focus-visible,select:focus-visible,input:focus-visible,[data-sel]:focus-visible,

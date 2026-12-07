@@ -403,8 +403,14 @@ def build_fixture(workdir: Path):
     return conn, database, pause_store, backups
 
 
-def make_app(workdir: Path, *, backup_dir: Path | None = None):
-    """Build the real FastAPI app around a fresh fixture database."""
+def make_app(workdir: Path, *, auth_required: bool = False,
+             owner_id: int | None = None, backup_dir: Path | None = None):
+    """Build the real FastAPI app around a fresh fixture database.
+
+    ``auth_required`` / ``owner_id`` (3.7.5) let the E2E exercise the hardened
+    release profile (password gate + allow-list + owner identity). Defaults keep
+    the long-standing auth-off behavior used by the earlier E2E suites.
+    """
     conn, database, pause_store, backups = build_fixture(workdir)
 
     from app.core import backup as backup_mod
@@ -445,7 +451,7 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
     from app.core.password_auth import Access
     from app.core.posts import PostStore
     post_store = PostStore(conn)
-    access = Access(conn)
+    access = Access(conn, owner_id=owner_id)
     account_store = AccountStore(conn)
     seed_posts(post_store, conn)
     frame_dir = workdir / "frames"
@@ -479,7 +485,8 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
         cache.set(items)
         return len(items)
 
-    app = build_app(database=database, auth=TelegramAuth(FIXTURE_TOKEN, OWNER_ID),
+    app = build_app(database=database, auth=TelegramAuth(FIXTURE_TOKEN, OWNER_ID,
+                     enforce_owner=not auth_required),
                      tg_client=client, root_dir=ROOT, source_cache=cache,
                      refresher=fixture_refresher, avatar_cache=None, events=events, queue=queue,
                      pause_store=pause_store, rule_resolver=rules,
@@ -487,7 +494,7 @@ def make_app(workdir: Path, *, backup_dir: Path | None = None):
                      post_store=post_store, access=access,
                      account_store=account_store, account_manager=account_manager,
                      frame_dir=frame_dir,
-                     auth_required=False)
+                     auth_required=auth_required)
 
     # QA-only: simulate an incoming Telegram message and drive it through the
     # REAL PostCapture (the isolated-transport boundary). Production has no such
@@ -542,12 +549,14 @@ def main() -> None:
     parser.add_argument("--workdir",
                         default=str(Path(tempfile.gettempdir()) / "qa-fixture"))
     parser.add_argument("--print-initdata", action="store_true")
+    parser.add_argument("--auth", action="store_true",
+                        help="run with the hardened profile (AUTH_REQUIRED, allow-list)")
     args = parser.parse_args()
     if args.print_initdata:
         print(init_data())
         return
     import uvicorn
-    app = make_app(Path(args.workdir))
+    app = make_app(Path(args.workdir), auth_required=args.auth, owner_id=OWNER_ID if args.auth else None)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

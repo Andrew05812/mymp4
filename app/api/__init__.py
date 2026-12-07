@@ -76,6 +76,7 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
 
     @app.get("/api/state", dependencies=[Depends(auth_dep)])
     async def state():
+        from app.core import frames as _frames
         # Refresh the dialog cache on demand so both bots always see the same,
         # current source list (not 0 sources just because the cache is cold).
         if source_cache is not None and refresher is not None and source_cache.is_stale():
@@ -112,7 +113,11 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                           "members": None, "category_id": meta.get("category_id"),
                           "archived": cid in archived,
                           "account_id": meta.get("account_id"), "live": False})
-        return {"categories": cats, "sources": items}
+        return {"categories": cats, "sources": items,
+                # 3.7.5 §9: FFmpeg is a documented prerequisite for video frames.
+                # Surfaced here so the Mini App can show a visible warning when
+                # it's missing (frame thumbnails unavailable; everything else works).
+                "ffmpeg_available": _frames.find_ffmpeg() is not None}
 
     def _find_category_by_name(name: str, exclude_id: int | None = None) -> dict | None:
         """Case/space-insensitive lookup; duplicate names make UI selectors

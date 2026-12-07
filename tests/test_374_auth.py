@@ -106,6 +106,14 @@ def _db(data: Path):
     return sqlite3.connect(str(data / "data.db"), timeout=30)
 
 
+def _allow(ot: str, user_id: int) -> None:
+    """Owner adds user_id to the allow-list (3.7.5). A user who is not in the
+    list cannot even attempt the password gate, so every multi-user scenario
+    first authorizes the user explicitly."""
+    code, j = _req("/api/access/users", ot, {"user_id": user_id})
+    assert code == 200 and j["ok"], (code, j)
+
+
 # -- bootstrap --------------------------------------------------------------
 def test_bootstrap_and_reset_via_api(app):
     p, data = app
@@ -157,6 +165,7 @@ def test_revoke_and_reauth_via_api(app):
     p, data = app
     ot, bt = _initdata(OWNER), _initdata(USER_B)
     _req("/api/auth/set-password", ot, {"password": "shared-pw-1234"})
+    _allow(ot, USER_B)  # 3.7.5: B must be in the allow-list to use the password
     assert _req("/api/auth/verify", ot, {"password": "shared-pw-1234"})[1]["ok"]
     assert _req("/api/auth/verify", bt, {"password": "shared-pw-1234"})[1]["ok"]
     assert _req("/api/state", bt)[0] == 200  # B has access
@@ -184,7 +193,9 @@ def test_seven_day_grant(app):
 # -- concurrency (atomic fails counting) ------------------------------------
 def test_concurrent_wrong_attempts_are_atomic(app):
     p, data = app
-    _req("/api/auth/set-password", _initdata(OWNER), {"password": "real-pw-12345"})
+    ot = _initdata(OWNER)
+    _req("/api/auth/set-password", ot, {"password": "real-pw-12345"})
+    _allow(ot, USER_C)  # 3.7.5: C must be allowed for its attempts to reach lockout
     N = 30
     ct = _initdata(USER_C)
 

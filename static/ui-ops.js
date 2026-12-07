@@ -855,6 +855,11 @@ var TGV_PANES = {
   // loader delegates to it when present.
   accounts: { title: 'Аккаунты', path: null, render: function (el) {
     if (window.tgvPosts && tgvPosts.loadAccounts) tgvPosts.loadAccounts();
+  } },
+  // 3.7.5: access (allow-list) management. Owner-only; rendered by tgvPosts
+  // (loaded later), same delegation pattern as the accounts pane above.
+  access: { title: 'Доступ', path: null, render: function (el) {
+    if (window.tgvPosts && tgvPosts.loadAccess) tgvPosts.loadAccess();
   } }
 };
 

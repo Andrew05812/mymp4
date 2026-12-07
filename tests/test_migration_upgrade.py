@@ -1,18 +1,20 @@
-"""3.7.3 -> 3.7.4 — production upgrade path: v6 -> v8 migration + WAL backup/restore.
+"""3.7.3 -> 3.7.5 — production upgrade path: v6 -> v9 migration + WAL backup/restore.
 
 The GMKtec production DB is on **schema v6** (3.5.8) with real data
-(7 sources, ~552 queue, ~1744 events, ~512 sent). Upgrading to the current code
-runs the v7 + v8 migrations (the content layer + media metadata), both additive.
+(7 sources, ~552 queue, ~1744 events, ~512 sent, plus the settings/audit/pause
+tables). Upgrading to the current code runs the v7 + v8 + v9 migrations (content
+layer + media metadata + allow-list), all additive.
 
-This test builds a *faithful* v6 database (same DDL the migrations use, same
-scale of real data, **varied queue states**), then proves the upgrade is
-lossless and safe:
-  1. schema_version=8, every new table/column exists;
-  2. **FULL content comparison** — every pre-existing row in every table, byte
-     for byte (not just counts or the first N rows);
-  3. ``PRAGMA foreign_key_check`` is clean (no orphaned rows created by migration);
-  4. **idempotency** — re-opening the migrated DB changes nothing and errors on
-     nothing (safe to restart / re-run);
+3.7.5 strengthens this to cover **every** pre-migration user table (not just the
+5 hot ones) and to compare **every pre-existing column** of **every pre-existing
+row**, byte for byte — proving the migration is lossless and never alters or
+drops existing data.
+
+Proven:
+  1. schema_version=9, every new table/column exists;
+  2. FULL content comparison across ALL user tables + pre-existing columns;
+  3. ``PRAGMA foreign_key_check`` clean (no orphans introduced by migration);
+  4. **idempotency** — re-opening the migrated DB changes nothing;
   5. the migrated DB is functional through real code paths;
   6. a WAL-aware online backup restores to a consistent, data-equal, FK-clean file.
 
@@ -30,30 +32,44 @@ from app.core.accounts import AccountStore
 from app.core.db import Database
 from app.core.posts import PostStore
 
-# The exact v6 column set per table (the v7/v8 migrations ADD columns, so a
-# `SELECT *` before vs after would differ in width; we compare these explicit
-# pre-existing columns to prove no pre-existing data was altered).
-V6_COLS = {
-    "queue": ("source_id, tg_msg_id, media_type, detected_at, enqueued_at, status,"
-              " destination, idempotency, operation_id, delivered_msg_id"),
-    "events": "ts, etype, source_id, tg_msg_id, status",
-    "sources": "channel_id, category_id",
-    "sent": "chat_id, msg_id",
-    "categories": "id, name, topic_id, min_seconds",
-}
+
+# ---------------------------------------------------------------------------
+# v6 database synthesis (faithful 3.5.8-era schema + production-scale data)
+# ---------------------------------------------------------------------------
+def _user_tables(conn) -> list:
+    """Every user table (excludes sqlite_* bookkeeping)."""
+    return [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
 
 
-def _snapshot(conn) -> dict:
-    """Full row-by-row snapshot of every user table (ordered by rowid)."""
+def _cols(conn, table) -> list:
+    return [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')]
+
+
+def _colmap(conn) -> dict:
+    """{table: [columns]} for every user table, captured at a point in time."""
+    return {t: _cols(conn, t) for t in _user_tables(conn)}
+
+
+def _snapshot(conn, colmap: dict) -> dict:
+    """Full row-by-row snapshot of every table, using its PRE-migration columns
+    (so the comparison is width-stable even where a migration adds columns).
+    The single ``schema_version`` meta row is excluded — it is the migration's
+    own bookkeeping and is expected to change."""
     snap = {}
-    for table, cols in V6_COLS.items():
-        rows = conn.execute(f"SELECT {cols} FROM {table} ORDER BY rowid").fetchall()
-        snap[table] = [tuple(r) for r in rows]
+    for t, cols in colmap.items():
+        cols_sql = ", ".join('"%s"' % c for c in cols)
+        rows = conn.execute(f'SELECT {cols_sql} FROM "{t}" ORDER BY rowid').fetchall()
+        if t == "meta":
+            rows = [r for r in rows if r[0] != "schema_version"]
+        snap[t] = [tuple(r) for r in rows]
     return snap
 
 
-def _build_v6_db(path) -> dict:
-    """Build a faithful 3.5.8-era (schema v6) DB with production-scale, varied data."""
+def _build_v6_db(path) -> tuple:
+    """Build a faithful 3.5.8-era (schema v6) DB with production-scale, varied
+    data across ALL user tables. Returns (colmap, before_snapshot)."""
     if path.exists():
         path.unlink()
     conn = sqlite3.connect(str(path))
@@ -99,38 +115,83 @@ def _build_v6_db(path) -> dict:
             "INSERT INTO events(ts,etype,source_id,tg_msg_id,status) VALUES (?,?,?,?,?)",
             (now - 5000 + i, "video.enqueued" if i % 2 else "video.forwarded",
              src_ids[i % 7], 700000 + i, "ok"))
+
+    # ---- the remaining v6 tables (settings / pause / audit / archived) ----
+    for i, cid in enumerate(src_ids[:3]):
+        conn.execute(
+            "INSERT INTO source_settings(source_id,allow_video,allow_video_note,"
+            "allow_animation,allow_photo,allow_document,allow_album,min_duration,"
+            "max_duration,include_keywords,exclude_keywords,keyword_mode,"
+            "caption_mode,caption_template,inherit_rules) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (cid, 1, 0, 1, 0, 0, 1, 5, 600, "trailer,official",
+             "ad", "any", "keep", None, 1 if i % 2 else 0))
+    for cid in (1, 2):
+        conn.execute(
+            "INSERT INTO category_settings(category_id,allow_video,allow_video_note,"
+            "allow_animation,allow_photo,allow_document,allow_album,min_duration,"
+            "max_duration,include_keywords,exclude_keywords,keyword_mode,"
+            "caption_mode,caption_template,inherit_rules) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (cid, 1, 0, 0, 1, 0, 1, 0, None, "promo", "news", "any",
+             "keep", None, 1))
+    for k, v in [("notify_enabled", "1"), ("notify_interval", "3600"),
+                 ("theme", "dark"), ("last_full_sync", str(int(now - 3600)))]:
+        conn.execute("INSERT INTO settings(key,value) VALUES (?,?)", (k, v))
+    conn.execute(
+        "INSERT INTO source_pause(source_id,paused_at,resume_at,reason) VALUES (?,?,?,?)",
+        (src_ids[5], now - 1800, None, "manual"))
+    for i, act in enumerate(("source.pause", "queue.retry")):
+        conn.execute(
+            "INSERT INTO admin_audit(ts,action,target,user_id,detail) VALUES (?,?,?,?,?)",
+            (now - 3600 + i, act, str(src_ids[i]), 99, f"detail-{i}"))
+    conn.execute("INSERT INTO archived(channel_id,archived_at) VALUES (?,?)",
+                 (src_ids[6], int(now - 7200)))
     conn.commit()
-    before = _snapshot(conn)
+
+    colmap = _colmap(conn)
+    before = _snapshot(conn, colmap)
     conn.close()
-    return before
+    return colmap, before
 
 
-def test_v6_to_v8_upgrade_preserves_all_data(tmp_path):
+# ---------------------------------------------------------------------------
+# Upgrade path: v6 -> v9
+# ---------------------------------------------------------------------------
+def test_v6_to_v9_upgrade_preserves_all_data(tmp_path):
     dbfile = tmp_path / "prod_v6.db"
-    before = _build_v6_db(dbfile)
+    colmap, before = _build_v6_db(dbfile)
+
+    # Every v6 user table must be present in the synthesized baseline.
+    for t in ("categories", "sources", "sent", "meta", "archived", "events",
+              "queue", "source_settings", "category_settings", "settings",
+              "source_pause", "admin_audit"):
+        assert t in colmap, f"v6 baseline missing table {t}"
 
     conn = sqlite3.connect(str(dbfile))
-    db = Database(conn)  # runs v7 + v8
+    db = Database(conn)  # runs v7 + v8 + v9
 
     # 1) version bumped to current
-    assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "8"
+    assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
 
-    # 2) all new content-layer tables exist
+    # 2) all new content-layer + allow-list tables exist
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for t in ("posts", "post_items", "access", "access_attempts", "accounts"):
+    for t in ("posts", "post_items", "access", "access_attempts", "accounts",
+              "allowed_users"):
         assert t in tables, f"table {t} missing after migration"
 
     # 3) new columns present (v7 on queue/sources, v8 on post_items/accounts)
     def cols(t):
-        return {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}
+        return {r[1] for r in conn.execute(f'PRAGMA table_info("{t}")')}
     assert {"account_id", "post_id", "deleted_at"} <= cols("queue")
     assert "account_id" in cols("sources")
     assert {"file_id", "file_name", "file_size"} <= cols("post_items")
     assert {"is_primary", "last_error", "last_connected"} <= cols("accounts")
 
-    # 4) FULL content preservation: every pre-existing row, every column, identical
-    after = _snapshot(conn)
-    for table in V6_COLS:
+    # 4) FULL content preservation: EVERY table, EVERY pre-existing column,
+    #    every row identical (schema_version row excluded as bookkeeping).
+    after = _snapshot(conn, colmap)
+    for table in colmap:
         assert after[table] == before[table], (
             f"table {table}: {len(before[table])} pre-existing rows, "
             f"migration altered/dropped data "
@@ -141,11 +202,11 @@ def test_v6_to_v8_upgrade_preserves_all_data(tmp_path):
     assert fk == [], f"foreign key violations after migration: {fk[:5]}"
 
     # 6) IDEMPOTENCY: re-opening the migrated DB is a no-op (safe to restart)
-    v8_snapshot = _snapshot(conn)
+    v9_snapshot = _snapshot(conn, colmap)
     conn2 = sqlite3.connect(str(dbfile))
-    Database(conn2)  # re-run migrations on an already-v8 DB
-    assert conn2.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "8"
-    assert _snapshot(conn2) == v8_snapshot, "re-opening the migrated DB changed data"
+    Database(conn2)  # re-run migrations on an already-v9 DB
+    assert conn2.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
+    assert _snapshot(conn2, colmap) == v9_snapshot, "re-opening the migrated DB changed data"
     conn2.close()
 
     # 7) the migrated DB is FUNCTIONAL (real code paths work on it)
@@ -176,9 +237,9 @@ def test_v6_to_v8_upgrade_preserves_all_data(tmp_path):
 def test_wal_aware_backup_restore_integrity(tmp_path):
     """WAL-aware online backup -> restore to a new file -> integrity + equality + FK."""
     dbfile = tmp_path / "live.db"
-    before = _build_v6_db(dbfile)
+    colmap, before = _build_v6_db(dbfile)
     conn = sqlite3.connect(str(dbfile))
-    Database(conn)  # migrate to v8, keep it open (WAL mode, as in production)
+    Database(conn)  # migrate to v9, keep it open (WAL mode, as in production)
 
     # WAL-aware online backup via the official sqlite3 backup API (safe while the
     # source is open and in WAL mode -- no file copy of a live DB).
@@ -194,23 +255,21 @@ def test_wal_aware_backup_restore_integrity(tmp_path):
     assert bconn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     # consistent point-in-time snapshot: NOT the post-backup write...
     assert bconn.execute("SELECT value FROM meta WHERE key='post_backup_marker'").fetchone() is None
-    # ...all pre-existing data present and intact...
-    bsnap = {t: [tuple(r) for r in bconn.execute(
-        f"SELECT {c} FROM {t} ORDER BY rowid").fetchall()] for t, c in V6_COLS.items()}
-    for table in V6_COLS:
+    # ...all pre-existing data present and intact across EVERY table...
+    bsnap = _snapshot(bconn, colmap)
+    for table in colmap:
         assert bsnap[table] == before[table], f"backup lost/changed {table} data"
     # ...and FK-clean
     assert bconn.execute("PRAGMA foreign_key_check").fetchall() == []
     bconn.close()
 
-    # restore: open the backup through the app (idempotent, already v8) and confirm
+    # restore: open the backup through the app (idempotent, already v9) and confirm
     # it is fully usable + data-equal
     rconn = sqlite3.connect(str(backup_path))
-    Database(rconn)  # re-open through the app (idempotent, already v8)
-    for table in V6_COLS:
-        rs = [tuple(r) for r in rconn.execute(
-            f"SELECT {V6_COLS[table]} FROM {table} ORDER BY rowid").fetchall()]
-        assert rs == before[table], f"restored {table} differs from original"
-    assert rconn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "8"
+    Database(rconn)  # re-open through the app (idempotent, already v9)
+    rsnap = _snapshot(rconn, colmap)
+    for table in colmap:
+        assert rsnap[table] == before[table], f"restored {table} differs from original"
+    assert rconn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
     conn.close()
     rconn.close()

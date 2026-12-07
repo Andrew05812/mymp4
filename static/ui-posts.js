@@ -34,21 +34,76 @@
       });
     });
   }
+  // -- 3.7.5 private media: authorized fetch -> per-document Blob URL --------
+  // The media endpoints are now access-gated (valid initData + allow-list +
+  // grant). A plain <img src> can't send the auth header, so the browser loads
+  // each asset via fetch (with X-Init-Data) into an object URL. Each asset is
+  // fetched ONCE and cached here; the cache is capped and revoked on teardown
+  // so we never accumulate unbounded Blob URLs or re-download the same file.
+  var _mediaCache = new Map();   // "post:pos" -> { url, ok, settled, imgs:[] }
+  var _MEDIA_MAX = 200;
   function mediaUrl(postId, pos) {
-    // Real media for a post item (photo/document/animation) or its frame
-    // (video). Served by the API from the item's Telegram file_id. Returns a
-    // URL the browser can load directly; if it 404s (isolated transport / no
-    // real file) the <img onerror> falls back to the content-type icon.
     return '/api/posts/' + encodeURIComponent(postId) + '/media?pos=' + (pos || 1);
   }
-  // <img> that falls back to a decorative icon when the real media is absent.
-  // Wrapped in .mwrap so it occupies a single grid/flex cell.
+  function _showMediaIcon(imgEl) {
+    imgEl.style.display = 'none';
+    var ph = imgEl.parentElement && imgEl.parentElement.querySelector('.ph');
+    if (ph) ph.style.display = 'flex';
+  }
+  function loadMedia(postId, pos, imgEl) {
+    var key = postId + ':' + (pos || 1);
+    var e = _mediaCache.get(key);
+    if (e) {
+      e.imgs.push(imgEl);
+      if (e.settled) { if (e.ok) { imgEl.src = e.url; imgEl.style.display = 'block'; } else { _showMediaIcon(imgEl); } }
+      return e.promise;
+    }
+    e = { url: null, ok: false, settled: false, imgs: [imgEl] };
+    e.promise = fetch(mediaUrl(postId, pos), { headers: { 'X-Init-Data': initData() } })
+      .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.blob(); })
+      .then(function (b) {
+        e.url = URL.createObjectURL(b); e.ok = true; e.settled = true;
+        e.imgs.forEach(function (el) {
+          el.src = e.url; el.style.display = 'block';
+          var ph = el.parentElement && el.parentElement.querySelector('.ph');
+          if (ph) ph.style.display = 'none';
+        });
+      })
+      .catch(function () { e.ok = false; e.settled = true; e.imgs.forEach(_showMediaIcon); });
+    _mediaCache.set(key, e);
+    _trimMediaCache();
+    return e.promise;
+  }
+  function _trimMediaCache() {
+    if (_mediaCache.size <= _MEDIA_MAX) return;
+    var it = _mediaCache.keys();
+    while (_mediaCache.size > _MEDIA_MAX) {
+      var k = it.next().value; if (k === undefined) break;
+      var old = _mediaCache.get(k);
+      if (old && old.url) { try { URL.revokeObjectURL(old.url); } catch (x) { /* noop */ } }
+      _mediaCache.delete(k);
+    }
+  }
+  // Call after setting innerHTML that contains .mreal[data-post] images.
+  function hydrateMedia(container) {
+    if (!container) return;
+    container.querySelectorAll('img.mreal[data-post]').forEach(function (el) {
+      loadMedia(Number(el.getAttribute('data-post')),
+                Number(el.getAttribute('data-pos') || 1), el);
+    });
+  }
+  function revokeMedia() {
+    _mediaCache.forEach(function (e) { if (e.url) { try { URL.revokeObjectURL(e.url); } catch (x) { /* noop */ } } });
+    _mediaCache.clear();
+  }
+  // <img> placeholder for private media: the icon shows until the authorized
+  // fetch fills in a Blob URL (or stays if it fails / is absent).
   function mediaImg(post, pos, icon) {
     var i = esc(icon || '▪️');
     return '<div class="mwrap">' +
-      '<img class="mreal" loading="lazy" src="' + esc(mediaUrl(post.id, pos)) + '" alt="' + i + '" ' +
-      'onerror="this.remove();var n=this.parentElement.querySelector(\'.ph\');if(n)n.style.display=\'flex\'">' +
-      '<div class="ph" style="display:none">' + i + '</div>' +
+      '<img class="mreal" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '" ' +
+      'alt="' + i + '" style="display:none">' +
+      '<div class="ph" style="display:flex">' + i + '</div>' +
       '</div>';
   }
   function initData() {
@@ -125,6 +180,7 @@
       card.querySelector('[data-pmenu]').addEventListener('click', function (e) { e.stopPropagation(); openPostMenu(p.id, e.currentTarget); });
       box.appendChild(card);
     });
+    hydrateMedia(box);
     updateForwardBar();
   }
 
@@ -204,6 +260,7 @@
         '  <button type="button" class="btn plain" data-act="back">К источнику</button>' +
         '</div>';
       byId('previewModal').classList.add('open');
+      hydrateMedia(sheet);
       sheet.querySelector('[data-close]').onclick = closePreview;
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };
@@ -424,34 +481,134 @@
       .catch(function (e) { toast(e.message, 'error'); });
   }
 
+  // -- 3.7.5 access management (owner-only) ---------------------------------
+  function accessStateLabel(st) {
+    return ({ owner: 'Владелец', allowed: 'Доступен',
+              awaiting_first_login: 'Ожидает входа', blocked: 'Заблокирован',
+              revoked: 'Отозван', not_allowed: 'Не разрешён' }[st] || st);
+  }
+  function renderAccessUser(u) {
+    var name = u.name || u.username || ('ID ' + u.user_id);
+    var sub = [];
+    if (u.username) sub.push('@' + u.username);
+    sub.push('ID ' + u.user_id);
+    if (u.last_login_at) sub.push('вход: ' + fmtDate(u.last_login_at));
+    if (u.expires_at && u.state === 'allowed') sub.push('доступ до: ' + fmtDate(u.expires_at));
+    var acts = u.state === 'revoked'
+      ? '<button type="button" class="btn plain" data-ac="allow">Разрешить</button>'
+      : '<button type="button" class="btn plain" data-ac="revoke">Отозвать</button>';
+    var node = el('<div class="accrow" data-uid="' + u.user_id + '">' +
+      '<div class="aic">' + esc((name.charAt(0) || 'U').toUpperCase()) + '</div>' +
+      '<div class="ainfo"><b>' + esc(name) + '</b><div class="ameta">' + esc(sub.join(' · ')) + '</div>' +
+      '<span class="abadge ' + esc(u.state) + '">' + esc(accessStateLabel(u.state)) + '</span></div>' +
+      '<div class="aacts">' + acts + '</div></div>');
+    var rb = node.querySelector('[data-ac="revoke"]');
+    if (rb) rb.onclick = function () {
+      var reason = prompt('Причина отзыва (необязательно):'); if (reason === null) return;
+      api('/api/access/users/' + u.user_id + '/revoke', 'POST', { reason: reason || null })
+        .then(function () { toast('Доступ отозван'); loadAccess(); })
+        .catch(function (e) { toast(e.message, 'error'); });
+    };
+    var ab = node.querySelector('[data-ac="allow"]');
+    if (ab) ab.onclick = function () {
+      if (!confirm('Разрешить доступ пользователю ' + u.user_id + '? Ему придётся войти заново.')) return;
+      api('/api/access/users/' + u.user_id + '/allow', 'POST', {})
+        .then(function () { toast('Доступ разрешён'); loadAccess(); })
+        .catch(function (e) { toast(e.message, 'error'); });
+    };
+    return node;
+  }
+  var _accTimer = null;
+  function loadAccess() {
+    var box = byId('accessList'); if (!box) return;
+    var q = (byId('accessSearch') || {}).value || '';
+    box.innerHTML = '<div style="padding:16px;color:var(--hint)">Загрузка…</div>';
+    api('/api/access/users' + (q ? '?q=' + encodeURIComponent(q) : ''))
+      .then(function (j) {
+        box.innerHTML = '';
+        (j.users || []).forEach(function (u) { box.appendChild(renderAccessUser(u)); });
+        if (!(j.users || []).length) box.innerHTML = '<div style="padding:16px;color:var(--hint);text-align:center">Пока никто не разрешён</div>';
+      })
+      .catch(function (e) { box.innerHTML = '<div style="padding:16px;color:var(--hint)">' + esc(e.message) + '</div>'; });
+  }
+  function accessAdd() {
+    var input = byId('accessAddId'); if (!input) return;
+    var id = parseInt(input.value, 10);
+    if (!id || id <= 0) { toast('Введите числовой Telegram ID', 'error'); return; }
+    api('/api/access/users', 'POST', { user_id: id })
+      .then(function () { input.value = ''; toast('Пользователь разрешён'); loadAccess(); })
+      .catch(function (e) { toast(e.message, 'error'); });
+  }
+  function setAccessTabVisible(owner) {
+    var tab = byId('tab-access'); if (tab) tab.hidden = !owner;
+  }
+
   // -- auth gate -------------------------------------------------------------
   var authChecked = false;
+  function _showAuthForm(which) {
+    var scr = byId('authScreen'); if (!scr) return;
+    scr.classList.add('show');
+    ['verifyForm', 'bootForm', 'noticeForm'].forEach(function (id) {
+      var f = byId(id); if (f) f.style.display = (id === which) ? '' : 'none';
+    });
+  }
   function checkAuth() {
     if (authChecked) return Promise.resolve(true);
     return api('/api/auth/status').then(function (st) {
       authChecked = true;
-      if (!st.password_configured) return true;       // open access (no password)
+      setAccessTabVisible(!!st.is_owner);
+      // Open mode (gate off, no password): nothing to gate, just open.
+      if (!st.password_configured && !st.auth_required) return true;
+      // Gate on but no password set yet: the owner bootstraps it; others wait.
+      if (!st.password_configured) {
+        if (st.is_owner) { _showAuthForm('bootForm'); if (byId('bootPwd')) byId('bootPwd').focus(); }
+        else { byId('noticeMsg').textContent = 'Пароль доступа ещё не задан. Обратитесь к владельцу.'; _showAuthForm('noticeForm'); }
+        return false;
+      }
+      // Gate on + password set: authenticated users pass, others verify or are
+      // told they have no (or a revoked) access.
       if (st.authenticated) return true;
+      if (st.state === 'not_allowed' || st.state === 'revoked') {
+        byId('noticeMsg').textContent = st.state === 'revoked'
+          ? 'Доступ отозван. Обратитесь к владельцу.'
+          : 'Ваш Telegram не в списке доступа. Обратитесь к владельцу.';
+        _showAuthForm('noticeForm');
+        return false;
+      }
       showAuthScreen(st.locked, st.lockout_remaining);
       return false;
     }).catch(function (e) { authChecked = true; return true; /* no auth wired -> open */ });
   }
   function showAuthScreen(locked, remaining) {
-    var scr = byId('authScreen'); if (!scr) return;
-    scr.classList.add('show');
-    byId('authSubmit').disabled = locked;
-    if (locked && byId('authLock')) byId('authLock').textContent = 'Слишком много попыток. Повторите через ' + Math.ceil(remaining / 60) + ' мин.';
+    _showAuthForm('verifyForm');
+    if (byId('authSubmit')) byId('authSubmit').disabled = !!locked;
+    if (locked && byId('authLock')) byId('authLock').textContent = 'Слишком много попыток. Повторите через ' + Math.ceil((remaining || 0) / 60) + ' мин.';
     if (byId('authErr')) byId('authErr').textContent = '';
-    byId('authPwd').focus();
+    if (byId('authPwd')) byId('authPwd').focus();
   }
   function submitAuth() {
     var pwd = byId('authPwd').value;
-    var btn = byId('authSubmit'); btn.disabled = true;
+    var btn = byId('authSubmit'); if (btn) btn.disabled = true;
     api('/api/auth/verify', 'POST', { password: pwd }).then(function (r) {
       if (r.ok) { byId('authScreen').classList.remove('show'); byId('authPwd').value = ''; toast('Доступ выдан'); }
       else if (r.status === 'locked') { showAuthScreen(true, r.lockout_remaining); }
+      else if (r.status === 'not_authorized') { byId('noticeMsg').textContent = r.message || 'Ваш Telegram не в списке доступа.'; _showAuthForm('noticeForm'); }
       else { byId('authErr').textContent = 'Неверный пароль (' + r.remaining + ' попыток)'; }
-    }).catch(function (e) { byId('authErr').textContent = e.message; btn.disabled = false; });
+    }).catch(function (e) { byId('authErr').textContent = e.message; if (btn) btn.disabled = false; });
+  }
+  function submitBootstrap() {
+    var p1 = byId('bootPwd').value, p2 = byId('bootPwd2').value, btn = byId('bootSubmit');
+    if (p1.length < 8) { byId('bootErr').textContent = 'Пароль должен быть не короче 8 символов'; return; }
+    if (p1 !== p2) { byId('bootErr').textContent = 'Пароли не совпадают'; return; }
+    if (btn) btn.disabled = true;
+    api('/api/auth/set-password', 'POST', { password: p1 }).then(function () {
+      // Owner-gated creation succeeded; now authenticate to get a grant, open.
+      return api('/api/auth/verify', 'POST', { password: p1 }).then(function () {
+        byId('authScreen').classList.remove('show');
+        byId('bootPwd').value = ''; byId('bootPwd2').value = '';
+        toast('Пароль установлен, доступ выдан');
+      });
+    }).catch(function (e) { byId('bootErr').textContent = e.message; if (btn) btn.disabled = false; });
   }
 
   // -- source card "посты" button -------------------------------------------
@@ -488,6 +645,7 @@
     openPosts: openPosts, refreshPosts: refreshPosts, openPreview: openPreview,
     openEditor: openEditor, navigateToSource: navigateToSource, loadAccounts: loadAccounts,
     checkAuth: checkAuth, addAccount: addAccount,
+    loadAccess: loadAccess, accessAdd: accessAdd, setAccessTabVisible: setAccessTabVisible,
   };
 
   // -- boot ------------------------------------------------------------------
@@ -502,14 +660,33 @@
       var m = byId(id); if (m) m.addEventListener('click', function (e) { if (e.target === m) m.classList.remove('open'); });
     });
     if (byId('postsClose')) byId('postsClose').onclick = function () { byId('postsModal').classList.remove('open'); };
+    // 3.7.5: revoke all private-media Blob URLs when the posts view is torn
+    // down. A MutationObserver catches every close path (backdrop click AND the
+    // close button) so object URLs are released and never accumulate.
+    (function () {
+      var m = byId('postsModal'); if (!m) return;
+      var obs = new MutationObserver(function () {
+        if (!m.classList.contains('open')) revokeMedia();
+      });
+      obs.observe(m, { attributes: true, attributeFilter: ['class'] });
+    })();
     if (byId('forwardClose')) byId('forwardClose').onclick = closeForward;
     // accounts tab wiring
     var tabAcc = byId('tab-accounts');
     if (tabAcc) tabAcc.addEventListener('click', function () { loadAccounts(); });
     if (byId('btnAddAccount')) byId('btnAddAccount').addEventListener('click', addAccount);
+    // 3.7.5 access management wiring (owner-only tab)
+    if (byId('tab-access')) byId('tab-access').addEventListener('click', function () { loadAccess(); });
+    if (byId('accessAddBtn')) byId('accessAddBtn').addEventListener('click', accessAdd);
+    if (byId('accessAddId')) byId('accessAddId').addEventListener('keydown', function (e) { if (e.key === 'Enter') accessAdd(); });
+    if (byId('accessSearch')) byId('accessSearch').addEventListener('input', function () {
+      clearTimeout(_accTimer); _accTimer = setTimeout(loadAccess, 250);
+    });
     // auth
     if (byId('authSubmit')) byId('authSubmit').addEventListener('click', submitAuth);
     if (byId('authPwd')) byId('authPwd').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitAuth(); });
+    if (byId('bootSubmit')) byId('bootSubmit').addEventListener('click', submitBootstrap);
+    if (byId('bootPwd2')) byId('bootPwd2').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitBootstrap(); });
     // wire the source "посты" button into cards as they render
     watchSourceList();
     // run the auth gate once, then allow the app to proceed

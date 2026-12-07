@@ -172,3 +172,25 @@ CREATE TABLE IF NOT EXISTS accounts (
 );
 CREATE INDEX IF NOT EXISTS idx_accounts_status ON accounts(status);
 """
+
+# --- 3.7.5 allow-list access control --------------------------------------
+# The owner (OWNER_ID) is implicit and always allowed. Every other Telegram
+# user must have an explicit row here with status='allowed' to even attempt the
+# password gate. `username`/`name` are display-only (a username can change and
+# is never used as the identifier; `user_id` is the identity). `status` is
+# 'allowed' | 'revoked'; the other states the UI shows (blocked / awaiting first
+# login / not allowed) are derived from lockout + grant + row presence.
+ALLOWED_USERS_SQL = """
+CREATE TABLE IF NOT EXISTS allowed_users (
+    user_id       INTEGER PRIMARY KEY,
+    username      TEXT,
+    name          TEXT,
+    status        TEXT NOT NULL DEFAULT 'allowed',
+    added_by      INTEGER,
+    added_at      REAL,
+    last_login_at REAL,
+    revoke_reason TEXT,
+    note          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_allowed_users_status ON allowed_users(status);
+"""

@@ -21,6 +21,29 @@ def _parse_uid(x_init_data: str) -> int:
     return int(json.loads(pairs["user"])["id"])
 
 
+def _parse_user(x_init_data: str) -> dict:
+    """The full validated user payload from initData (id, username, first_name,
+    last_name, ...). Display fields are best-effort -- a username may be absent
+    or change later; only the id is a reliable identifier. Returns {} if the
+    initData has no user payload (auth.verify would already have rejected it)."""
+    import json
+    from urllib.parse import parse_qsl
+    try:
+        pairs = dict(parse_qsl(x_init_data, keep_blank_values=True, strict_parsing=True))
+        return json.loads(pairs["user"])
+    except (KeyError, ValueError, IndexError):
+        return {}
+
+
+def _media_headers() -> dict:
+    """Headers for private media (3.7.5 §6): the media must never land in a
+    shared/public browser cache, and must not leak the referring URL. The
+    frontend loads it via an authorized fetch into a per-document Blob URL, so
+    'private, no-store' is safe and keeps the asset out of any cache keyed by
+    URL (a stolen/known URL stays useless)."""
+    return {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"}
+
+
 def _safe_under(base: "Path", candidate: "Path") -> "Path | None":
     """Return `candidate` only if it resolves to a real file strictly inside
     `base`. Guards the public frame/media endpoints against `../` traversal
@@ -66,6 +89,22 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     return fn(*a, **k)
             return fn(*a, **k)
         return _w
+
+    def _require_owner(x_init_data: str) -> int:
+        """Owner gate for admin endpoints (allow-list user management).
+
+        The caller must present a valid WebApp initData whose user.id ==
+        OWNER_ID. Validity (signature + freshness) is enforced by auth.verify
+        (which raises otherwise); the owner identity is checked against
+        auth.owner_id. This is identity-gated (like set-password), NOT behind
+        the access grant, so the owner can manage users even while their own
+        grant is locked/expired. Raises 403 for anyone but the owner.
+        """
+        auth.verify(x_init_data)
+        uid = _parse_uid(x_init_data)
+        if not auth.owner_id or uid != auth.owner_id:
+            raise HTTPException(status_code=403, detail="owner only")
+        return uid
 
     # -- event history ----------------------------------------------------
     @app.get("/api/events", dependencies=[Depends(auth_dep)])
@@ -422,12 +461,19 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             uid = _parse_uid(x_init_data)
             granted = access.is_access_granted(uid)
             locked = access.lockout_remaining(uid) > 0
+            is_owner = bool(auth.owner_id) and uid == auth.owner_id
             return {"authenticated": granted, "locked": locked,
                     "lockout_remaining": access.lockout_remaining(uid),
                     "expires_at": access.expires_at(uid) if granted else None,
                     # Lets the client skip the gate entirely when no password
                     # is configured (backward compatible / open access).
-                    "password_configured": access.has_password()}
+                    "password_configured": access.has_password(),
+                    # 3.7.5: allow-list state so the Mini App can show the right
+                    # screen (app / login / bootstrap / "not allowed").
+                    "is_owner": is_owner,
+                    "allowed": access.is_allowed(uid),
+                    "auth_required": auth_required,
+                    "state": access.state_of(uid)}
 
         class AuthVerifyIn(BaseModel):
             password: str = Field(min_length=1, max_length=256)
@@ -443,7 +489,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # hash under the lock (~100-300ms) -- bounded and attacker-only.
             auth.verify(x_init_data)
             uid = _parse_uid(x_init_data)
-            res = access.verify(uid, r.password)
+            info = _parse_user(x_init_data)
+            full_name = " ".join(x for x in (info.get("first_name"),
+                                              info.get("last_name")) if x).strip() or None
+            res = access.verify(uid, r.password, username=info.get("username"),
+                                name=full_name)
             # Never echo the password back or include it in any detail.
             if res["ok"]:
                 return {"ok": True, "status": res["status"], "expires_at": res["expires_at"]}
@@ -451,6 +501,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 return {"ok": False, "status": "locked",
                         "remaining": res["remaining"],
                         "message": "Слишком много попыток. Попробуйте позже."}
+            if res["status"] == "not_authorized":
+                return {"ok": False, "status": "not_authorized",
+                        "remaining": 0,
+                        "message": "Ваш Telegram не в списке доступа. Обратитесь к владельцу."}
             return {"ok": False, "status": "invalid",
                     "remaining": res["remaining"],
                     "message": "Неверный пароль."}
@@ -507,6 +561,63 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             ok = access.revoke(r.user_id)
             database.audit("auth.revoke", target=str(r.user_id), user_id=uid)
             return {"ok": True, "revoked": ok, "user_id": r.user_id}
+
+        # -- 3.7.5 allow-list user management (owner-gated) -----------------
+        # Durable access control: who is *permitted* to use the app at all.
+        # Distinct from /api/auth/revoke (a one-shot "log this user out now").
+        # Every endpoint is identity-gated to the owner (not just hidden in the
+        # UI) so a non-owner cannot grant/revoke access.
+        class AccessUserIn(BaseModel):
+            user_id: int = Field(gt=0)
+            username: str | None = Field(default=None, max_length=64)
+            name: str | None = Field(default=None, max_length=128)
+            note: str | None = Field(default=None, max_length=256)
+
+        class AccessRevokeIn(BaseModel):
+            reason: str | None = Field(default=None, max_length=256)
+
+        @app.get("/api/access/users")
+        @locked
+        def list_access_users(
+                x_init_data: str = Header(default="", alias="X-Init-Data"),
+                q: str | None = Query(default=None, max_length=128)):
+            _require_owner(x_init_data)
+            users = access.list_users(q=q)
+            return {"owner_id": auth.owner_id, "count": len(users), "users": users}
+
+        @app.post("/api/access/users")
+        @locked
+        def add_access_user(r: AccessUserIn = Body(...),
+                            x_init_data: str = Header(default="", alias="X-Init-Data")):
+            owner = _require_owner(x_init_data)
+            res = access.add_user(r.user_id, username=r.username, name=r.name,
+                                  added_by=owner, note=r.note)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=res.get("error") or "cannot add")
+            database.audit("access.add", target=str(r.user_id), user_id=owner)
+            return {"ok": True, "user_id": r.user_id}
+
+        @app.post("/api/access/users/{user_id}/revoke")
+        @locked
+        def revoke_access_user(user_id: int, r: AccessRevokeIn = Body(...),
+                               x_init_data: str = Header(default="", alias="X-Init-Data")):
+            owner = _require_owner(x_init_data)
+            if user_id == auth.owner_id:
+                raise HTTPException(status_code=400, detail="owner cannot be revoked")
+            access.revoke_user(user_id, reason=r.reason)
+            database.audit("access.revoke", target=str(user_id), user_id=owner)
+            return {"ok": True, "user_id": user_id, "revoked": True}
+
+        @app.post("/api/access/users/{user_id}/allow")
+        @locked
+        def allow_access_user(user_id: int,
+                              x_init_data: str = Header(default="", alias="X-Init-Data")):
+            owner = _require_owner(x_init_data)
+            if user_id == auth.owner_id:
+                raise HTTPException(status_code=400, detail="owner is always allowed")
+            access.reallow_user(user_id)
+            database.audit("access.allow", target=str(user_id), user_id=owner)
+            return {"ok": True, "user_id": user_id, "allowed": True}
 
     # -- posts / content management (3.7.0) -------------------------------
     if post_store is not None:
@@ -595,7 +706,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 # Previous frame (if any) is preserved; report a clear error.
                 raise HTTPException(status_code=502, detail=f"frame: {e}") from None
 
-        @app.get("/api/frames/{name}")
+        # 3.7.5: frames are private media -- same access gate as the data API
+        # (valid initData + allow-list + grant when the gate is on).
+        @app.get("/api/frames/{name}", dependencies=[Depends(auth_dep)])
         def frame_file(name: str):
             if frame_dir is None:
                 raise HTTPException(status_code=404, detail="frames unavailable")
@@ -603,7 +716,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             f = _safe_under(Path(frame_dir), Path(frame_dir) / name)
             if f is None or f.suffix.lower() not in (".jpg", ".jpeg", ".png"):
                 raise HTTPException(status_code=404, detail="frame not found")
-            return FileResponse(str(f), media_type="image/jpeg")
+            return FileResponse(str(f), media_type="image/jpeg",
+                                headers=_media_headers())
 
         # Real media for a captured post's item, by its Telegram file_id (3.7.1).
         # Serves the ACTUAL asset (photo/document/animation) so the Mini App
@@ -611,7 +725,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         # and cached to disk. Videos use their generated frame when present.
         # Fails cleanly (404/503) when the client cannot download (e.g. the
         # isolated E2E transport) — the UI then falls back to the type icon.
-        @app.get("/api/posts/{post_id}/media")
+        @app.get("/api/posts/{post_id}/media", dependencies=[Depends(auth_dep)])
         async def post_media(post_id: int, pos: int = Query(1, ge=1, le=10)):
             if post_store is None or tg_client is None:
                 raise HTTPException(status_code=503, detail="media unavailable")
@@ -626,7 +740,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 from fastapi.responses import FileResponse as _FRv
                 fp = _safe_under(frame_dir, Path(p.frame_path))
                 if fp is not None:
-                    return _FRv(str(fp), media_type="image/jpeg")
+                    return _FRv(str(fp), media_type="image/jpeg",
+                                headers=_media_headers())
             file_id = item.get("file_id")
             if not file_id:
                 raise HTTPException(status_code=404, detail="no real media for this item")
@@ -646,7 +761,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             mt = ("video/mp4" if item["media_type"] in ("video", "video_note")
                   else "image/png" if item["media_type"] == "animation"
                   else "application/octet-stream")
-            return _FR(str(path), media_type=mt)
+            return _FR(str(path), media_type=mt, headers=_media_headers())
 
         # Forward a captured post's original message(s) to a destination
         # channel (3.7.0 content management: "send selected to a channel").

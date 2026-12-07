@@ -109,7 +109,7 @@ for i in $(seq 1 40); do
 done
 [ "$HEALTHY" = "1" ] && ok "app healthy on Ubuntu" || { bad "app not healthy"; tail -20 "$DATADIR/run1.log"; }
 SCHEMA=$($PY -c "import sqlite3;c=sqlite3.connect('$DATADIR/data.db');print(c.execute(\"select value from meta where key='schema_version'\").fetchone()[0])" 2>&1)
-[ "$SCHEMA" = "8" ] && ok "DB migrated to schema v8 on Linux" || bad "schema=$SCHEMA (expected 8)"
+[ "$SCHEMA" = "9" ] && ok "DB migrated to schema v9 on Linux" || bad "schema=$SCHEMA (expected 9)"
 # graceful shutdown on SIGTERM
 kill -TERM $APP 2>/dev/null
 for i in $(seq 1 30); do kill -0 $APP 2>/dev/null || break; sleep 0.5; done

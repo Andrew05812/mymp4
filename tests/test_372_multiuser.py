@@ -100,6 +100,12 @@ def test_multi_user_shared_catalog_and_revocation(tmp_path):
         tok_a = _initdata(12345)   # the owner
         tok_b = _initdata(67890)   # a DIFFERENT user
 
+        # 3.7.5: the owner authorizes B in the allow-list. A user not in the
+        # list cannot use the shared password at all (the whole point of the
+        # two-level model).
+        code, j = _req("/api/access/users", tok_a, {"user_id": 67890})
+        assert code == 200 and j.get("ok") is True, (code, j)
+
         # 1. Authenticated-but-ungranted: both blocked (403 = valid signature,
         #    no access grant). A request with no/invalid initdata would be 401.
         assert _req("/api/state", tok_a)[0] in (401, 403)

@@ -105,10 +105,31 @@ def verify_password(password: str, stored: str | None) -> bool:
 class Access:
     """Password-gated access over a sqlite connection."""
 
-    def __init__(self, conn) -> None:
+    def __init__(self, conn, *, owner_id: int | None = None) -> None:
         self.conn = conn
         self.conn.row_factory = conn.row_factory if conn.row_factory else None
         self._password_hash_key = "auth.password_hash"
+        # 3.7.5: the owner (OWNER_ID) is implicit and always allowed; when set,
+        # every other user must be in the allow-list to pass the password gate.
+        # When None (legacy single-password mode / unit tests) the allow-list is
+        # not enforced and the historical behavior is preserved.
+        self.owner_id = int(owner_id) if owner_id is not None else None
+
+    def is_allowed(self, user_id: int, *, now: float | None = None) -> bool:
+        """May this user even attempt access?
+
+        The owner (when configured) is always allowed and can never lose access
+        through a misconfiguration. Every other user needs an ``allowed_users``
+        row with ``status='allowed'``. When no owner is configured (legacy mode)
+        this is always True, preserving the old single-password behavior.
+        """
+        if self.owner_id is None:
+            return True
+        if user_id == self.owner_id:
+            return True
+        row = self.conn.execute(
+            "SELECT status FROM allowed_users WHERE user_id=?", (user_id,)).fetchone()
+        return bool(row and row["status"] == "allowed")
 
     # password management (hash only; never logs the password)
     def set_password(self, password: str) -> None:
@@ -142,6 +163,10 @@ class Access:
     # status
     def is_access_granted(self, user_id: int, *, now: float | None = None) -> bool:
         now = now if now is not None else time.time()
+        # 3.7.5: access also requires being in the allow-list (owner bypass).
+        # A revoked / not-allowed user has no grant, even with a valid row.
+        if not self.is_allowed(user_id, now=now):
+            return False
         row = self.conn.execute(
             "SELECT expires_at, revoked FROM access WHERE user_id=?", (user_id,
                                                                        )).fetchone()
@@ -160,12 +185,20 @@ class Access:
         return max(0, int(row["locked_until"] - now))
 
     def verify(self, user_id: int, password: str, *,
-               now: float | None = None) -> dict:
+               now: float | None = None, username: str | None = None,
+               name: str | None = None) -> dict:
         """Attempt to authenticate. Returns a status dict:
             {ok, status, remaining, expires_at}
-          status in: "granted" | "locked" | "invalid"
+          status in: "granted" | "locked" | "invalid" | "not_authorized"
+
+        Check order (3.7.5 §4.1): allow-list (owner bypass) -> lockout ->
+        password -> grant. A user not in the allow-list is rejected before the
+        password is even compared (knowing the password alone gives no access).
         """
         now = now if now is not None else time.time()
+        if not self.is_allowed(user_id, now=now):
+            return {"ok": False, "status": "not_authorized", "remaining": 0,
+                    "expires_at": None}
         if self.lockout_remaining(user_id, now=now) > 0:
             return {"ok": False, "status": "locked",
                     "remaining": self.lockout_remaining(user_id, now=now),
@@ -186,6 +219,8 @@ class Access:
                 (user_id, now, expires))
             # Success clears the failure streak.
             self.conn.execute("DELETE FROM access_attempts WHERE user_id=?", (user_id,))
+            # 3.7.5: record the login + keep display name/username fresh.
+            self._record_login(user_id, now, username=username, name=name)
             self.conn.commit()
             return {"ok": True, "status": "granted", "remaining": 0,
                     "expires_at": expires}
@@ -228,3 +263,130 @@ class Access:
             "SELECT expires_at FROM access WHERE user_id=? AND revoked=0",
             (user_id,)).fetchone()
         return row["expires_at"] if row else None
+
+    # -- 3.7.5 allow-list management (owner actions) ------------------------
+    def add_user(self, user_id: int, *, username: str | None = None,
+                 name: str | None = None, added_by: int | None = None,
+                 note: str | None = None) -> dict:
+        """Add (or re-allow) a user to the allow-list. Never adds the owner
+        (implicit). Re-adding an existing user re-allows it and, deliberately,
+        clears any stale grant so the user must re-authenticate fresh."""
+        user_id = int(user_id)
+        if user_id <= 0:
+            return {"ok": False, "error": "invalid id"}
+        if self.owner_id is not None and user_id == self.owner_id:
+            return {"ok": False, "error": "owner is always allowed"}
+        now = time.time()
+        self.conn.execute(
+            """INSERT INTO allowed_users(user_id, username, name, status, added_by,
+                                         added_at, note)
+               VALUES (?,?,?,'allowed',?,?,?)
+               ON CONFLICT(user_id) DO UPDATE SET
+                 status='allowed',
+                 username=COALESCE(excluded.username, allowed_users.username),
+                 name=COALESCE(excluded.name, allowed_users.name),
+                 revoke_reason=NULL""",
+            (user_id, username, name, added_by, now, note))
+        self._clear_grant(user_id)
+        return {"ok": True, "user_id": user_id}
+
+    def set_user_status(self, user_id: int, status: str,
+                        *, reason: str | None = None) -> bool:
+        """Set a user's allow-list status to 'allowed' or 'revoked'. Both
+        transitions clear any active grant: revoke takes effect immediately, and
+        re-allow does NOT restore a stale/stolen session (the user must
+        re-authenticate)."""
+        if status not in ("allowed", "revoked"):
+            return False
+        self.conn.execute(
+            "UPDATE allowed_users SET status=?, revoke_reason=? WHERE user_id=?",
+            (status, reason, user_id))
+        self._clear_grant(user_id)
+        return True
+
+    def revoke_user(self, user_id: int, *, reason: str | None = None) -> bool:
+        return self.set_user_status(user_id, "revoked", reason=reason)
+
+    def reallow_user(self, user_id: int) -> bool:
+        return self.set_user_status(user_id, "allowed")
+
+    def remove_user(self, user_id: int) -> bool:
+        """Remove from the allow-list entirely (also revokes the grant)."""
+        self.conn.execute("DELETE FROM allowed_users WHERE user_id=?", (user_id,))
+        self._clear_grant(user_id)
+        return True
+
+    def _clear_grant(self, user_id: int) -> None:
+        self.conn.execute(
+            "UPDATE access SET revoked=1, expires_at=NULL WHERE user_id=?",
+            (user_id,))
+        self.conn.commit()
+
+    def state_of(self, user_id: int, *, now: float | None = None) -> str:
+        """Derived state for the UI:
+        'owner' | 'allowed' | 'awaiting_first_login' | 'blocked' | 'revoked' | 'not_allowed'.
+        """
+        now = now if now is not None else time.time()
+        if self.owner_id is not None and user_id == self.owner_id:
+            return "owner"
+        row = self.conn.execute(
+            "SELECT status FROM allowed_users WHERE user_id=?", (user_id,
+                                                                 )).fetchone()
+        if not row:
+            return "not_allowed"
+        if row["status"] != "allowed":
+            return "revoked"
+        if self.lockout_remaining(user_id, now=now) > 0:
+            return "blocked"
+        if self.is_access_granted(user_id, now=now):
+            return "allowed"
+        return "awaiting_first_login"
+
+    def list_users(self, *, q: str | None = None) -> list[dict]:
+        """List allow-list users with their derived state (owner-gated caller).
+        ``q`` filters by exact Telegram id or case-insensitive name/username.
+        """
+        now = time.time()
+        rows = self.conn.execute(
+            """SELECT a.user_id, a.username, a.name, a.status, a.added_by,
+                      a.added_at, a.last_login_at, a.revoke_reason, a.note,
+                      g.expires_at AS grant_expires
+               FROM allowed_users a
+               LEFT JOIN access g ON g.user_id = a.user_id
+               ORDER BY (a.last_login_at IS NULL), a.last_login_at DESC, a.user_id"""
+        ).fetchall()
+        out = []
+        for r in rows:
+            uid = r["user_id"]
+            out.append({
+                "user_id": uid,
+                "username": r["username"],
+                "name": r["name"],
+                "status": r["status"],
+                "state": self.state_of(uid, now=now),
+                "added_by": r["added_by"],
+                "added_at": r["added_at"],
+                "last_login_at": r["last_login_at"],
+                "revoke_reason": r["revoke_reason"],
+                "note": r["note"],
+                "expires_at": r["grant_expires"],
+                "lockout_remaining": self.lockout_remaining(uid, now=now),
+            })
+        if q and q.strip():
+            s = q.strip()
+            ql = s.lower()
+            out = [u for u in out
+                   if (s.isdigit() and int(s) == u["user_id"])
+                   or (ql in (u["username"] or "").lower())
+                   or (ql in (u["name"] or "").lower())]
+        return out
+
+    def _record_login(self, user_id: int, now: float, *,
+                      username: str | None = None, name: str | None = None) -> None:
+        """Best-effort: refresh last_login_at + display name/username. No-op when
+        the user has no allow-list row (e.g. the owner, who is implicit)."""
+        self.conn.execute(
+            """UPDATE allowed_users SET last_login_at=?,
+               username=COALESCE(?, username), name=COALESCE(?, name)
+               WHERE user_id=?""",
+            (now, username, name, user_id))

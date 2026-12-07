@@ -10,7 +10,7 @@ import time
 
 from app.core import schema_v5
 
-CURRENT_VERSION = 8
+CURRENT_VERSION = 9
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -141,6 +141,16 @@ class Database:
                 self._ensure_column("accounts", "last_connected", "REAL")
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','8') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 9:
+                # 3.7.5: allow-list access control. The owner (OWNER_ID) is
+                # implicit; every other user needs an explicit allowed_users row
+                # to pass the password gate. Additive (CREATE IF NOT EXISTS); the
+                # owner is never represented here and never loses access.
+                conn.executescript(schema_v5.ALLOWED_USERS_SQL)
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','9') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             conn.commit()

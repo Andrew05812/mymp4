@@ -27,6 +27,20 @@ from app.api.ops import _safe_under
 PORT = 8109
 
 
+def _initdata(user_id: int) -> str:
+    import hashlib
+    import hmac
+    import json
+    from urllib.parse import urlencode
+    user = {"id": user_id, "first_name": "U", "username": f"u{user_id}"}
+    fields = {"auth_date": str(int(time.time())), "query_id": "q",
+              "user": json.dumps(user, separators=(",", ":"), ensure_ascii=False)}
+    check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", b"fake:token", hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
 # ---------------------------------------------------------------------------
 # Unit tests of the guard itself (the definitive security proof)
 # ---------------------------------------------------------------------------
@@ -153,29 +167,38 @@ def frame_app(tmp_path):
     logf.close()
 
 
-def _raw_get(path: str):
+def _raw_get(path: str, initdata: str = ""):
     c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
-    c.request("GET", path)
+    headers = {"X-Init-Data": initdata} if initdata else {}
+    c.request("GET", path, headers=headers)
     r = c.getresponse()
     body = r.read()
     c.close()
     return r.status, body
 
 
+def test_frame_endpoint_http_unauthorized_blocked(frame_app):
+    # 3.7.5: media is private -- without a valid Telegram initData the frame
+    # endpoint must refuse (403), not serve the file.
+    code, _body = _raw_get("/api/frames/valid.png")
+    assert code in (401, 403), (code,)
+
+
 def test_frame_endpoint_http(frame_app):
     data = frame_app
-    # a normal frame is served
-    code, body = _raw_get("/api/frames/valid.png")
+    init = _initdata(12345)  # valid owner initData (gate off -> signature only)
+    # a normal frame is served to an authorized caller
+    code, body = _raw_get("/api/frames/valid.png", init)
     assert code == 200 and body == b"\x89PNG-real-frame", (code, body[:20])
     # missing file -> 404
-    assert _raw_get("/api/frames/nope.png")[0] == 404
+    assert _raw_get("/api/frames/nope.png", init)[0] == 404
     # wrong extension (a real file inside the dir) -> 404, not served
     (data / "frames" / "x.txt").write_bytes(b"notanimage")
-    assert _raw_get("/api/frames/x.txt")[0] == 404
+    assert _raw_get("/api/frames/x.txt", init)[0] == 404
     # traversal, sent RAW (percent-encoded separators, no client normalization)
     for evil in ("/api/frames/..%2f..%2fetc%2fpasswd",
                  "/api/frames/../../../../etc/passwd",
                  "/api/frames/..%252f..%252fetc"):
-        code, body = _raw_get(evil)
+        code, body = _raw_get(evil, init)
         assert code == 404, (evil, code)
         assert b"TOP-SECRET" not in body and b"root:" not in body  # nothing leaked
