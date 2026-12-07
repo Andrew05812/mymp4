@@ -24,29 +24,40 @@
   adaptive with no overflow.
 - **No secrets** in the diff; `.qa376/` excluded via `.gitignore`.
 
-## Production release (GMKtec K12) — PREPARED, NOT EXECUTED
+## Production release (GMKtec K12) — **EXECUTED & verified (2026-12-07)**
 
-**Blocked** this session: the server access tool was unavailable, so nothing was
-changed on the server. A complete, gated, copy-paste **runbook** is in
-`deployment-report.md`:
-pre-deploy re-check → WAL-aware backup + **verified restore** → install FFmpeg →
-**Phase A** (deploy `7bfade9`, auto-migrate v6→v9, auth off) → **Phase B**
-(`AUTH_REQUIRED=1`, `AUTH_MULTI_USER=1`, owner bootstrap) → post-deploy
-verification, each with a verification gate and a two-axis (code + data) rollback.
+Server access was via the user's own key-based SSH over Tailscale
+(`adelf@100.116.158.118:2222`); the `mcp__server-mysw__*` tool was unavailable.
+Production now ends on **3.7.6**:
 
-**Production remains 3.5.8 / v6** until the runbook is run. The one agreed
-production-side item still to confirm is that the v6→v9 migration applies cleanly
-to the *live* DB (validated on a fresh DB locally; the runbook backs up + verifies
-the live DB first as the safety net).
+- **Phase A** — code `931da51` (3.7.6) deployed; **v6→v9** migrated on the live DB
+  (additive, `integrity_check: ok`); data preserved (7 sources; queue 583→600;
+  events 1837→1890 — only grew, no loss); `telegram_connected:true`; `GET /` → 200.
+- **Phase B** — `AUTH_REQUIRED=1` + `AUTH_MULTI_USER=1`; unauthenticated API calls
+  return **401**; owner password **pending bootstrap**.
+- **FFmpeg** `6.1.1-3ubuntu5` installed + working.
+- **§9 cleanup** — `restore-safety-*` **80 → 5** files (9.4M → 600K) via the app's
+  own symlink-safe `prune_restore_safety`; service stayed healthy.
+- **Rollback** artifacts: `/home/adelf/backups/tg-video-3.7.6-20261207-170208`
+  (verified restorable) + `.env.pre-auth` (config-only rollback).
+
+**One user action remains:** the **owner** opens the Mini App and sets their login
+password (bootstrap). The owner is always-allowed and reaches the bootstrap screen
+even with auth on; a non-owner is locked out until authorized. This is a one-time
+action only the owner's own Telegram account can perform — an agent cannot do it on
+the owner's behalf. If anything misbehaves, restore `.env.pre-auth` + restart to
+return to auth-off.
 
 ## Confidence separation
 
-- **Confirmed (reproduced):** all local verification above; GitHub publish.
-- **Not yet confirmed:** any production behavior (deploy, live migration, real
-  Telegram, real auth against the live account) — pending server access.
+- **Confirmed (reproduced):** all local verification above; GitHub publish;
+  **live production** deploy — service/health/schema/FFmpeg/auth-gate/cleanup all
+  verified over SSH on the real box, including the v6→v9 migration on the live DB
+  and `telegram_connected:true` against the real account (user_id 9014542875).
+- **Not done by the agent (user action):** the owner setting their login password
+  (bootstrap) — requires the owner's own Telegram account.
 
-## Next action to finish the release
+## State after this session
 
-Re-enable GMKtec K12 access, then run `deployment-report.md` top to bottom. Each
-gate is explicit; stop and roll back on any failure. Nothing here requires a
-force-push, a history rewrite, or touching user data.
+Production is on **3.7.6** (code + schema + auth-on), fully verified. The single
+remaining step is the owner's one-time password bootstrap in the Mini App.

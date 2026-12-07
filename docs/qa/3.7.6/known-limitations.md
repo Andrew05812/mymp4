@@ -2,11 +2,13 @@
 
 Stated honestly; separates what is confirmed from what is not.
 
-1. **Production was NOT deployed in this session.** The GMKtec K12 access tool
-   (`mcp__server-mysw__*`) was unavailable, so no backup, FFmpeg install, code
-   deploy, migration, or auth flip was executed on the server. The runbook in
-   `deployment-report.md` is ready but **unexecuted**. Production is still on
-   3.5.8 / schema v6 until that runbook is run.
+1. **Owner bootstrap is a user action, not an agent action.** The production
+   deploy (code + v6→v9 migration + `AUTH_REQUIRED=1`/`AUTH_MULTI_USER=1` + FFmpeg
+   + cleanup) was **executed and verified** on 2026-12-07 over the user's own
+   SSH. The one remaining step is the **owner setting their login password** in
+   the Mini App — that requires the owner's own Telegram account, so an agent
+   cannot perform it on their behalf. Until then, non-owner access is locked out
+   (correct, by design) and the owner can still reach the bootstrap screen.
 
 2. **E2E used a fixture backend + fake Telegram transport.** Functional and
    browser scenarios (A–I, storage, adaptive) were verified against

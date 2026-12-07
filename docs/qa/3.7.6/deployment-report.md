@@ -1,12 +1,26 @@
 # 3.7.6 — Production Deployment Report & Runbook (GMKtec K12)
 
-> **STATUS: PREPARED — NOT EXECUTED in this session.**
-> The GMKtec K12 access tool (`mcp__server-mysw__*`) was **not available** in the
-> session that produced 3.7.6, so **no production change was made**. Everything
-> below is a verified, ready-to-execute runbook. The local code is complete,
-> tested, and published to `origin/main` (`7bfade9`). When server access is
-> available, execute the steps below in order; each has a verification gate and
-> a rollback. Do **not** skip the backup or the verification gates.
+> **STATUS: EXECUTED on 2026-12-07 (verified).** All gates passed. Production is on
+> **3.7.6** (commit `931da51`, schema **v9**, `AUTH_REQUIRED=1` + `AUTH_MULTI_USER=1`),
+> Telegram connected, FFmpeg installed, and the legacy `restore-safety-*` leak was
+> pruned 80→5. The **only** action still outstanding is the **owner setting their
+> login password** in the Mini App (a one-time action only the owner's Telegram
+> account can perform — see §5). Server access for this run was via the user's own
+> key-based SSH over Tailscale (`adelf@100.116.158.118:2222`), because the
+> `mcp__server-mysw__*` tool was unavailable this session.
+>
+> **Execution results (2026-12-07):**
+> - Backup: `/home/adelf/backups/tg-video-3.7.6-20261207-170208` — consistent online
+>   backup, `integrity_check: ok`, v6, 7 sources / 583 queue; verified restorable.
+> - FFmpeg: `6.1.1-3ubuntu5` installed (`EXIT=0`, dpkg consistent).
+> - Phase A: code `931da51`, **v6→v9 migrated** on the live DB, data preserved
+>   (7 sources; queue 583→600; events 1837→1890 — only grew, no loss),
+>   `telegram_connected:true`, `GET /` → 200.
+> - Phase B: `AUTH_REQUIRED=1` + `AUTH_MULTI_USER=1`; unauthenticated API requests
+>   return **401**; owner password **not yet set (bootstrap pending)**.
+> - §9 cleanup: `restore-safety-*` **80 → 5** files (9.4M → 600K) via the app's own
+>   `prune_restore_safety` (symlink-safe); service stayed healthy.
+> - Rollback artifacts in place: the backup dir + `.env.pre-auth` (config rollback).
 
 ## 0. What changed (3.5.8 → 3.7.6)
 
