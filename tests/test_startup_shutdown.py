@@ -22,12 +22,15 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -225,6 +228,42 @@ def test_restart_recovers(tmp_path):
         _drain_then_wait(p2, 25)
     log2.close()
     print("[restart] recovered + healthy on the migrated DB")
+
+
+def test_sigterm_graceful_shutdown_linux(tmp_path):
+    """Regression: SIGTERM must run the app's in-process handler cleanly.
+
+    3.7.6 registered ``_on_signal`` via ``add_signal_handler(sig, _on_signal)``
+    WITHOUT passing the signal, so asyncio invoked it with no args and the
+    handler raised ``TypeError: ... missing 1 required positional argument:
+    'sig'`` on every restart (seen in production). Skipped off-POSIX: on
+    Windows ``add_signal_handler`` is unavailable and the disconnect path
+    already covers shutdown there.
+    """
+    if os.name != "posix":
+        pytest.skip("asyncio add_signal_handler is POSIX-only")
+    data = tmp_path / "data-sig"
+    data.mkdir()
+    base = "http://127.0.0.1:8101"
+    logf = open(str(tmp_path / "sig.log"), "w", encoding="utf-8")  # noqa: SIM115
+    # Keep the app up (long disconnect window) so we can send SIGTERM explicitly.
+    p = subprocess.Popen([sys.executable, str(ROOT / "app.py")],
+                         env=_env(data, 8101, {"QA_FAKE_TELEGRAM_DISCONNECT_AFTER": "600"}),
+                         cwd=str(ROOT), stdout=logf, stderr=subprocess.STDOUT)
+    try:
+        assert _wait_health(base, tries=60), "app not healthy before SIGTERM"
+        p.send_signal(signal.SIGTERM)
+        _drain_then_wait(p, 25)
+    finally:
+        if p.poll() is None:
+            p.kill()
+        logf.close()
+    log_text = (tmp_path / "sig.log").read_text(encoding="utf-8", errors="replace")
+    assert p.returncode is not None, "process did not exit after SIGTERM"
+    assert "TypeError" not in log_text, f"signal handler threw: {log_text[-400:]!r}"
+    assert ("stopping cleanly" in log_text) or ("graceful shutdown complete" in log_text), \
+        f"graceful signal-shutdown path did not run: {log_text[-400:]!r}"
+    print("[sigterm] handler ran cleanly; graceful shutdown completed; no TypeError")
 
 
 if __name__ == "__main__":

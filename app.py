@@ -325,7 +325,15 @@ async def main() -> None:
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
-            loop.add_signal_handler(sig, _on_signal)
+            # Pass the signal as an argument: asyncio invokes the callback with
+            # (sig,), so _on_signal must receive it. Registering it without the
+            # arg made the handler raise "missing 1 required positional argument:
+            # 'sig'" on every SIGTERM, skipping the graceful-shutdown intent.
+            # Pass the signal as an argument: asyncio invokes the callback with
+            # (sig,), so _on_signal must receive it. Registering it without the
+            # arg made the handler raise "missing 1 required positional argument:
+            # 'sig'" on every SIGTERM, skipping the graceful-shutdown intent.
+            loop.add_signal_handler(sig, _on_signal, sig)
         except (NotImplementedError, ValueError):
             pass
 
