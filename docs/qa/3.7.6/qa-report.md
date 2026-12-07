@@ -23,6 +23,31 @@ numeric; text queries filter on `caption LIKE` alone.
 (text search matches by caption, numeric `q` matches `origin_msg_id`, no-match
 returns empty — no error).
 
+## P2 — SIGTERM handler threw on every restart (FIXED, found in post-deploy soak)
+
+**Symptom.** On production restarts, the journal showed
+`TypeError: main.<locals>._on_signal() missing 1 required positional argument: 'sig'`
+— the in-process graceful-shutdown handler was raising instead of running, so its
+intent (flush pending albums, close secondary clients, record `SVC_STOP`) was
+skipped. Not fatal (uvicorn still shut the process down) but it defeated the
+handler's stated purpose on every SIGTERM.
+
+**Root cause.** `app.py` registered the handler via
+`loop.add_signal_handler(sig, _on_signal)` **without passing the signal**. asyncio
+invokes the callback with the args it was registered with, so `_on_signal(sig)`
+was called with no arguments → `TypeError`. (The pattern uvicorn itself uses is
+`add_signal_handler(sig, callback, sig, ...)`, i.e. pass the signal through.)
+
+**Fix.** Pass the signal: `loop.add_signal_handler(sig, _on_signal, sig)`.
+
+**Regression test.** `tests/test_startup_shutdown.py::test_sigterm_graceful_shutdown_linux`
+(POSIX-only): starts the real `app.py`, sends SIGTERM, asserts the handler ran
+**cleanly (no `TypeError`)** and the graceful shutdown completed. Verified in
+Docker Linux 24.04: **fails** on the old code with the exact production error,
+**passes** on the fix. Verified in production: after redeploy, restarts log
+`received 15, stopping cleanly` → `graceful shutdown complete` with **0**
+TypeErrors.
+
 ## P3 — missing/unavailable media showed a broken placeholder (FIXED)
 
 A post item whose cached media was absent (e.g. not yet fetched, or cleaned)
@@ -63,7 +88,8 @@ delete hides from list (media retained); error paths (404/400/422) correct.
 
 ## Regression
 
-- **pytest:** 317 passed (306 from 3.7.5 + 10 storage + 1 q-search regression).
+- **pytest:** **318 tests** — 317 pass on Windows + the SIGTERM test (which runs
+  on Linux/Docker, where the signal path is exercised). All green.
 - **ruff:** `app/` clean. (A few pre-existing import-order hints in `tests/` —
   out of scope; my new/edited files are clean.)
 - **JS/HTML syntax:** `node --check` clean on all `static/ui-*.js`; inline

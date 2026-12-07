@@ -12,6 +12,10 @@
    Orphan-only, idempotent, symlink-safe, never TTLs user media.
 3. **P3 UX polish.** "недоступно" placeholder for missing media; tighter
    320px bottom-nav labels.
+4. **P2 fix — SIGTERM handler threw on every restart** (found in the post-deploy
+   soak). `_on_signal` was registered without the signal arg → `TypeError` on each
+   restart, skipping the graceful-shutdown cleanup. Fixed (`add_signal_handler(sig,
+   _on_signal, sig)`) + a POSIX regression test. Committed `87b62a0`.
 
 ## Verification (high confidence — reproduced this session)
 
@@ -40,6 +44,10 @@ Production now ends on **3.7.6**:
   own symlink-safe `prune_restore_safety`; service stayed healthy.
 - **Rollback** artifacts: `/home/adelf/backups/tg-video-3.7.6-20261207-170208`
   (verified restorable) + `.env.pre-auth` (config-only rollback).
+- **P2 signal fix re-deployed** (`87b62a0`): found the SIGTERM handler throwing in
+  the post-deploy soak; after redeploy + a second restart, restarts now log
+  `received 15, stopping cleanly` → `graceful shutdown complete` with **0**
+  TypeErrors (was 2 per restart). Production code is now `87b62a0` (== origin/main).
 
 **One user action remains:** the **owner** opens the Mini App and sets their login
 password (bootstrap). The owner is always-allowed and reaches the bootstrap screen
