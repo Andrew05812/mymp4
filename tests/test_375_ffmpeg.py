@@ -34,13 +34,20 @@ BASE = f"http://127.0.0.1:{PORT}"
 
 
 def _strip_ffmpeg_from_path() -> str:
-    """A PATH that has no ffmpeg/ffprobe anywhere on it (simulates GMKtec K12)."""
+    """A PATH with no reachable ffmpeg/ffprobe (simulates a host without them).
+
+    Drops any PATH entry that *directly contains* an ffmpeg/ffprobe binary, so it
+    works on both Windows (a ``...\\ffmpeg\\bin`` dir or a WinGet ``Links`` shim)
+    and Linux (ffmpeg in ``/usr/bin``). The earlier name-only check (``"ffmpeg"
+    in dirname``) missed /usr/bin, so the "no ffmpeg" simulation was silently
+    invalid on Linux hosts that ship ffmpeg."""
+    exe = ".exe" if os.name == "nt" else ""
     parts = []
     for d in os.environ.get("PATH", "").split(os.pathsep):
-        if not d:
-            continue
-        if "ffmpeg" in d.lower():
-            continue
+        if d and os.path.isdir(d) and (
+                os.path.exists(os.path.join(d, "ffmpeg" + exe))
+                or os.path.exists(os.path.join(d, "ffprobe" + exe))):
+            continue  # this dir reaches ffmpeg/ffprobe -> hide it
         parts.append(d)
     return os.pathsep.join(parts)
 
