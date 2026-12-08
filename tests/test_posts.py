@@ -201,3 +201,40 @@ def test_preview_and_send_use_same_renderer(tmp_path):
     preview = post_render.render_post_caption(p).text
     send = post_render.render_post_caption(p).text
     assert preview == send
+
+
+def test_list_for_source_batches_item_loads_no_n_plus_one(store):
+    """3.8.0 perf: list_for_source must hydrate the page in <=2 queries (posts
+    + all their items in one IN-query), NOT one items-query per post (N+1).
+    6 posts -> 7 items before the fix did 7 queries; batched it is 2."""
+    class _Counting:
+        def __init__(self, c):
+            self.__dict__["_c"] = c
+            self.count = 0
+        def __getattr__(self, name):
+            return getattr(self.__dict__["_c"], name)
+        def execute(self, *a, **k):
+            self.count += 1
+            return self.__dict__["_c"].execute(*a, **k)
+
+    for i in range(1, 6):  # 5 single-video posts
+        store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=i,
+                             message=FakeMsg(video=1))
+    store.capture_album(source_id=1, origin_chat=-1, grouped_id="g1",
+                        messages=[FakeMsg(id_=10, photo=1), FakeMsg(id_=11, photo=1)])
+
+    real = store.conn
+    proxy = _Counting(real)
+    store.conn = proxy
+    try:
+        rows = store.list_for_source(1, limit=100)
+    finally:
+        store.conn = real
+
+    # correctness: all posts + items present, album order preserved
+    assert len(rows) == 6
+    assert sum(len(p.items) for p in rows) == 7
+    album = next(p for p in rows if p.kind == KIND_ALBUM)
+    assert [it["origin_msg_id"] for it in album.items] == [10, 11]
+    # efficiency: batched (<=2 queries), not N+1 (1 + 6 = 7)
+    assert proxy.count <= 2, f"expected batched hydration, got {proxy.count} queries"
