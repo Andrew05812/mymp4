@@ -338,6 +338,33 @@ class Queue:
             out[r["status"]] = int(r["n"])
         return out
 
+    def stale_inflight(self) -> dict:
+        """In-flight (processing/sending) tasks whose lease has expired.
+
+        A task is claimed with a lease (`lease_until`); the worker must complete
+        it, fail it (-> retry/dead-letter), or have it reclaimed before the lease
+        expires. A task still sitting in processing/sending *past* `lease_until`
+        means the worker did not make progress on it: the process died (recovered
+        on the next start by `recover()`) or the worker is stuck on a hung batch.
+        Surfacing this count is what keeps a stalled pipeline from masquerading as
+        "everything is fine" (a live process can still have a wedged worker).
+        """
+        now = self._now_ts()
+        rows = self.conn.execute(
+            "SELECT status, COUNT(*) n FROM queue "
+            "WHERE status IN (?,?) AND deleted_at IS NULL "
+            "AND lease_until IS NOT NULL AND lease_until < ? "
+            "GROUP BY status",
+            (STATUS_PROCESSING, STATUS_SENDING, now)).fetchall()
+        processing = sending = 0
+        for r in rows:
+            if r["status"] == STATUS_PROCESSING:
+                processing = int(r["n"])
+            else:
+                sending = int(r["n"])
+        return {"processing": processing, "sending": sending,
+                "total": processing + sending}
+
     def list(self, *, status: str | None = None, limit: int = 50,
              offset: int = 0) -> list[dict]:
         where, params = ["deleted_at IS NULL"], []

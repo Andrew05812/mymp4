@@ -11,6 +11,18 @@ from app.core import importexport
 from app.core import rules as rulesmod
 
 
+def _worker_health(queue) -> dict:
+    """Worker/pipeline liveness (§7.3): a live process can still have a wedged
+    worker. `stale_inflight` counts in-flight tasks past their lease (no progress);
+    if > 0 the UI/alert flags a stall instead of a green "everything is fine".
+    `hasattr` keeps this safe if a fake queue without the method is injected."""
+    if hasattr(queue, "stale_inflight"):
+        stale = queue.stale_inflight()
+    else:
+        stale = {"processing": 0, "sending": 0, "total": 0}
+    return {"stale_inflight": stale, "making_progress": stale["total"] == 0}
+
+
 def _parse_uid(x_init_data: str) -> int:
     """Extract the Telegram user id from WebApp initData. `auth.verify` has
     already validated the signature, so this is only used to route the
@@ -354,6 +366,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         cat_names = {c["id"]: c["name"] for c in cats}
         return {
             "queue": qcounts,
+            # Worker/pipeline liveness (§7.3): a live process can still have a
+            # wedged worker. stale_inflight>0 means in-flight tasks are past their
+            # lease without progress, so the UI/alert can flag a stall instead of
+            # showing a green "everything is fine".
+            "worker": _worker_health(queue),
             "sources": {
                 "total": len(sources_list),
                 "health": health,

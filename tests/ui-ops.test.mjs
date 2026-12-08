@@ -150,6 +150,23 @@ test('monitor render HTML-escapes user-controlled title/category (XSS regression
   assert.match(html, /&lt;img /);
 });
 
+test('monitor render flags a stalled worker (§7.3) and stays quiet when healthy', () => {
+  var base = {
+    sources: { by_status: { active: 1 },
+      health: [{ id: 1, title: 'A', status: 'active', videos_24h: 1, delivered_24h: 1, errors_24h: 0 }] },
+    queue: { pending: 0 },
+    categories: 0,
+  };
+  // Healthy: no stall banner.
+  u.tgvRenderMonitor({ ...base, worker: { stale_inflight: { processing: 0, sending: 0, total: 0 }, making_progress: true } });
+  assert.doesNotMatch(els['ops-monitor'].innerHTML, /monitor-stall/);
+  // Stalled: the banner is shown with the count.
+  u.tgvRenderMonitor({ ...base, worker: { stale_inflight: { processing: 2, sending: 1, total: 3 }, making_progress: false } });
+  var html = els['ops-monitor'].innerHTML;
+  assert.match(html, /monitor-stall/);
+  assert.match(html, /3/);
+});
+
 test('backup render formats size and integrity', () => {
   u.tgvRenderBackup({
     backup_dir: '/backups', count: 1,
