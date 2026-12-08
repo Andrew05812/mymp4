@@ -106,9 +106,19 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 .badge.gr{background:color-mix(in srgb,#9b59b6 16%,transparent);color:#9b59b6}
 .badge.cat{background:color-mix(in srgb,var(--hint) 18%,transparent);color:var(--txt);text-transform:none;letter-spacing:0;font-weight:600}
 .badge.pause{background:color-mix(in srgb,#e6a23c 18%,transparent);color:#b45309;text-transform:none;letter-spacing:0;font-weight:600}
-.src .act{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;width:100%}
+.src .act{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;width:100%}
 .src .act button{min-height:44px;min-width:44px;padding:6px 12px;font-size:13px}
-.src .act select{flex:1 1 88px;min-width:88px;max-width:100%;min-height:44px}
+.src .act select{flex:1 1 72px;min-width:72px;max-width:100%;min-height:44px}
+/* per-source secondary actions (account, copy-ID) live in a compact overflow
+   menu so the card stays at 5 thumb-reachable controls that fit down to 320px */
+.src .act .more{position:relative;display:flex;align-items:center}
+.src .act .srcmenu{display:none;position:absolute;bottom:calc(100% + 6px);right:0;z-index:40;
+  flex-direction:column;gap:2px;min-width:172px;padding:6px;background:var(--bg);
+  border:1px solid color-mix(in srgb,var(--hint) 42%,transparent);border-radius:12px;
+  box-shadow:0 8px 24px rgba(0,0,0,.2)}
+.src .act .srcmenu.open{display:flex}
+.src .act .srcmenu button{background:transparent;border:none;color:var(--txt);font-size:13px;
+  padding:9px 10px;border-radius:8px;text-align:left;cursor:pointer;min-height:0}
 .empty{text-align:center;color:var(--hint);padding:28px 0;font-size:14px}
 </style>
 <style>
@@ -795,14 +805,19 @@ function renderSources() {
       '</div>' +
       '<div class="act">' +
         '<select data-assign="' + s.id + '" aria-label="\u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u044f \u0434\u043b\u044f ' + esc(titleText) + '">' + catOptions(s.category_id) + '</select>' +
-        '<button type="button" class="ghost iconbtn sm" data-acc="' + s.id + '" title="Аккаунт источника" aria-label="Аккаунт источника">\ud83d\udc64</button>' +
         (mode === 'archive'
           ? '<button type="button" class="ghost iconbtn sm" data-restore="' + s.id + '" title="\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c" aria-label="\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c">' + ICON_RESTORE + '</button>'
           : '<button type="button" class="ghost iconbtn sm" data-arch="' + s.id + '" title="\u0412 \u0430\u0440\u0445\u0438\u0432" aria-label="\u0412 \u0430\u0440\u0445\u0438\u0432">' + ICON_ARCH + '</button>') +
         (S.paused && S.paused[s.id]
           ? '<button type="button" class="ghost iconbtn sm onpause" data-resume="' + s.id + '" title="\u0412\u043e\u0437\u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c" aria-label="\u0412\u043e\u0437\u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c">' + ICON_PLAY + '</button>'
           : (mode === 'active' ? '<button type="button" class="ghost iconbtn sm" data-pause="' + s.id + '" title="\u041f\u0430\u0443\u0437\u0430" aria-label="\u041f\u0430\u0443\u0437\u0430">' + ICON_PAUSE + '</button>' : '')) +
-        '<button type="button" class="ghost iconbtn sm" data-copy="' + s.id + '" title="\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c ID" aria-label="\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c ID">' + ICON_COPY + '</button>' +
+        '<div class="more">' +
+          '<button type="button" class="ghost iconbtn sm" data-more="' + s.id + '" title="\u0415\u0449\u0451" aria-label="\u0415\u0449\u0451 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u044f" aria-haspopup="true">\u22ef</button>' +
+          '<div class="srcmenu" role="menu">' +
+            '<button type="button" role="menuitem" data-acc="' + s.id + '" title="\u0410\u043a\u043a\u0430\u0443\u043d\u0442 \u0438\u0441\u0442\u043e\u0447\u043d\u0438\u043a\u0430">\u0410\u043a\u043a\u0430\u0443\u043d\u0442</button>' +
+            '<button type="button" role="menuitem" data-copy="' + s.id + '" title="\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c ID">\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c ID</button>' +
+          '</div>' +
+        '</div>' +
       '</div>';
     el.appendChild(d);
   });
@@ -1218,6 +1233,22 @@ async function pickSourceAccount(cid) {
 }
 
 document.getElementById('sourcesList').addEventListener('click', (ev) => {
+  // Per-source overflow menu (⋯): hold the secondary actions (account, copy ID)
+  // so the card row stays compact. Tapping ⋯ toggles this card's menu and
+  // closes any other open one; tapping a menu item performs its action below.
+  const more = ev.target.closest('[data-more]');
+  if (more) {
+    ev.stopPropagation();
+    const card = more.closest('.src');
+    const menu = card ? card.querySelector('.srcmenu') : null;
+    const wasOpen = !!(menu && menu.classList.contains('open'));
+    document.querySelectorAll('.srcmenu.open').forEach((m) => m.classList.remove('open'));
+    if (menu && !wasOpen) menu.classList.add('open');
+    return;
+  }
+  if (ev.target.closest('.srcmenu')) {
+    document.querySelectorAll('.srcmenu.open').forEach((m) => m.classList.remove('open'));
+  }
   const open = ev.target.closest('[data-open]');
   if (open) {
     const u = open.dataset.open;
@@ -1250,6 +1281,17 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
     return;
   }
 });
+
+// Close any open per-source overflow menu when tapping elsewhere or scrolling
+// (the menu is positioned absolutely, so scrolling would misalign it).
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest('.srcmenu') && !ev.target.closest('[data-more]')) {
+    document.querySelectorAll('.srcmenu.open').forEach((m) => m.classList.remove('open'));
+  }
+});
+document.addEventListener('scroll', () => {
+  document.querySelectorAll('.srcmenu.open').forEach((m) => m.classList.remove('open'));
+}, true);
 
 document.getElementById('sourcesList').addEventListener('change', (ev) => {
   const a = ev.target.closest('[data-assign]');
