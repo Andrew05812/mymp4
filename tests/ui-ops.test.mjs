@@ -124,6 +124,32 @@ test('monitor render shows localized health and counters', () => {
   assert.match(html, /за 24 ч/);
 });
 
+test('monitor render HTML-escapes user-controlled title/category (XSS regression)', () => {
+  // A channel title / category name is user-controlled (it comes from Telegram).
+  // If it reached the DOM unescaped it would be stored XSS. The render must
+  // escape it, so no raw executable tag survives while the content is still shown.
+  u.tgvRenderMonitor({
+    sources: {
+      by_status: { active: 2 },
+      health: [
+        { id: 1, title: '<script>window.__xss=1</script>',
+          status: 'active', videos_24h: 1, delivered_24h: 1, errors_24h: 0 },
+        { id: 2, title: 'ok', status: 'active', videos_24h: 1, delivered_24h: 1,
+          errors_24h: 0, category: '"><img src=x onerror=window.__xss=1>' },
+      ],
+    },
+    queue: { pending: 0 },
+    categories: 0,
+  });
+  const html = els['ops-monitor'].innerHTML;
+  // No raw executable HTML tag may survive into the DOM.
+  assert.doesNotMatch(html, /<script/i);
+  assert.doesNotMatch(html, /<img\b/i);
+  // The content is still present, in escaped (harmless text) form.
+  assert.match(html, /&lt;script&gt;/);
+  assert.match(html, /&lt;img /);
+});
+
 test('backup render formats size and integrity', () => {
   u.tgvRenderBackup({
     backup_dir: '/backups', count: 1,
