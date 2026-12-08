@@ -1,0 +1,20 @@
+# tg-video-backup.service — versioned copy of /etc/systemd/system/tg-video-backup.service
+# Runs the WAL-safe SQLite backup script as a hardened oneshot. The timer
+# (tg-video-backup.timer) invokes it daily. ReadOnlyPaths locks the live data dir
+# read-only; only the backup dir is writable. Part of the tg-video release so the
+# backup mechanism is reproducible on a rebuild (see deploy/backup.md).
+[Unit]
+Description=Backup tg-video SQLite database
+
+[Service]
+Type=oneshot
+User=adelf
+Group=adelf
+UMask=0077
+ExecStart=/usr/bin/python3 /home/adelf/bin/backup_tg_video_db.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ReadOnlyPaths=/home/adelf/projects/tg-video/data
+ReadWritePaths=/home/adelf/backups/tg-video

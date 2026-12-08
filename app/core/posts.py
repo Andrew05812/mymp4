@@ -243,10 +243,11 @@ class PostStore:
                FROM posts p WHERE p.id=?""", (post_id,)).fetchone()
         return self._hydrate(r) if r else None
 
-    def _hydrate(self, r) -> Post:
-        items = list(self.conn.execute(
-            "SELECT pos, origin_msg_id, media_type, file_ref, file_id, file_name, file_size "
-            "FROM post_items WHERE post_id=? ORDER BY pos", (r["id"],)))
+    def _hydrate(self, r, items=None) -> Post:
+        if items is None:
+            items = list(self.conn.execute(
+                "SELECT pos, origin_msg_id, media_type, file_ref, file_id, file_name, file_size "
+                "FROM post_items WHERE post_id=? ORDER BY pos", (r["id"],)))
         item_dicts = [
             {"pos": it["pos"], "origin_msg_id": it["origin_msg_id"],
              "media_type": it["media_type"], "file_ref": it["file_ref"],
@@ -263,6 +264,22 @@ class PostStore:
             frame_source=r["frame_source"] or "none", ts=r["ts"],
             deleted_at=r["deleted_at"], items=item_dicts,
         )
+
+    def _hydrate_many(self, rows) -> list[Post]:
+        """Hydrate a page of posts with ONE items-query (IN) instead of one query
+        per post (3.8.0 perf: removes the N+1 on the history tab)."""
+        if not rows:
+            return []
+        ids = [r["id"] for r in rows]
+        marks = ",".join("?" * len(ids))
+        item_rows = self.conn.execute(
+            "SELECT post_id, pos, origin_msg_id, media_type, file_ref, file_id, "
+            "file_name, file_size FROM post_items WHERE post_id IN (" + marks + ") "
+            "ORDER BY post_id, pos", ids).fetchall()
+        by_post: dict[int, list] = {}
+        for it in item_rows:
+            by_post.setdefault(it["post_id"], []).append(it)
+        return [self._hydrate(r, by_post.get(r["id"], [])) for r in rows]
 
     def list_for_source(self, source_id: int, *, kind: str | None = None,
                         q: str | None = None, limit: int = 100,
@@ -287,7 +304,7 @@ class PostStore:
                " ORDER BY p.ts DESC LIMIT ? OFFSET ?")
         args += [limit, offset]
         rows = self.conn.execute(sql, args).fetchall()
-        return [self._hydrate(r) for r in rows]
+        return self._hydrate_many(rows)
 
     def count_for_source(self, source_id: int, *, kind: str | None = None) -> int:
         where = ["p.source_id=?", "p.deleted_at IS NULL"]

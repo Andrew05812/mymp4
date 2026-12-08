@@ -64,6 +64,12 @@
 .tgv-banner-warn{background:color-mix(in srgb,#e0a52a 20%,var(--bg));color:#8a6508}
 .tgv-banner-warn code{font-family:var(--mono,monospace);font-size:12px;background:color-mix(in srgb,#e0a52a 14%,transparent);padding:1px 4px;border-radius:4px}
 
+/* §7.3 worker-stall signal: shown in the monitor when in-flight tasks are past
+   their lease without progress (a live process with a wedged worker). */
+.monitor-stall{display:flex;gap:8px;align-items:center;background:color-mix(in srgb,#e05252 16%,var(--bg));color:var(--dest);
+  border:1px solid color-mix(in srgb,#e05252 40%,transparent);border-radius:12px;padding:9px 12px;
+  font-size:13px;font-weight:600;margin:0 0 10px}
+
 /* ---- focus + reduced motion --------------------------------------- */
 button:focus-visible,select:focus-visible,input:focus-visible,[data-sel]:focus-visible,
 [data-tab]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

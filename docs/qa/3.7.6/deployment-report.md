@@ -1,13 +1,24 @@
 # 3.7.6 — Production Deployment Report & Runbook (GMKtec K12)
 
-> **STATUS: EXECUTED on 2026-12-07 (verified).** All gates passed. Production is on
-> **3.7.6** (commit `931da51`, schema **v9**, `AUTH_REQUIRED=1` + `AUTH_MULTI_USER=1`),
-> Telegram connected, FFmpeg installed, and the legacy `restore-safety-*` leak was
-> pruned 80→5. The **only** action still outstanding is the **owner setting their
-> login password** in the Mini App (a one-time action only the owner's Telegram
-> account can perform — see §5). Server access for this run was via the user's own
-> key-based SSH over Tailscale (`adelf@100.116.158.118:2222`), because the
-> `mcp__server-mysw__*` tool was unavailable this session.
+> **STATUS: EXECUTED on 2026-12-07 (verified).** All gates passed. Production was
+> brought to **3.7.6** (initially deployed at `931da51`), schema **v9**,
+> `AUTH_REQUIRED=1` + `AUTH_MULTI_USER=1`, Telegram connected, FFmpeg installed, and
+> the legacy `restore-safety-*` leak was pruned 80→5. Server access for that run was
+> via the user's own key-based SSH over Tailscale
+> (`adelf@100.116.158.118:2222`), because the `mcp__server-mysw__*` tool was
+> unavailable that session.
+>
+> **⚠️ CURRENT PRODUCTION STATE (re-verified at the start of the 3.8.0 cycle):**
+> the production code is **`87b62a0`** (== `origin/main` `a99c5cc` app code) — *not*
+> `931da51`. After this 3.7.6 deploy, the **P2 SIGTERM fix** (`87b62a0`) was found in
+> the post-deploy soak, committed, and **re-deployed** (see `final-report.md` +
+> `87b62a0`). The **owner login-password bootstrap has since been completed**
+> (read-only check confirms `settings.auth.password_hash` is **SET**; an allowed user
+> was also added). So the two "outstanding" items in the original report are now both
+> resolved. **The runbook in sections 1–7 below is the as-executed 3.7.6 procedure,
+> kept for the record; the SHAs in it (`6a3ffb4`, `7bfade9`, `931da51`) are
+> historical (state at that time) and are NOT the current production code.** Do not
+> treat them as commands to re-run against the current system.
 >
 > **Execution results (2026-12-07):**
 > - Backup: `/home/adelf/backups/tg-video-3.7.6-20261207-170208` — consistent online
@@ -33,10 +44,18 @@
 | Storage | unbounded `restore-safety-*` (71 files) | self-pruning (keep 5) + new diagnostics/cleanup UI |
 
 Release notes for this jump are cumulative of 3.5.9→3.7.6; the tested unit is the
-final `7bfade9` tree. The v6→v9 migration was validated locally (migration
-tests + a fresh-DB startup) — it is additive and safe on existing rows.
+`7bfade9` tree (the 3.7.6 base code). **Note:** the code actually left running in
+production is `87b62a0` — the 3.7.6 base plus the P2 SIGTERM handler fix that was
+found in the post-deploy soak and re-deployed (see `final-report.md`). `7bfade9` and
+`931da51` are historical 3.7.6 commits; `87b62a0` / `a99c5cc` are current. The v6→v9
+migration was validated locally (migration tests + a fresh-DB startup) — it is
+additive and safe on existing rows.
 
 ## 1. Pre-deploy re-check (READ-ONLY — do first, record results)
+
+> *[Historical]* The `expect:` values below (schema **v6**, code **`6a3ffb4`**)
+> were the pre-3.7.6 baseline captured at that time. They are NOT the current state
+> (production is now schema v9 / code `87b62a0`).
 
 ```bash
 cd /home/adelf/projects/tg-video
@@ -117,7 +136,7 @@ it, but install it as agreed.)
 cd /home/adelf/projects/tg-video
 git fetch origin
 git status --porcelain           # must be clean; if dirty, stop and reconcile (never force)
-git checkout 7bfade9             # move the working tree to 3.7.6
+git checkout 7bfade9             # [HISTORICAL] 3.7.6 deploy commit. Current production code is 87b62a0.
 # No new Python dependencies in 3.7.6 (stdlib-only storage module). If
 # requirements.txt changed across the jump, run: .venv/bin/pip install -r requirements.txt
 sudo systemctl restart tg-video.service

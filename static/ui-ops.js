@@ -429,8 +429,16 @@ function tgvRenderMonitor(d) {
   });
   var rows = health.map(tgvMonRow).join('');
   var queuePending = (d.queue && d.queue.pending != null) ? d.queue.pending : 0;
+  // §7.3 worker-stall signal: in-flight tasks past their lease without progress.
+  var stale = (d.worker && d.worker.stale_inflight && d.worker.stale_inflight.total) || 0;
+  var stallWarn = stale > 0
+    ? '<div class="monitor-stall">⚠️ Очередь не продвигается: ' + stale +
+      (stale === 1 ? ' задача в обработке без прогресса' : ' задачи в обработке без прогресса') +
+      ' (лизинг истёк). Перезапуск службы вернёт их в обработку.</div>'
+    : '';
   document.getElementById('ops-monitor').innerHTML =
     tgvPaneHead('monitor', 'Мониторинг') +
+    stallWarn +
     '<div class="statgrid">' +
     tgvStat(b.active || 0, 'активные') +
     tgvStat(b.paused || 0, 'на паузе') +

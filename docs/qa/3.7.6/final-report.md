@@ -2,7 +2,9 @@
 
 ## What 3.7.6 delivered (local — DONE, verified, published)
 
-**Committed + pushed:** `7bfade9` on `origin/main` (from `e161648` / 3.7.5).
+**Committed + pushed:** 3.7.6 base code `7bfade9` (from `e161648` / 3.7.5). `origin/main`
+is now `a99c5cc` (the 3.7.6 docs + the P2 SIGTERM fix), and production runs the app
+code at `87b62a0` (see the P2 item below).
 
 1. **P1 fix — caption-text search 500.** Root-caused (binding-count mismatch in
    `posts.list_for_source`) and fixed at the source; regression test added.
@@ -19,7 +21,9 @@
 
 ## Verification (high confidence — reproduced this session)
 
-- **pytest: 317 passed** (306 + 10 storage + 1 q-search regression).
+- **pytest: 318 collected** — 317 pass on Windows + the POSIX-only SIGTERM
+  regression test (skips on Windows; runs + passes on Linux/Docker, where the full
+  318 pass).
 - **ruff `app/`: clean.** New/edited files clean.
 - **JS/HTML syntax:** `node --check` clean (all `static/ui-*.js` + inline blocks).
 - **Linux/Ubuntu 24.04 (Docker): 12/12** — real `app.py`, v6→v9 migration, SIGTERM
@@ -38,7 +42,7 @@ Production now ends on **3.7.6**:
   (additive, `integrity_check: ok`); data preserved (7 sources; queue 583→600;
   events 1837→1890 — only grew, no loss); `telegram_connected:true`; `GET /` → 200.
 - **Phase B** — `AUTH_REQUIRED=1` + `AUTH_MULTI_USER=1`; unauthenticated API calls
-  return **401**; owner password **pending bootstrap**.
+  return **401**; owner password **pending bootstrap** (since completed — see below).
 - **FFmpeg** `6.1.1-3ubuntu5` installed + working.
 - **§9 cleanup** — `restore-safety-*` **80 → 5** files (9.4M → 600K) via the app's
   own symlink-safe `prune_restore_safety`; service stayed healthy.
@@ -49,12 +53,14 @@ Production now ends on **3.7.6**:
   `received 15, stopping cleanly` → `graceful shutdown complete` with **0**
   TypeErrors (was 2 per restart). Production code is now `87b62a0` (== origin/main).
 
-**One user action remains:** the **owner** opens the Mini App and sets their login
-password (bootstrap). The owner is always-allowed and reaches the bootstrap screen
-even with auth on; a non-owner is locked out until authorized. This is a one-time
-action only the owner's own Telegram account can perform — an agent cannot do it on
-the owner's behalf. If anything misbehaves, restore `.env.pre-auth` + restart to
-return to auth-off.
+**One user action remained (now completed):** the **owner** opened the Mini App and
+set their login password (bootstrap). *Verified read-only at the start of the 3.8.0
+cycle: `settings.auth.password_hash` is **SET** and one allowed user has been
+added.* The owner is always-allowed and reaches the bootstrap screen even with auth
+on; a non-owner is locked out until authorized. This was a one-time action only the
+owner's own Telegram account could perform — an agent cannot do it on the owner's
+behalf. If anything misbehaves, restore `.env.pre-auth` + restart to return to
+auth-off.
 
 ## Confidence separation
 
@@ -67,5 +73,6 @@ return to auth-off.
 
 ## State after this session
 
-Production is on **3.7.6** (code + schema + auth-on), fully verified. The single
-remaining step is the owner's one-time password bootstrap in the Mini App.
+Production is on **3.7.6** (code `87b62a0` + schema v9 + auth-on), fully verified.
+The single remaining step (the owner's one-time password bootstrap) has since been
+**completed** (verified read-only in the 3.8.0 cycle).

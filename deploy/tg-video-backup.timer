@@ -1,0 +1,15 @@
+# tg-video-backup.timer — versioned copy of /etc/systemd/system/tg-video-backup.timer
+# Daily backup at 03:15. Persistent=true catches up a missed run if the box was
+# off at that time; RandomizedDelaySec jitter avoids a fixed predictable instant.
+# Part of the tg-video release so the backup mechanism is reproducible on a rebuild.
+[Unit]
+Description=Daily tg-video database backup
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=true
+RandomizedDelaySec=10m
+Unit=tg-video-backup.service
+
+[Install]
+WantedBy=timers.target

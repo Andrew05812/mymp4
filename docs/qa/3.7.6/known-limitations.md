@@ -5,10 +5,13 @@ Stated honestly; separates what is confirmed from what is not.
 1. **Owner bootstrap is a user action, not an agent action.** The production
    deploy (code + v6→v9 migration + `AUTH_REQUIRED=1`/`AUTH_MULTI_USER=1` + FFmpeg
    + cleanup) was **executed and verified** on 2026-12-07 over the user's own
-   SSH. The one remaining step is the **owner setting their login password** in
+   SSH. The one remaining step was the **owner setting their login password** in
    the Mini App — that requires the owner's own Telegram account, so an agent
-   cannot perform it on their behalf. Until then, non-owner access is locked out
-   (correct, by design) and the owner can still reach the bootstrap screen.
+   cannot perform it on their behalf. *Update (3.8.0 cycle): this has since been
+   **completed** — a read-only check confirms `settings.auth.password_hash` is SET
+   and an allowed user was added.* (Historically: until it was done, non-owner
+   access was locked out — correct by design — and the owner could still reach the
+   bootstrap screen.)
 
 2. **E2E used a fixture backend + fake Telegram transport.** Functional and
    browser scenarios (A–I, storage, adaptive) were verified against

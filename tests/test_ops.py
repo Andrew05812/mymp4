@@ -96,7 +96,11 @@ def test_monitoring(client, db):
     h = _h()
     r = client.get("/api/monitoring", headers=h)
     assert r.status_code == 200
-    assert "queue" in r.json() and "sources" in r.json()
+    body = r.json()
+    assert "queue" in body and "sources" in body
+    # §7.3: worker/pipeline liveness is surfaced (a live process can still have a
+    # wedged worker), so a stall is not hidden behind "everything is fine".
+    assert "worker" in body and body["worker"]["making_progress"] is True
 
 
 def test_export_has_no_secrets(client, db):

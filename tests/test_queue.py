@@ -111,6 +111,33 @@ def test_recover_reclaims_stuck_processing(db):
     assert q.counts()[STATUS_PENDING] == 1
 
 
+def test_stale_inflight_flags_lease_expired_processing(db):
+    """§7.3: a task still in processing past its lease is a stall signal (a live
+    process can have a wedged worker). A fresh lease is not flagged; completing it
+    clears the flag. recover() clears it by reclaiming the stuck task to pending."""
+    clock = Clock()
+    q = Queue(db.conn, lease_seconds=300, now_fn=clock)
+    tid, _ = q.enqueue(1001, 1)
+    q.claim("w1", limit=1)
+    assert q.counts()[STATUS_PROCESSING] == 1
+    assert q.stale_inflight()["total"] == 0, "fresh lease is not stale"
+    # Worker never finished it and the lease expired -> stalled.
+    clock.advance(301)
+    stale = q.stale_inflight()
+    assert stale["total"] == 1 and stale["processing"] == 1
+    # A healthy worker that completes it is no longer stale.
+    q.complete(tid, destination=-1009999999999)
+    assert q.stale_inflight()["total"] == 0
+    # And recover() clears a stuck task by reclaiming it to pending.
+    q2 = Queue(db.conn, lease_seconds=300, now_fn=clock)
+    tid2, _ = q2.enqueue(2002, 2)
+    q2.claim("w1", limit=1)
+    clock.advance(301)
+    assert q2.stale_inflight()["total"] == 1
+    assert q2.recover()["processing"] == 1
+    assert q2.stale_inflight()["total"] == 0
+
+
 def test_fail_to_retry_then_dead_letter(db):
     clock = Clock()
     q = Queue(db.conn, max_attempts=2, base_backoff=60, lease_seconds=300,
