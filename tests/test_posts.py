@@ -238,3 +238,55 @@ def test_list_for_source_batches_item_loads_no_n_plus_one(store):
     assert [it["origin_msg_id"] for it in album.items] == [10, 11]
     # efficiency: batched (<=2 queries), not N+1 (1 + 6 = 7)
     assert proxy.count <= 2, f"expected batched hydration, got {proxy.count} queries"
+
+
+# -- 3.9.0 / §8.1 + FR-09: global list + count always matches the filters ----
+def test_count_matches_q_filter(store):
+    """§8.1 regression: the count must respect the text/numeric q exactly like
+    the page it counts (previously count ignored q)."""
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=100,
+                         message=FakeMsg(photo=1, text="Привет мир"))
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=200,
+                         message=FakeMsg(photo=1, text="Другой пост"))
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=300,
+                         message=FakeMsg(photo=1, text="Третья запись"))
+    for q in ("Привет", "Другой", "нет-совпадений"):
+        rows = store.list_posts(source_id=1, q=q)
+        assert store.count_posts(source_id=1, q=q) == len(rows), q
+    # numeric q (origin_msg_id) also reflected in the count
+    rows = store.list_posts(source_id=1, q="200")
+    assert store.count_posts(source_id=1, q="200") == len(rows) == 1
+
+
+def test_global_list_spans_all_sources(store):
+    """FR-09: source_id=None returns the GLOBAL catalog across every source."""
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=1,
+                         message=FakeMsg(video=1, text="src one"))
+    store.capture_single(source_id=2, origin_chat=-1, origin_msg_id=1,
+                         message=FakeMsg(photo=1, text="src two"))
+    store.capture_single(source_id=2, origin_chat=-1, origin_msg_id=2,
+                         message=FakeMsg(text="src two text"))
+    all_rows = store.list_posts()  # no source filter
+    assert len(all_rows) == 3
+    assert store.count_posts() == 3
+    # per-source still works and partitions the global set
+    assert len(store.list_posts(source_id=1)) == 1
+    assert len(store.list_posts(source_id=2)) == 2
+    # global + kind filter
+    assert store.count_posts(kind=KIND_TEXT) == 1
+    assert len(store.list_posts(kind=KIND_TEXT)) == 1
+    # global + q filter spans sources
+    assert store.count_posts(q="src two") == 2
+    assert len(store.list_posts(q="src two")) == 2
+
+
+def test_count_matches_kind_and_q_combined(store):
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=1,
+                         message=FakeMsg(video=1, text="alpha"))
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=2,
+                         message=FakeMsg(photo=1, text="beta"))
+    store.capture_single(source_id=1, origin_chat=-1, origin_msg_id=3,
+                         message=FakeMsg(video=1, text="gamma"))
+    assert store.count_posts(source_id=1, kind=KIND_VIDEO, q="alpha") == 1
+    assert len(store.list_posts(source_id=1, kind=KIND_VIDEO, q="alpha")) == 1
+    assert store.count_posts(source_id=1, kind=KIND_VIDEO, q="zzz") == 0

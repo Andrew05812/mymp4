@@ -434,6 +434,7 @@ padding:10px;margin:8px 0;cursor:pointer;position:relative;min-width:0}
 
 <nav class="tabbar" id="tabnav" role="tablist" aria-label="Разделы приложения">
   <button type="button" id="tab-srcs" data-tab="srcs" class="on" role="tab" aria-selected="true" aria-controls="view-srcs"><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h10"/></svg></span>Источники</button>
+  <button type="button" id="tab-posts" data-tab="posts" role="tab" aria-selected="false" aria-controls="ops-posts"><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 10h16"/><path d="M4 15h10"/><path d="M4 19h7"/></svg></span>Посты</button>
   <button type="button" id="tab-queue" data-tab="queue" role="tab" aria-selected="false" aria-controls="ops-queue"><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v9H3z"/></svg></span>Очередь</button>
   <button type="button" id="tab-history" data-tab="history" role="tab" aria-selected="false" aria-controls="ops-history"><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></span>История</button>
   <button type="button" id="tab-monitor" data-tab="monitor" role="tab" aria-selected="false" aria-controls="ops-monitor"><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19V5"/><path d="M4 19h16"/><path d="m7 15 4-6 3 3 4-6"/></svg></span>Монитор</button>
@@ -443,6 +444,7 @@ padding:10px;margin:8px 0;cursor:pointer;position:relative;min-width:0}
   <button type="button" id="tab-access" data-tab="access" role="tab" aria-selected="false" aria-controls="ops-access" hidden><span class="ti" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 8.5 8 11 4.6-2.5 8-6 8-11V5z"/><path d="m9 12 2 2 4-4"/></svg></span>Доступ</button>
 </nav>
 <div id="ops-queue" role="tabpanel" aria-labelledby="tab-queue" hidden></div>
+<div id="ops-posts" role="tabpanel" aria-labelledby="tab-posts" hidden></div>
 <div id="ops-history" role="tabpanel" aria-labelledby="tab-history" hidden></div>
 <div id="ops-monitor" role="tabpanel" aria-labelledby="tab-monitor" hidden></div>
 <div id="ops-rules" role="tabpanel" aria-labelledby="tab-rules" hidden></div>
@@ -1379,7 +1381,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.7.6"></script>
+<script src="/static/ui-ops.js?v=3.9.0"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1427,6 +1429,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.7.6"></script>
+<script src="/static/ui-posts.js?v=3.9.0"></script>
 </body>
 </html>

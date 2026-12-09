@@ -281,11 +281,17 @@ class PostStore:
             by_post.setdefault(it["post_id"], []).append(it)
         return [self._hydrate(r, by_post.get(r["id"], [])) for r in rows]
 
-    def list_for_source(self, source_id: int, *, kind: str | None = None,
-                        q: str | None = None, limit: int = 100,
-                        offset: int = 0, include_deleted: bool = False) -> list[Post]:
-        where = ["p.source_id=?", "p.deleted_at IS NULL"]
-        args: list = [source_id]
+    def _where_posts(self, *, source_id: int | None, kind: str | None,
+                     q: str | None, include_deleted: bool = False):
+        """Shared WHERE builder for list + count so the two can never diverge
+        (this is the 3.8.0/§8.1 fix: the count must respect the same filters
+        -- including the text/numeric `q` -- as the page it counts)."""
+        where: list[str] = []
+        args: list = []
+        if not include_deleted:
+            where.append("p.deleted_at IS NULL")
+        if source_id is not None:
+            where.append("p.source_id=?"); args.append(source_id)
         if kind:
             where.append("p.kind=?"); args.append(kind)
         if q:
@@ -295,24 +301,41 @@ class PostStore:
             # parameter count always matches the placeholders.
             if q.lstrip("-").isdigit():
                 where.append("(p.caption LIKE ? OR p.origin_msg_id = ?)")
-                args.append(f"%{q}%")
-                args.append(int(q))
+                args.append(f"%{q}%"); args.append(int(q))
             else:
-                where.append("p.caption LIKE ?")
-                args.append(f"%{q}%")
+                where.append("p.caption LIKE ?"); args.append(f"%{q}%")
+        return where, args
+
+    def list_posts(self, *, source_id: int | None = None, kind: str | None = None,
+                   q: str | None = None, limit: int = 100, offset: int = 0,
+                   include_deleted: bool = False) -> list[Post]:
+        """List posts; ``source_id=None`` -> the GLOBAL catalog (FR-09
+        'Previous Posts'). New-first (ts DESC)."""
+        where, args = self._where_posts(source_id=source_id, kind=kind, q=q,
+                                        include_deleted=include_deleted)
         sql = ("SELECT p.* FROM posts p WHERE " + " AND ".join(where) +
                " ORDER BY p.ts DESC LIMIT ? OFFSET ?")
         args += [limit, offset]
         rows = self.conn.execute(sql, args).fetchall()
         return self._hydrate_many(rows)
 
-    def count_for_source(self, source_id: int, *, kind: str | None = None) -> int:
-        where = ["p.source_id=?", "p.deleted_at IS NULL"]
-        args: list = [source_id]
-        if kind:
-            where.append("p.kind=?"); args.append(kind)
+    def count_posts(self, *, source_id: int | None = None, kind: str | None = None,
+                    q: str | None = None) -> int:
+        where, args = self._where_posts(source_id=source_id, kind=kind, q=q)
         return int(self.conn.execute(
             "SELECT COUNT(*) FROM posts p WHERE " + " AND ".join(where), args).fetchone()[0])
+
+    # Backward-compatible wrappers (source-scoped, used by existing callers/tests).
+    def list_for_source(self, source_id: int, *, kind: str | None = None,
+                        q: str | None = None, limit: int = 100,
+                        offset: int = 0, include_deleted: bool = False) -> list[Post]:
+        return self.list_posts(source_id=source_id, kind=kind, q=q,
+                               limit=limit, offset=offset,
+                               include_deleted=include_deleted)
+
+    def count_for_source(self, source_id: int, *, kind: str | None = None,
+                         q: str | None = None) -> int:
+        return self.count_posts(source_id=source_id, kind=kind, q=q)
 
     # -- mutate ------------------------------------------------------------
     def set_caption(self, post_id: int, *, caption: str, mode: str,

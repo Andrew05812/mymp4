@@ -677,12 +677,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         def list_posts(source_id: int | None = None, kind: str | None = None,
                        q: str | None = None, limit: int = Query(100, ge=1, le=500),
                        offset: int = Query(0, ge=0)):
-            if source_id is None:
-                raise HTTPException(status_code=400, detail="source_id required")
-            items = post_store.list_for_source(source_id, kind=kind, q=q,
-                                               limit=limit, offset=offset)
+            # 3.9.0 / FR-09: source_id is now OPTIONAL -- None returns the GLOBAL
+            # "Previous Posts" catalog (all sources, newest first). The count
+            # always respects the same filters as the page (incl. text/numeric q),
+            # fixing the 3.8.0 count bug (§8.1: count ignored q).
+            items = post_store.list_posts(source_id=source_id, kind=kind, q=q,
+                                          limit=limit, offset=offset)
             return {"posts": [p.to_dict() for p in items],
-                    "count": post_store.count_for_source(source_id, kind=kind)}
+                    "count": post_store.count_posts(source_id=source_id, kind=kind, q=q)}
 
         @app.get("/api/posts/{post_id}", dependencies=[Depends(auth_dep)])
         def get_post(post_id: int):

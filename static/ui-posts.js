@@ -11,7 +11,7 @@
  */
 (function () {
   'use strict';
-  var state = { sourceId: null, posts: [], selected: new Set(), previewPost: null, lastSource: {} };
+  var state = { sourceId: null, posts: [], allPosts: [], selected: new Set(), previewPost: null, lastSource: {} };
 
   function el(html) { var d = document.createElement('div'); d.innerHTML = html.trim(); return d.firstElementChild; }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -150,39 +150,107 @@
     var ki = kindInfo(p.kind); return ki.label + ' #' + p.origin_msg_id;
   }
 
-  function renderPosts(count) {
-    var box = byId('postsList');
-    box.innerHTML = '';
-    if (!state.posts.length) { box.innerHTML = '<div style="padding:16px;color:var(--hint);text-align:center">Нет прошедших постов</div>'; return; }
-    state.posts.forEach(function (p) {
-      var ki = kindInfo(p.kind);
-      var n = p.items && p.items.length ? ' · ' + p.items.length + ' фото' : '';
-      var card = el(
-        '<div class="postcard" data-post="' + p.id + '" tabindex="0">' +
-        '  <label class="pcheck" data-pcheck="' + p.id + '" title="Выбрать" aria-label="Выбрать">' + (state.selected.has(p.id) ? '✓' : '') + '</label>' +
-        '  <div class="pthumb">' + postThumb(p) + '</div>' +
-        '  <div class="pbody"><div class="ptitle">' + esc(postTitle(p)) + '</div>' +
-        '    <div class="pmeta"><span class="kindtag">' + ki.label + n + '</span><span>' + esc(fmtDate(p.ts)) + '</span></div></div>' +
-        '  <button type="button" class="pmenu" data-pmenu="' + p.id + '" aria-label="Действия">⋯</button>' +
-        '</div>');
-      card.addEventListener('click', function (e) {
-        if (e.target.closest('[data-pcheck]') || e.target.closest('[data-pmenu]')) return;
-        openPreview(p.id);
-      });
-      card.querySelector('[data-pcheck]').addEventListener('click', function (e) {
-        e.stopPropagation();
-        var id = Number(e.currentTarget.getAttribute('data-pcheck'));
-        if (state.selected.has(id)) state.selected.delete(id); else state.selected.add(id);
-        e.currentTarget.textContent = state.selected.has(id) ? '✓' : '';
-        e.currentTarget.classList.toggle('on', state.selected.has(id));
-        updateForwardBar();
-      });
-      card.querySelector('[data-pmenu]').addEventListener('click', function (e) { e.stopPropagation(); openPostMenu(p.id, e.currentTarget); });
-      box.appendChild(card);
+  // Shared card markup + wiring so the per-source modal and the global
+  // "Previous Posts" tab render identical rows and reuse the same preview/menu
+  // (both resolve by post id).
+  function postCardHtml(p) {
+    var ki = kindInfo(p.kind);
+    var n = p.items && p.items.length ? ' · ' + p.items.length + ' фото' : '';
+    return '<div class="postcard" data-post="' + p.id + '" tabindex="0">' +
+      '  <label class="pcheck" data-pcheck="' + p.id + '" title="Выбрать" aria-label="Выбрать">' + (state.selected.has(p.id) ? '✓' : '') + '</label>' +
+      '  <div class="pthumb">' + postThumb(p) + '</div>' +
+      '  <div class="pbody"><div class="ptitle">' + esc(postTitle(p)) + '</div>' +
+      '    <div class="pmeta"><span class="kindtag">' + ki.label + n + '</span><span>' + esc(fmtDate(p.ts)) + '</span></div></div>' +
+      '  <button type="button" class="pmenu" data-pmenu="' + p.id + '" aria-label="Действия">⋯</button>' +
+      '</div>';
+  }
+  function wirePostCard(card, p) {
+    card.addEventListener('click', function (e) {
+      if (e.target.closest('[data-pcheck]') || e.target.closest('[data-pmenu]')) return;
+      openPreview(p.id);
     });
+    card.querySelector('[data-pcheck]').addEventListener('click', function (e) {
+      e.stopPropagation();
+      var id = Number(e.currentTarget.getAttribute('data-pcheck'));
+      if (state.selected.has(id)) state.selected.delete(id); else state.selected.add(id);
+      e.currentTarget.textContent = state.selected.has(id) ? '✓' : '';
+      e.currentTarget.classList.toggle('on', state.selected.has(id));
+      updateForwardBar();
+    });
+    card.querySelector('[data-pmenu]').addEventListener('click', function (e) { e.stopPropagation(); openPostMenu(p.id, e.currentTarget); });
+  }
+  function renderPostsInto(box, posts) {
+    box.innerHTML = '';
+    if (!posts.length) { box.innerHTML = '<div style="padding:16px;color:var(--hint);text-align:center">Нет прошедших постов</div>'; return; }
+    posts.forEach(function (p) { var card = el(postCardHtml(p)); wirePostCard(card, p); box.appendChild(card); });
     hydrateMedia(box);
+  }
+  function renderPosts(count) {
+    renderPostsInto(byId('postsList'), state.posts);
     updateForwardBar();
   }
+
+  // -- FR-09: global "Предыдущие посты" tab ----------------------------------
+  var allPostsState = { q: '', source_id: null, kind: '', offset: 0, total: 0, loading: false };
+  var ALL_PAGE = 100;
+  function loadAllPosts() {
+    var pane = byId('ops-posts'); if (!pane) return;
+    pane.innerHTML =
+      '<div class="panehead"><b>Предыдущие посты</b>' +
+      '<button type="button" class="iconbtn" data-oprefresh="posts" aria-label="Обновить" title="Обновить">⟳</button></div>' +
+      '<div class="panebar" style="display:flex;gap:6px;flex-wrap:wrap;padding:4px 0">' +
+      '  <input type="search" id="allQ" placeholder="Поиск по тексту / №" value="' + esc(allPostsState.q) + '" style="flex:1;min-width:130px">' +
+      '  <select id="allSrc" aria-label="Источник" style="max-width:150px"><option value="">Все источники</option></select>' +
+      '  <select id="allKind" aria-label="Тип" style="max-width:130px">' +
+      '    <option value="">Все типы</option><option value="video">Видео</option>' +
+      '    <option value="photo">Фото</option><option value="album">Альбом</option>' +
+      '    <option value="document">Документ</option><option value="link">Ссылка</option>' +
+      '    <option value="text">Текст</option></select>' +
+      '</div>' +
+      '<div id="allMeta" style="font-size:12px;color:var(--hint);padding:6px 2px"></div>' +
+      '<div id="allList"></div>' +
+      '<div style="text-align:center;padding:10px"><button type="button" class="btn plain" id="allMore" style="display:none">Загрузить ещё</button></div>';
+    var ssel = byId('allSrc');
+    (window.S && S.sources || []).forEach(function (s) {
+      var o = document.createElement('option'); o.value = s.id; o.textContent = (s.title || ('#' + s.id)); ssel.appendChild(o);
+    });
+    ssel.value = allPostsState.source_id || '';
+    byId('allKind').value = allPostsState.kind || '';
+    var q = byId('allQ'), st = null;
+    q.addEventListener('input', function () { clearTimeout(st); st = setTimeout(function () { allPostsState.q = q.value; loadAllPostsData(0, false); }, 350); });
+    ssel.addEventListener('change', function () { allPostsState.source_id = ssel.value ? Number(ssel.value) : null; loadAllPostsData(0, false); });
+    byId('allKind').addEventListener('change', function () { allPostsState.kind = this.value; loadAllPostsData(0, false); });
+    byId('allMore').addEventListener('click', function () { loadAllPostsData(allPostsState.offset, true); });
+    loadAllPostsData(0, false);
+  }
+  function loadAllPostsData(offset, append) {
+    if (allPostsState.loading) return;
+    allPostsState.loading = true;
+    var list = byId('allList');
+    var params = 'limit=' + ALL_PAGE + '&offset=' + offset;
+    if (allPostsState.source_id) params += '&source_id=' + allPostsState.source_id;
+    if (allPostsState.kind) params += '&kind=' + encodeURIComponent(allPostsState.kind);
+    if (allPostsState.q) params += '&q=' + encodeURIComponent(allPostsState.q);
+    if (!append) list.innerHTML = '<div style="padding:16px;color:var(--hint)">Загрузка…</div>';
+    api('/api/posts?' + params).then(function (j) {
+      var rows = j.posts || [];
+      allPostsState.total = j.count || 0;
+      allPostsState.offset = offset + rows.length;
+      state.allPosts = append ? state.allPosts.concat(rows) : rows;
+      if (append) {
+        rows.forEach(function (p) { var c = el(postCardHtml(p)); wirePostCard(c, p); list.appendChild(c); });
+        hydrateMedia(list);
+      } else { renderPostsInto(list, state.allPosts); }
+      byId('allMeta').textContent = allPostsState.total + ' пост(ов) · показано ' + state.allPosts.length;
+      byId('allMore').style.display = state.allPosts.length < allPostsState.total ? 'inline-block' : 'none';
+      updateForwardBar();
+      allPostsState.loading = false;
+    }).catch(function (e) {
+      allPostsState.loading = false;
+      list.innerHTML = '<div style="padding:16px;color:var(--hint)">' + esc(e.message) + '</div>';
+    });
+  }
+  function allPostsTabActive() { var el = byId('ops-posts'); return !!(el && !el.hidden); }
 
   // floating forward bar (reuses bulkbar pattern)
   function updateForwardBar() {
@@ -361,6 +429,7 @@
       (function next(i) {
         if (i >= ids.length) { byId('fwdGo').disabled = false; closeForward(); state.selected = new Set();
           if (state.sourceId) refreshPosts();
+          if (allPostsTabActive()) loadAllPostsData(0, false);
           toast(failed ? 'Готово: ' + (ids.length - failed) + ' ок, ' + failed + ' ошиб.' : 'Переслано ' + ids.length);
           return; }
         var mode = byId('fwdUseCaption').checked ? 'custom' : 'original';
@@ -644,7 +713,7 @@
   window.tgvPosts = {
     openPosts: openPosts, refreshPosts: refreshPosts, openPreview: openPreview,
     openEditor: openEditor, navigateToSource: navigateToSource, loadAccounts: loadAccounts,
-    checkAuth: checkAuth, addAccount: addAccount,
+    checkAuth: checkAuth, addAccount: addAccount, loadAllPosts: loadAllPosts,
     loadAccess: loadAccess, accessAdd: accessAdd, setAccessTabVisible: setAccessTabVisible,
   };
 
@@ -674,6 +743,9 @@
     // accounts tab wiring
     var tabAcc = byId('tab-accounts');
     if (tabAcc) tabAcc.addEventListener('click', function () { loadAccounts(); });
+    // 3.9.0 / FR-09: global "Previous Posts" tab
+    var tabPosts = byId('tab-posts');
+    if (tabPosts) tabPosts.addEventListener('click', function () { loadAllPosts(); });
     if (byId('btnAddAccount')) byId('btnAddAccount').addEventListener('click', addAccount);
     // 3.7.5 access management wiring (owner-only tab)
     if (byId('tab-access')) byId('tab-access').addEventListener('click', function () { loadAccess(); });
