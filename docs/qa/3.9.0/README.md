@@ -3,7 +3,7 @@
 Полный QA-цикл релиза **3.9.0**: замыкание функциональных требований
 FR-01…FR-11, найденные и исправленные дефекты, полная регрессия на двух ОС,
 реальная верификация по живым данным прода, безопасный деплой на GMKtec K12 и
-22 документа.
+25 документов.
 
 **Код в проде:** `0c0eb44` (ветка `feat/3.9.0-user-requirements` → merge в `main`).
 **Схема БД:** v9 (без изменения — у 3.9.0 нет миграции).
@@ -77,7 +77,7 @@ FR-01…FR-11, найденные и исправленные дефекты, п
 edge; при попадании на «плохой» edge — транзиентный таймаут (сторона Cloudflare).
 См. [`deployment-report.md`](./deployment-report.md), [`known-limitations.md`](./known-limitations.md).
 
-## Все 22 документа
+## Все документы (25)
 
 1. [`README.md`](./README.md) — этот индекс.
 2. [`requirements-traceability.md`](./requirements-traceability.md) — FR-01…11 → код/тест/статус.
@@ -101,6 +101,9 @@ edge; при попадании на «плохой» edge — транзиен�
 20. [`known-limitations.md`](./known-limitations.md) — ограничения.
 21. [`rollback.md`](./rollback.md) — план отката.
 22. [`final-report.md`](./final-report.md) — итоговый отчёт.
+23. [`FINAL-CLOSEOUT.md`](./FINAL-CLOSEOUT.md) — **честный итог** (окончательные статусы FR, Worker B, real-TG).
+24. [`real-telegram-acceptance.md`](./real-telegram-acceptance.md) — real-TG приёмка (честно: PASS/BLOCKED).
+25. [`post-release-functional-audit.md`](./post-release-functional-audit.md) — post-release UX/functional аудит.
 
 ## Коммиты 3.9.0 (2095d02 → 0c0eb44)
 
