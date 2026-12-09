@@ -252,11 +252,18 @@ def test_open_access_wrong_password_rejected(acc_owner_open):
 
 
 def test_open_access_revocation_still_blocks(acc_owner_open):
-    """Explicit revocation blocks even with the correct password."""
+    """Explicit revocation blocks even with the correct password.
+
+    The security guarantee: a revoked user loses API access IMMEDIATELY --
+    is_access_granted() (the exact check auth_dep runs on every request) is
+    False right after revoke_user(), even though a valid grant row existed.
+    """
     a, _ = acc_owner_open
     a.verify(555, PWD, now=1000.0)
     assert a.is_access_granted(555, now=1001.0)
     a.revoke_user(555, reason="leaving")
+    # Immediate loss of access -- the API gate (auth_dep) sees False at once.
+    assert a.is_access_granted(555, now=1001.0) is False
     assert a.is_allowed(555) is False
     assert a.state_of(555, now=1001.0) == "revoked"
     r = a.verify(555, PWD, now=1000.0 + 1)
