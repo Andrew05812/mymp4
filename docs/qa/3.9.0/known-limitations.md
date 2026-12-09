@@ -2,12 +2,12 @@
 
 ## Открытые (честно)
 
-1. **Публичный Cloudflare Worker B таймаутит** (0 bytes) на момент деплоя.
-   App (`127.0.0.1:8080`) и Tailscale Funnel (`mysw.taildbba3c.ts.net`) **VERIFIED**
-   (200, быстрый). Вероятно транзиент Cloudflare-стороны. Worker развёрнут
-   напрямую (не в deployable-репо); повторный деплой требует Cloudflare API
-   (в сессии недоступен). **Funnel-фолбэк работает.** Статус: BLOCKED/monitoring.
-   См. [`deployment-report.md`](./deployment-report.md).
+1. **Публичный Cloudflare Worker B — диагностика завершена (2026-12-09):** Worker
+   **развёрнут и функционален** (`/`, `/healthz`, JS, `/api/*` → 200/401 через
+   known-good CF edge). Таймауты на момент деплоя = **транзиент Cloudflare Edge**
+   (TLS-handshake hang на default-resolved edge IP, master-doc §4) — НЕ сбой Worker
+   и НЕ дефект mymp4. Публичный URL доступен при «хорошем» edge; Funnel-фолбэк
+   (`mysw.taildbba3c.ts.net`) работает всегда. См. [`deployment-report.md`](./deployment-report.md).
 
 2. **Интерактивные real-TG UI-потоки не прогонялись в сессии** (нужна сессия
    владельца / тестовый аккаунт): реальная **доставка** нового альбома (FR-03),

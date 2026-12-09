@@ -33,8 +33,9 @@
 ## Границы (не трогалось)
 
 - Flowseal `127.0.0.1:1443` — потребитель (не перенастраивался).
-- Worker A/B, Tailscale, mybot, lnd, `cloudflared` — **не изменялись** (см.
-  [`deployment-report.md`](./deployment-report.md) про открытый Worker B).
+- Worker A/B, Tailscale, mybot, lnd, `cloudflared` — **не изменялись** (Worker B
+  развёрнут и функционален; см.
+  [`deployment-report.md`](./deployment-report.md) про диагностику Worker B).
 - `session.session`, `.env` — не выгружались, не копировались, не менялись.
 
 ## Воспроизведение real-TG (когда доступна сессия)

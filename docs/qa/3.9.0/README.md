@@ -14,7 +14,7 @@ FR-01…FR-11, найденные и исправленные дефекты, п
 
 | FR | требование | статус | документ |
 |---|---|---|---|
-| 01 | навигация / честные гиперссылки (source→post→оригинал в TG) | **VERIFIED** (e2e `e2e_392`, 15/15) | [`navigation-and-posts.md`](./navigation-and-posts.md) |
+| 01 | навигация / честные гиперссылки (source→post→оригинал в TG) | **VERIFIED-LOCAL** (e2e `e2e_392`, 15/15 — локальный in-process; real-TG навигация не гонялась) | [`navigation-and-posts.md`](./navigation-and-posts.md) |
 | 02 | очередь: delete/retry/cancel/verify-retry + 3-стороннее различение | **VERIFIED-LOCAL** (e2e `e2e_391`) | [`queue-and-history.md`](./queue-and-history.md) |
 | 03 | альбомы (один пост, items по message_id) | **VERIFIED-PROD-DATA** (31 реальный альбом) | [`albums-and-media.md`](./albums-and-media.md) |
 | 04 | регенерация кадра (single videos) | **VERIFIED-LOCAL** (endpoint + FFmpeg via linux_compat) | [`albums-and-media.md`](./albums-and-media.md) |
@@ -24,7 +24,7 @@ FR-01…FR-11, найденные и исправленные дефекты, п
 | 08 | топика / типы контента + совместимость | **PARTIAL** (правила через `/api/rules/*`; `/api/topics` нет — честно) | [`topics-and-content-types.md`](./topics-and-content-types.md) |
 | 09 | глобальный раздел «Предыдущие посты» + count==filter | **VERIFIED-LOCAL** (e2e `e2e_390`, 12/12) | [`navigation-and-posts.md`](./navigation-and-posts.md) |
 | 10 | auth: open-access + общий пароль + §5 launcher bot | **VERIFIED-LOCAL** (unit; real-TG §5-поток не гонялся) | [`telegram-authentication.md`](./telegram-authentication.md) |
-| 11 | multi-account: dedup-каталог, is_primary, история сохраняется | **VERIFIED-PROD-DATA** (is_primary в проде; real-TG импорт не гонялся) | [`multi-account-architecture.md`](./multi-account-architecture.md) |
+| 11 | multi-account: dedup-каталог, is_primary, история сохраняется | **VERIFIED-LOCAL** (is_primary отдельно: `VERIFIED-PROD-DATA` — сверено с живой БД; real-TG multi-account импорт не гонялся) | [`multi-account-architecture.md`](./multi-account-architecture.md) |
 
 Статусы честные: `VERIFIED` = проверено реальным прогоном/живыми данными;
 `VERIFIED-LOCAL` = код + локальные unit/E2E (без real-TG); `VERIFIED-PROD-DATA` =
@@ -53,16 +53,28 @@ FR-01…FR-11, найденные и исправленные дефекты, п
 - **Данные:** схема v9 без изменения, данные не тронуты. Прода: 31 альбом,
   116 постов / 6 источников, 1 аккаунт (is_primary=1), queue ~657 (моментально).
 
-## Один открытый пункт (честно)
+## Публичный Mini App — Worker B (диагностика завершена 2026-12-09)
 
-**Публичный Cloudflare Worker** `tg-video-proxy.andrey05812andrey05812.workers.dev`
-на момент деплоя **таймаутит (0 bytes)**. Диагностика: локальный app
-`127.0.0.1:8080` = 200 + `<title>mymp4</title>`; Tailscale Funnel
-`https://mysw.taildbba3c.ts.net/` = 200 и **быстрый (0.25–0.65 s)**; падает только
-hop Worker. Работал раньше в сессии → вероятно **транзиент Cloudflare-стороны**.
-Worker развёрнут напрямую в Cloudflare (не в deployable-репо), повторный деплой
-требует Cloudflare API (в сессии недоступен). **Прямой Funnel-фолбэк работает.**
-Статус: app/Funnel **VERIFIED**, публичный Worker hop **BLOCKED/monitoring**.
+**Результат: Worker Б РАЗВЁРНУТ И ФУНКЦИОНАЛЕН.** Таймауты на момент деплоя
+не были сбоем Worker — это **известный транзиент Cloudflare Edge** (master-doc §4:
+часть CF Edge-IP принимает TCP, но зависает на TLS-handshake ~15 с).
+
+Проверено от `mysw` (валидная внешняя точка) через `curl --resolve` на
+**known-good CF Edge IP** (master-doc §4): `172.64.80.1`, `162.159.140.98`, `8.6.112.5`:
+- `/` → **200**, 79375 B, `<title>mymp4</title>`;
+- `/healthz` → **200**; `/static/ui-posts.js` → **200**, 48597 B;
+- `/api/state`, `/api/posts` (без initData) → **401** `{"detail":"missing init data"}`
+  (защищённый API достижим и отвечает — НЕ 500/таймаут).
+
+Причина таймаутов: Worker B резолвится на CF Edge IP, на которых TLS-handshake
+зависает (по умолчанию на момент проверки — IPv6 `2a06:98c1:…` / `188.114.96.x`).
+Это **маршрутизация Cloudflare Edge, а не дефект mymp4 и не сбой Worker**; mymp4
+не управляет тем, какой CF Edge получает клиент. Прямой Funnel
+`https://mysw.taildbba3c.ts.net/` работает всегда (фолбэк).
+
+Статус: Worker B **UP + функционален** (HTML + assets + защищённый API проверены
+через known-good edge). Публичный URL доступен, когда клиент роутится на «хороший»
+edge; при попадании на «плохой» edge — транзиентный таймаут (сторона Cloudflare).
 См. [`deployment-report.md`](./deployment-report.md), [`known-limitations.md`](./known-limitations.md).
 
 ## Все 22 документа

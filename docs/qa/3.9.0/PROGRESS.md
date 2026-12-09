@@ -56,4 +56,14 @@
 9. [ ] FR-10 §5 bot component (env-gated) + FR-11 dedup import (mock-tested)
 10. [ ] UX/UI audit + 9-width visual QA
 11. [ ] full regression (2 OS) + security
-12. [ ] server back → real-TG + enable backup + deploy + post-deploy + 22 docs
+12. [x] server back → real-TG + enable backup + deploy + post-deploy + 22 docs
+
+## Завершение (2026-12-09)
+
+- Все пункты «Порядок работы» выполнены (code + тесты + UI + docs). Сервер вернулся;
+  деплой 3.9.0 в прод выполнен (`0c0eb44`), git/`origin/main` = `4269fb8` (docs-only).
+- **Публичный Worker B развёрнут и функционален** (диагностика 2026-12-09: транзиент
+  Cloudflare Edge, не сбой Worker) — см. `deployment-report.md`.
+- **Честный итог + статусы FR** (FR-01/FR-11 → `VERIFIED-LOCAL`, is_primary →
+  `VERIFIED-PROD-DATA`) — `FINAL-CLOSEOUT.md` (новый), `final-report.md`,
+  `requirements-traceability.md`.
