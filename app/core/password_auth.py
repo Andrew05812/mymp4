@@ -355,17 +355,21 @@ class Access:
         now = now if now is not None else time.time()
         if self.owner_id is not None and user_id == self.owner_id:
             return "owner"
+        row = self.conn.execute(
+            "SELECT status FROM allowed_users WHERE user_id=?", (user_id,)).fetchone()
+        # An explicit revocation is the most significant state: it supersedes a
+        # concurrent lockout (an operator action beats a brute-force cooldown).
+        if row is not None and row["status"] == "revoked":
+            return "revoked"
         if self.lockout_remaining(user_id, now=now) > 0:
             return "blocked"
         if self.is_access_granted(user_id, now=now):
             return "allowed"
-        row = self.conn.execute(
-            "SELECT status FROM allowed_users WHERE user_id=?", (user_id,)).fetchone()
-        if row is not None and row["status"] == "revoked":
-            return "revoked"
-        if not self.is_allowed(user_id, now=now):
-            return "not_allowed"
-        return "awaiting_first_login"
+        if row is not None and row["status"] == "allowed":
+            return "awaiting_first_login"
+        # No explicit row: open access -> may try the password; legacy
+        # locked-down -> not allowed.
+        return "awaiting_first_login" if self.is_allowed(user_id, now=now) else "not_allowed"
 
     def list_users(self, *, q: str | None = None) -> list[dict]:
         """List allow-list users with their derived state (owner-gated caller).

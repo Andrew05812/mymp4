@@ -130,10 +130,14 @@ def _seed_post(env, msg_id=5001, kind="video", caption="orig", source_id=100):
                                        origin_msg_id=msg_id, message=M())
 
 
-def test_list_posts_requires_source(env):
+def test_list_posts_global_and_per_source(env):
     c = env["client"]
-    assert c.get("/api/posts", headers=H()).status_code == 400
     _seed_post(env)
+    # 3.9.0 / FR-09: source_id is now OPTIONAL -- no source_id returns the
+    # GLOBAL catalog (all sources), count included.
+    g = c.get("/api/posts", headers=H())
+    assert g.status_code == 200 and g.json()["count"] >= 1
+    # per-source filtering still works and partitions the global set
     r = c.get("/api/posts", params={"source_id": 100}, headers=H())
     assert r.status_code == 200 and r.json()["count"] == 1
 
