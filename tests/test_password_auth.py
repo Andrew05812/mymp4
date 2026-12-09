@@ -203,3 +203,113 @@ def test_lock_level_helper():
     assert pa.lock_level_for(50) == 10
     assert pa.lock_level_for(51) == 10  # capped
     assert pa.lock_level_for(1000) == 10
+
+
+# ---- 3.9.0 / FR-10: open access (any Telegram id via shared password) ------
+OWNER = 9014542875
+
+
+@pytest.fixture
+def acc_owner_open(tmp_path):
+    conn = sqlite3.connect(str(tmp_path / "o.db"))
+    Database(conn)
+    a = pa.Access(conn, owner_id=OWNER, open_access=True)
+    a.set_password(PWD)
+    yield a, conn
+    conn.close()
+
+
+@pytest.fixture
+def acc_owner_locked(tmp_path):
+    conn = sqlite3.connect(str(tmp_path / "l.db"))
+    Database(conn)
+    a = pa.Access(conn, owner_id=OWNER, open_access=False)
+    a.set_password(PWD)
+    yield a, conn
+    conn.close()
+
+
+def test_open_access_new_user_can_auth(acc_owner_open):
+    """FR-10 core: a brand-new Telegram id (never allow-listed) authenticates
+    with the shared password and earns a 7-day grant."""
+    a, _ = acc_owner_open
+    stranger = 555
+    assert a.is_allowed(stranger) is True
+    assert a.state_of(stranger) == "awaiting_first_login"
+    r = a.verify(stranger, PWD, now=1000.0)
+    assert r["ok"] and r["status"] == "granted"
+    assert a.is_access_granted(stranger, now=1001.0)
+    # the allow-list row is auto-created so the owner can see + manage them
+    row = a.conn.execute(
+        "SELECT status, added_by FROM allowed_users WHERE user_id=?", (stranger,)).fetchone()
+    assert row and row["status"] == "allowed" and row["added_by"] == OWNER
+
+
+def test_open_access_wrong_password_rejected(acc_owner_open):
+    a, _ = acc_owner_open
+    r = a.verify(555, "nope", now=1000.0)
+    assert r["ok"] is False and r["status"] == "invalid"  # NOT 'not_authorized'
+
+
+def test_open_access_revocation_still_blocks(acc_owner_open):
+    """Explicit revocation blocks even with the correct password.
+
+    The security guarantee: a revoked user loses API access IMMEDIATELY --
+    is_access_granted() (the exact check auth_dep runs on every request) is
+    False right after revoke_user(), even though a valid grant row existed.
+    """
+    a, _ = acc_owner_open
+    a.verify(555, PWD, now=1000.0)
+    assert a.is_access_granted(555, now=1001.0)
+    a.revoke_user(555, reason="leaving")
+    # Immediate loss of access -- the API gate (auth_dep) sees False at once.
+    assert a.is_access_granted(555, now=1001.0) is False
+    assert a.is_allowed(555) is False
+    assert a.state_of(555, now=1001.0) == "revoked"
+    r = a.verify(555, PWD, now=1000.0 + 1)
+    assert r["ok"] is False and r["status"] == "not_authorized"
+
+
+def test_open_access_reallow_restores(acc_owner_open):
+    a, _ = acc_owner_open
+    a.verify(555, PWD, now=1000.0)
+    a.revoke_user(555)
+    assert a.state_of(555) == "revoked"
+    a.reallow_user(555)
+    assert a.is_allowed(555) is True
+    assert a.state_of(555) == "awaiting_first_login"  # must re-authenticate
+
+
+def test_owner_always_allowed_and_implicit(acc_owner_open):
+    a, _ = acc_owner_open
+    assert a.is_allowed(OWNER) is True
+    assert a.state_of(OWNER) == "owner"
+    # the owner has no allow-list row (implicit) and must not get one
+    assert a.conn.execute(
+        "SELECT 1 FROM allowed_users WHERE user_id=?", (OWNER,)).fetchone() is None
+
+
+def test_locked_down_legacy_requires_listing(acc_owner_locked):
+    """open_access=False (legacy): a non-listed user is 'not_allowed'."""
+    a, _ = acc_owner_locked
+    assert a.is_allowed(555) is False
+    assert a.state_of(555) == "not_allowed"
+    r = a.verify(555, PWD, now=1000.0)
+    assert r["ok"] is False and r["status"] == "not_authorized"
+    # once listed, it works
+    a.add_user(555)
+    assert a.is_allowed(555) is True
+    assert a.verify(555, PWD, now=1000.0)["status"] == "granted"
+
+
+def test_open_access_lockout_still_applies(acc_owner_open):
+    """The 5/10 lockout is per-id and applies to brand-new ids too."""
+    a, _ = acc_owner_open
+    t = 100_000.0
+    for _ in range(5):
+        r, t = _try_wrong(a, 777, t)
+    assert r["remaining"] == 60  # 5th attempt sets the 1-minute lock
+    r2 = a.verify(777, "nope", now=t + 10)
+    assert r2["status"] == "locked"  # next attempt while locked
+    # even with the right password while locked
+    assert a.verify(777, PWD, now=t + 10)["status"] == "locked"

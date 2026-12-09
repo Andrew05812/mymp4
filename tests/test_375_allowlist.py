@@ -50,7 +50,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 def acc(tmp_path):
     conn = sqlite3.connect(str(tmp_path / "a.db"))
     Database(conn)
-    a = pa.Access(conn, owner_id=OWNER)
+    a = pa.Access(conn, owner_id=OWNER, open_access=False)  # legacy locked-down model
     a.set_password(PWD)
     yield a, conn
     conn.close()
@@ -170,6 +170,7 @@ def _env(data: Path) -> dict:
         "MYMP4_TELEGRAM_CLIENT_FACTORY": "qa_fake_client:make_fake_client",
         "BOT_TOKEN": "fake:token", "OWNER_ID": str(OWNER), "TARGET_CHAT": "1001",
         "PORT": str(PORT), "AUTH_REQUIRED": "1", "AUTH_MULTI_USER": "1",
+        "AUTH_OPEN_ACCESS": "0",  # this suite tests the legacy allow-list model
         "QA_FAKE_TELEGRAM_DISCONNECT_AFTER": "300",
     })
     return e

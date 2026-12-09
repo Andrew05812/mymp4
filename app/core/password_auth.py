@@ -105,23 +105,39 @@ def verify_password(password: str, stored: str | None) -> bool:
 class Access:
     """Password-gated access over a sqlite connection."""
 
-    def __init__(self, conn, *, owner_id: int | None = None) -> None:
+    def __init__(self, conn, *, owner_id: int | None = None,
+                 open_access: bool = True) -> None:
         self.conn = conn
         self.conn.row_factory = conn.row_factory if conn.row_factory else None
         self._password_hash_key = "auth.password_hash"
-        # 3.7.5: the owner (OWNER_ID) is implicit and always allowed; when set,
-        # every other user must be in the allow-list to pass the password gate.
-        # When None (legacy single-password mode / unit tests) the allow-list is
-        # not enforced and the historical behavior is preserved.
+        # 3.7.5: the owner (OWNER_ID) is implicit and always allowed. When None
+        # (legacy single-password mode / unit tests) the allow-list is not
+        # enforced and the historical behavior is preserved.
         self.owner_id = int(owner_id) if owner_id is not None else None
+        # 3.9.0 / FR-10: when open_access (default True) ANY Telegram identity
+        # proven by a valid WebApp initData may attempt the shared password and
+        # earn a grant -- no pre-allow-listing required. The allow-list then
+        # acts as an *explicit* control: a user marked 'revoked' is blocked, an
+        # 'allowed' row is honored, and users who authenticate are auto-logged
+        # so the owner can see and manage them. open_access=False restores the
+        # legacy locked-down model (only pre-listed 'allowed' users pass).
+        self.open_access = bool(open_access)
 
     def is_allowed(self, user_id: int, *, now: float | None = None) -> bool:
-        """May this user even attempt access?
+        """May this user even attempt access (before the password is compared)?
 
-        The owner (when configured) is always allowed and can never lose access
-        through a misconfiguration. Every other user needs an ``allowed_users``
-        row with ``status='allowed'``. When no owner is configured (legacy mode)
-        this is always True, preserving the old single-password behavior.
+        - No owner configured (legacy): always True.
+        - The owner: always True (never loses access).
+        - An explicit ``allowed_users`` row always takes effect: 'allowed' ->
+          True, 'revoked' -> False (explicit revocation blocks even with the
+          correct password).
+        - No explicit row: ``open_access`` decides (default True -> any
+          authenticated Telegram id may try the shared password; False -> the
+          legacy locked-down require a pre-listed 'allowed' row).
+
+        The real authorization is the password grant; this only decides whether
+        the password gate is even reachable, so identity is always proven by
+        the initData signature upstream (a random id cannot just be tried).
         """
         if self.owner_id is None:
             return True
@@ -129,7 +145,9 @@ class Access:
             return True
         row = self.conn.execute(
             "SELECT status FROM allowed_users WHERE user_id=?", (user_id,)).fetchone()
-        return bool(row and row["status"] == "allowed")
+        if row is not None:
+            return row["status"] == "allowed"
+        return self.open_access
 
     # password management (hash only; never logs the password)
     def set_password(self, password: str) -> None:
@@ -219,7 +237,10 @@ class Access:
                 (user_id, now, expires))
             # Success clears the failure streak.
             self.conn.execute("DELETE FROM access_attempts WHERE user_id=?", (user_id,))
-            # 3.7.5: record the login + keep display name/username fresh.
+            # 3.9.0 / FR-10: record the login AND (open access) make sure an
+            # allow-list row exists so the owner can see + manage + revoke this
+            # user. Never downgrades an existing 'revoked' row on success is
+            # impossible here: a revoked user cannot pass verify() at all.
             self._record_login(user_id, now, username=username, name=name)
             self.conn.commit()
             return {"ok": True, "status": "granted", "remaining": 0,
@@ -325,22 +346,30 @@ class Access:
     def state_of(self, user_id: int, *, now: float | None = None) -> str:
         """Derived state for the UI:
         'owner' | 'allowed' | 'awaiting_first_login' | 'blocked' | 'revoked' | 'not_allowed'.
+
+        With open access (default) a brand-new Telegram id is 'awaiting_first_login'
+        (it may enter the shared password), not 'not_allowed'. 'not_allowed' only
+        appears in the legacy locked-down mode (open_access=False, no row) and
+        'revoked' for an explicit revocation.
         """
         now = now if now is not None else time.time()
         if self.owner_id is not None and user_id == self.owner_id:
             return "owner"
         row = self.conn.execute(
-            "SELECT status FROM allowed_users WHERE user_id=?", (user_id,
-                                                                 )).fetchone()
-        if not row:
-            return "not_allowed"
-        if row["status"] != "allowed":
+            "SELECT status FROM allowed_users WHERE user_id=?", (user_id,)).fetchone()
+        # An explicit revocation is the most significant state: it supersedes a
+        # concurrent lockout (an operator action beats a brute-force cooldown).
+        if row is not None and row["status"] == "revoked":
             return "revoked"
         if self.lockout_remaining(user_id, now=now) > 0:
             return "blocked"
         if self.is_access_granted(user_id, now=now):
             return "allowed"
-        return "awaiting_first_login"
+        if row is not None and row["status"] == "allowed":
+            return "awaiting_first_login"
+        # No explicit row: open access -> may try the password; legacy
+        # locked-down -> not allowed.
+        return "awaiting_first_login" if self.is_allowed(user_id, now=now) else "not_allowed"
 
     def list_users(self, *, q: str | None = None) -> list[dict]:
         """List allow-list users with their derived state (owner-gated caller).
@@ -383,10 +412,29 @@ class Access:
 
     def _record_login(self, user_id: int, now: float, *,
                       username: str | None = None, name: str | None = None) -> None:
-        """Best-effort: refresh last_login_at + display name/username. No-op when
-        the user has no allow-list row (e.g. the owner, who is implicit)."""
-        self.conn.execute(
-            """UPDATE allowed_users SET last_login_at=?,
-               username=COALESCE(?, username), name=COALESCE(?, name)
-               WHERE user_id=?""",
-            (now, username, name, user_id))
+        """Record a successful login for the owner's visibility + management.
+
+        3.9.0 / FR-10 (open access): upsert an ``allowed_users`` row so that a
+        brand-new Telegram id that authenticated with the shared password is
+        visible to the owner (who can then revoke or note it). An existing
+        'revoked' row is never created/overwritten here because a revoked user
+        cannot reach a successful verify(); an existing 'allowed' row is only
+        refreshed (last_login_at + display fields). The owner (implicit) has no
+        row and is left untouched.
+        """
+        if self.owner_id is not None and user_id == self.owner_id:
+            return
+        existing = self.conn.execute(
+            "SELECT status FROM allowed_users WHERE user_id=?", (user_id,)).fetchone()
+        if existing is None:
+            self.conn.execute(
+                """INSERT INTO allowed_users(user_id, username, name, status,
+                                             added_by, added_at, last_login_at)
+                   VALUES (?,?,?,'allowed',?,?,?)""",
+                (user_id, username, name, self.owner_id, now, now))
+        else:
+            self.conn.execute(
+                """UPDATE allowed_users SET last_login_at=?,
+                   username=COALESCE(?, username), name=COALESCE(?, name)
+                   WHERE user_id=?""",
+                (now, username, name, user_id))

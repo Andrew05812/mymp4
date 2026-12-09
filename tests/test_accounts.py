@@ -38,6 +38,37 @@ def test_primary_account_auto_created(store):
     s, _ = store
     accounts = s.list()
     assert any(a["id"] == DEFAULT_ACCOUNT_ID for a in accounts)
+
+
+def test_primary_is_flagged_and_others_are_not(store):
+    """FR-11 regression: is_primary must be authoritative -- id=1 is 1, every
+    other account is 0. The UI relies on this to show "основной" and to hide the
+    delete button on the primary. (Previously is_primary was never set, so the
+    primary was never flagged.)"""
+    s, _ = store
+    by_id = {a["id"]: a for a in s.list()}
+    assert by_id[DEFAULT_ACCOUNT_ID]["is_primary"] == 1
+    # add two more accounts -> they must NOT be primary, and the primary stays primary
+    a2 = s.add(username="@reader2")
+    a3 = s.add(username="@reader3")
+    by_id = {a["id"]: a for a in s.list()}
+    assert by_id[DEFAULT_ACCOUNT_ID]["is_primary"] == 1
+    assert by_id[a2]["is_primary"] == 0
+    assert by_id[a3]["is_primary"] == 0
+    # only ONE primary, ever
+    primaries = [a for a in s.list() if a["is_primary"]]
+    assert len(primaries) == 1 and primaries[0]["id"] == DEFAULT_ACCOUNT_ID
+
+
+def test_ensure_primary_heals_legacy_unflagged_row(store):
+    """A DB whose primary row was created before the is_primary column existed
+    (is_primary=0) must be healed to is_primary=1 on (re)initialisation."""
+    s, conn = store
+    # simulate a legacy DB: primary exists but is unflagged
+    conn.execute("UPDATE accounts SET is_primary=0 WHERE id=?", (DEFAULT_ACCOUNT_ID,))
+    conn.commit()
+    AccountStore(conn)  # re-init heals the flag
+    assert s.list()[0] and {a["id"]: a["is_primary"] for a in s.list()}[DEFAULT_ACCOUNT_ID] == 1
     assert s.get(DEFAULT_ACCOUNT_ID)["username"] == "@ad4mp4"
 
 

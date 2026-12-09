@@ -86,6 +86,8 @@ p2_xiface_local.json
 # QA 3.7.6 fixture scratch (evidence lives under docs/qa/3.7.6/)
 .qa376/
 .qa376_fixture.log
+.e2e390/
+.perf-endpoints/
 
 # QA 3.7.2 runtime artifacts (evidence committed under docs/qa/3.7.2/)
 .qa372/
@@ -98,3 +100,5 @@ p2_xiface_local.json
 .manual_test_data/
 .qa372_fixture.log
 .qa372/
+.e2e391/
+.e2e392/

@@ -26,14 +26,21 @@ class AccountStore:
         self._ensure_primary()
 
     def _ensure_primary(self) -> None:
-        """Guarantee the primary account row exists (id=1)."""
+        """Guarantee the primary account row exists (id=1) AND is flagged as the
+        primary. ``is_primary`` is authoritative here: id=1 is 1, every other
+        account is 0. This also heals pre-existing rows (e.g. a row created
+        before the is_primary column existed, or the production DB) so the UI
+        can show "основной" and correctly hide the delete button on the primary
+        (FR-11)."""
         row = self.conn.execute("SELECT id FROM accounts WHERE id=?", (DEFAULT_ACCOUNT_ID,)).fetchone()
         if not row:
             self.conn.execute(
-                "INSERT INTO accounts(id, username, status, created_at, last_seen) "
-                "VALUES (?,?, 'active', ?, ?)",
+                "INSERT INTO accounts(id, username, status, created_at, last_seen, is_primary) "
+                "VALUES (?,?, 'active', ?, ?, 1)",
                 (DEFAULT_ACCOUNT_ID, "@ad4mp4", time.time(), time.time()))
-            self.conn.commit()
+        self.conn.execute("UPDATE accounts SET is_primary=1 WHERE id=?", (DEFAULT_ACCOUNT_ID,))
+        self.conn.execute("UPDATE accounts SET is_primary=0 WHERE id<>?", (DEFAULT_ACCOUNT_ID,))
+        self.conn.commit()
 
     # -- lifecycle ---------------------------------------------------------
     def add(self, *, username: str | None = None, user_id: int | None = None,

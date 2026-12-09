@@ -548,6 +548,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                 name=full_name)
             # Never echo the password back or include it in any detail.
             if res["ok"]:
+                # 3.9.0 / FR-10 §5: the embedded launcher bot (when enabled)
+                # deletes the /start prompt it sent, so no stale message is
+                # left behind. No-op when the bot is off.
+                from app.core import miniapp_bot
+                miniapp_bot.notify_granted(uid)
                 return {"ok": True, "status": res["status"], "expires_at": res["expires_at"]}
             if res["status"] == "locked":
                 return {"ok": False, "status": "locked",
@@ -556,7 +561,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if res["status"] == "not_authorized":
                 return {"ok": False, "status": "not_authorized",
                         "remaining": 0,
-                        "message": "Ваш Telegram не в списке доступа. Обратитесь к владельцу."}
+                        "message": "Доступ ограничен или отозван. Обратитесь к владельцу."}
             return {"ok": False, "status": "invalid",
                     "remaining": res["remaining"],
                     "message": "Неверный пароль."}
@@ -677,12 +682,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         def list_posts(source_id: int | None = None, kind: str | None = None,
                        q: str | None = None, limit: int = Query(100, ge=1, le=500),
                        offset: int = Query(0, ge=0)):
-            if source_id is None:
-                raise HTTPException(status_code=400, detail="source_id required")
-            items = post_store.list_for_source(source_id, kind=kind, q=q,
-                                               limit=limit, offset=offset)
+            # 3.9.0 / FR-09: source_id is now OPTIONAL -- None returns the GLOBAL
+            # "Previous Posts" catalog (all sources, newest first). The count
+            # always respects the same filters as the page (incl. text/numeric q),
+            # fixing the 3.8.0 count bug (§8.1: count ignored q).
+            items = post_store.list_posts(source_id=source_id, kind=kind, q=q,
+                                          limit=limit, offset=offset)
             return {"posts": [p.to_dict() for p in items],
-                    "count": post_store.count_for_source(source_id, kind=kind)}
+                    "count": post_store.count_posts(source_id=source_id, kind=kind, q=q)}
 
         @app.get("/api/posts/{post_id}", dependencies=[Depends(auth_dep)])
         def get_post(post_id: int):

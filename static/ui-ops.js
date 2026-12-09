@@ -916,6 +916,11 @@ function tgvRulesSave(scope, id) {
 // -- panes and interaction --------------------------------------------------
 var TGV_PANES = {
   queue: { title: 'Очередь', path: '/api/queue', render: tgvRenderQueue },
+  // 3.9.0 / FR-09: global "Предыдущие посты". Rendered by tgvPosts (loaded
+  // later) via the tab click handler, same delegation pattern as accounts.
+  posts: { title: 'Посты', path: null, render: function (el) {
+    if (window.tgvPosts && tgvPosts.loadAllPosts) tgvPosts.loadAllPosts();
+  } },
   history: { title: 'История', path: '/api/events?limit=50', render: tgvRenderHistory },
   monitor: { title: 'Мониторинг', path: '/api/monitoring', render: tgvRenderMonitor },
   rules: { title: 'Правила обработки', path: null, render: null },

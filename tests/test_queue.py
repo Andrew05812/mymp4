@@ -246,3 +246,99 @@ def test_verify_and_retry_delivery_unknown(db):
     assert q.get(tid)["status"] == "delivery_unknown"
     assert q.verify_and_retry(tid) is True
     assert q.get(tid)["status"] == "pending"
+
+
+# -- 3.9.0 / §8: real N-parallelism + worker-stall detection ---------------
+def test_claim_respects_limit_and_lease(db):
+    """claim() never returns more than `limit`, and a task already leased
+    (in-flight) is NOT re-claimed by the next iteration/worker. This is what
+    keeps N workers from double-delivering the same message."""
+    clock = Clock(start=1000.0)
+    q = Queue(db.conn, now_fn=clock, lease_seconds=300, worker_id="w1")
+    for i in range(5):
+        q.enqueue(1001, 7000 + i)
+    c1 = q.claim(worker_id="w1", limit=2)
+    assert len(c1) == 2
+    assert all(t["status"] == STATUS_PROCESSING for t in c1)
+    assert all(t["lease_owner"] == "w1" for t in c1)
+    c2 = q.claim(worker_id="w1", limit=2)
+    assert len(c2) == 2
+    # the in-flight (leased) tasks are excluded from the second claim
+    assert not (set(t["id"] for t in c1) & set(t["id"] for t in c2))
+    c3 = q.claim(worker_id="w1", limit=2)
+    assert len(c3) == 1  # only the 5th task is left
+    assert not (set(t["id"] for t in c3) & (set(t["id"] for t in c1) | set(t["id"] for t in c2)))
+
+
+def test_claim_never_exceeds_limit_even_with_many_pending(db):
+    clock = Clock(start=1000.0)
+    q = Queue(db.conn, now_fn=clock, lease_seconds=300, worker_id="w1")
+    for i in range(10):
+        q.enqueue(1001, 8000 + i)
+    claimed = q.claim(worker_id="w1", limit=3)
+    assert len(claimed) == 3  # hard cap at the parallelism limit
+
+
+def test_tasks_run_in_parallel_via_gather(db):
+    """§8: the worker processes a claimed batch with asyncio.gather, so N tasks
+    run CONCURRENTLY. Verify the real pattern (claim N -> gather N sleepers)
+    yields N-way concurrency, not serial execution."""
+    import asyncio
+    import time
+    N = 4
+    clock = Clock(start=1000.0)
+    q = Queue(db.conn, now_fn=clock, lease_seconds=300, worker_id="w1")
+    for i in range(N):
+        q.enqueue(1001, 9000 + i)
+    claimed = q.claim(worker_id="w1", limit=N)
+    assert len(claimed) == N
+
+    max_conc = 0
+    cur = 0
+
+    async def proc(t):
+        nonlocal max_conc, cur
+        cur += 1
+        max_conc = max(max_conc, cur)
+        await asyncio.sleep(0.04)  # stand-in for Telegram delivery I/O
+        cur -= 1
+        q.complete(t["id"])
+
+    async def run():
+        nonlocal max_conc
+        t0 = time.monotonic()
+        await asyncio.gather(*[proc(t) for t in claimed])  # the worker's exact pattern
+        return time.monotonic() - t0
+
+    elapsed = asyncio.run(run())
+    assert max_conc == N, f"expected {N}-way concurrency, saw {max_conc}"
+    # parallel: ~one sleep window, not N serial windows
+    assert elapsed < N * 0.04 - 0.001, f"looked serial: {elapsed:.3f}s for {N} tasks"
+    assert all(q.get(t["id"])["status"] == STATUS_SUCCEEDED for t in claimed)
+
+
+def test_stale_inflight_flags_a_wedged_worker(db):
+    """§8: a task stuck in processing/sending past its lease must be surfaced by
+    stale_inflight() -- so monitoring does NOT report 'healthy' when the worker is
+    actually wedged. Completing the task clears the signal."""
+    # Part 1: a stuck PROCESSING task.
+    clock = Clock(start=1000.0)
+    q = Queue(db.conn, now_fn=clock, lease_seconds=300, worker_id="w1")
+    q.enqueue(1001, 1)
+    tid = q.claim(worker_id="w1", limit=1)[0]["id"]
+    assert q.stale_inflight()["total"] == 0            # lease not yet expired
+    clock.advance(400)                                  # worker made no progress
+    assert q.stale_inflight()["processing"] == 1        # wedged worker surfaced
+    q.complete(tid)
+    assert q.stale_inflight()["total"] == 0             # progress -> cleared
+
+    # Part 2: a stuck SENDING task (independent clock).
+    clock2 = Clock(start=2000.0)
+    q2 = Queue(db.conn, now_fn=clock2, lease_seconds=300, worker_id="w1")
+    q2.enqueue(1001, 2)
+    tid2 = q2.claim(worker_id="w1", limit=1)[0]["id"]
+    q2.start_delivery(tid2)                             # -> sending, lease to 2300
+    clock2.advance(400)                                 # now=2400 > 2300
+    assert q2.stale_inflight()["sending"] == 1          # stuck send surfaced
+    q2.complete(tid2)
+    assert q2.stale_inflight()["total"] == 0
