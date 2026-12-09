@@ -65,6 +65,10 @@ AUTH_REQUIRED = (os.getenv("AUTH_REQUIRED", "0").strip().lower() in ("1", "true"
 # each gated by the per-user password grant. Only relaxed when the password gate
 # is active, so an AUTH_REQUIRED-off deployment stays owner-only (no widening).
 AUTH_MULTI_USER = (os.getenv("AUTH_MULTI_USER", "0").strip().lower() in ("1", "true", "yes"))
+# 3.9.0 / FR-10: open access -- any Telegram identity proven by a valid WebApp
+# initData may attempt the shared password (no pre-allow-listing). Default ON.
+# Set AUTH_OPEN_ACCESS=0 to restore the legacy locked-down allow-list model.
+AUTH_OPEN_ACCESS = (os.getenv("AUTH_OPEN_ACCESS", "1").strip().lower() not in ("0", "false", "no", "off"))
 ENFORCE_OWNER = (not AUTH_MULTI_USER) or (not AUTH_REQUIRED)
 auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE, enforce_owner=ENFORCE_OWNER)
 FRAME_DIR = config.DATA_DIR / "frames"
@@ -87,7 +91,7 @@ post_store = PostStore(db_conn)
 post_capture = PostCapture(post_store)
 # 3.7.5: the owner (OWNER_ID) is implicit in the allow-list; when set, every
 # other user must have an allowed_users row to pass the password gate.
-access = Access(db_conn, owner_id=OWNER_ID)
+access = Access(db_conn, owner_id=OWNER_ID, open_access=AUTH_OPEN_ACCESS)
 account_store = AccountStore(db_conn)
 _refresh_lock = asyncio.Lock()
 

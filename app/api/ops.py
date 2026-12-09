@@ -556,7 +556,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if res["status"] == "not_authorized":
                 return {"ok": False, "status": "not_authorized",
                         "remaining": 0,
-                        "message": "Ваш Telegram не в списке доступа. Обратитесь к владельцу."}
+                        "message": "Доступ ограничен или отозван. Обратитесь к владельцу."}
             return {"ok": False, "status": "invalid",
                     "remaining": res["remaining"],
                     "message": "Неверный пароль."}
