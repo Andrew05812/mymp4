@@ -6,9 +6,80 @@ Versioned, transactional, idempotent migrations preserve v1 data
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 
 from app.core import schema_v5
+
+
+class ThreadLocalConnection:
+    """Route every sqlite operation to the CALLING thread's own connection.
+
+    A single sqlite3 connection must not be shared across threads: even with
+    ``check_same_thread=False`` it is not safe, and concurrent use corrupts
+    cursors and lets one thread's implicit transaction leak into another's
+    commit. Under real API + worker load this surfaces as 500s (``fetchone()
+    -> None`` on a ``COUNT(*)`` and ``InterfaceError: bad parameter or other
+    API misuse``).
+
+    The recommended model is used here instead: **one connection per thread**
+    to the same on-disk WAL database. Each thread's connection (and its cursors
+    and its implicit transaction) is touched only by that thread, so nothing is
+    ever shared across threads. Concurrency between connections is left to
+    SQLite's own file locking (``busy_timeout`` = the connect ``timeout``).
+    ``journal_mode=WAL`` is a per-file property (inherited by every connection
+    to the file); ``foreign_keys`` is per-connection, so it is re-set on each.
+
+    Drop-in at the call sites: stores call ``self.conn.execute(...).fetchone()``
+    etc., all of which resolve to the current thread's real connection + real
+    cursors. A per-connection commit flushes that thread's writes to the file.
+    """
+
+    _INTERNAL = ("_path", "_timeout", "_row_factory", "_lock", "_conns", "_closed")
+
+    def __init__(self, path, *, timeout: float = 30.0,
+                 row_factory=sqlite3.Row) -> None:
+        object.__setattr__(self, "_path", path)
+        object.__setattr__(self, "_timeout", timeout)
+        object.__setattr__(self, "_row_factory", row_factory)
+        object.__setattr__(self, "_lock", threading.Lock())
+        object.__setattr__(self, "_conns", {})
+        object.__setattr__(self, "_closed", False)
+
+    def _conn(self) -> sqlite3.Connection:
+        tid = threading.get_ident()
+        with self._lock:
+            c = self._conns.get(tid)
+            if c is None:
+                c = sqlite3.connect(self._path, timeout=self._timeout,
+                                    check_same_thread=False)
+                c.row_factory = self._row_factory
+                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("PRAGMA foreign_keys=ON")
+                self._conns[tid] = c
+            return c
+
+    def __getattr__(self, name: str):
+        # Called only when normal lookup misses -> route to this thread's conn.
+        return getattr(self._conn(), name)
+
+    def __setattr__(self, name: str, value) -> None:
+        if name in self._INTERNAL:
+            object.__setattr__(self, name, value)
+            return
+        # e.g. ``conn.row_factory = sqlite3.Row`` -> apply to this thread's
+        # connection (consistent with the per-connection init above).
+        setattr(self._conn(), name, value)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            for c in self._conns.values():
+                try:
+                    c.close()
+                except sqlite3.Error:
+                    pass
+            self._conns.clear()
 
 CURRENT_VERSION = 9
 

@@ -27,7 +27,7 @@ from app.core.accounts import AccountStore
 from app.core.auth import TelegramAuth
 from app.core.avatars import AvatarCache
 from app.core.capture import PostCapture
-from app.core.db import Database
+from app.core.db import Database, ThreadLocalConnection
 from app.core.events import Ev, EventLog
 from app.core.password_auth import Access
 from app.core.pause import PauseStore
@@ -81,7 +81,7 @@ auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE, enforce_owner=ENFO
 FRAME_DIR = config.DATA_DIR / "frames"
 FRAME_DIR.mkdir(parents=True, exist_ok=True)
 
-db_conn = sqlite3.connect(config.DATA_DIR / "data.db", check_same_thread=False, timeout=30)
+db_conn = ThreadLocalConnection(config.DATA_DIR / "data.db", timeout=30)
 db_lock = threading.RLock()
 db = Database(db_conn)
 

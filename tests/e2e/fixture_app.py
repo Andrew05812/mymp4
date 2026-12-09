@@ -34,7 +34,7 @@ if str(ROOT) not in sys.path:
 
 from app.api import build_app
 from app.core.auth import TelegramAuth
-from app.core.db import Database
+from app.core.db import Database, ThreadLocalConnection
 from app.core.events import EventLog
 from app.core.pause import PauseStore
 from app.core.queue import Queue
@@ -391,8 +391,7 @@ def build_fixture(workdir: Path):
     backups = workdir / "backups"
     backups.mkdir(parents=True)
 
-    conn = sqlite3.connect(workdir / "data" / "data.db",
-                           check_same_thread=False, timeout=30)
+    conn = ThreadLocalConnection(workdir / "data" / "data.db", timeout=30)
     conn.row_factory = sqlite3.Row
     database = seed(conn)
     seed_queue(conn)
@@ -485,6 +484,9 @@ def make_app(workdir: Path, *, auth_required: bool = False,
         cache.set(items)
         return len(items)
 
+    # Flush all seeded rows to the on-disk file so the per-thread connections
+    # used by the serving threads (event loop + API threadpool) see them.
+    conn.commit()
     app = build_app(database=database, auth=TelegramAuth(FIXTURE_TOKEN, OWNER_ID,
                      enforce_owner=not auth_required),
                      tg_client=client, root_dir=ROOT, source_cache=cache,
