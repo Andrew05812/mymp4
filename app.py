@@ -69,6 +69,13 @@ AUTH_MULTI_USER = (os.getenv("AUTH_MULTI_USER", "0").strip().lower() in ("1", "t
 # initData may attempt the shared password (no pre-allow-listing). Default ON.
 # Set AUTH_OPEN_ACCESS=0 to restore the legacy locked-down allow-list model.
 AUTH_OPEN_ACCESS = (os.getenv("AUTH_OPEN_ACCESS", "1").strip().lower() not in ("0", "false", "no", "off"))
+# 3.9.0 / FR-10 §5: embedded Mini App launcher bot. DEFAULT OFF so production
+# behaviour is unchanged and there is no second poller on the token. When on,
+# tg-video runs its own Bot API long-poller (/start -> Mini App button; the
+# Mini App's own auth gate enforces the password). Requires MINI_APP_URL. Only
+# enable it if the token is tg-video's own (not shared with another poller).
+BOT_RUN = (os.getenv("BOT_RUN", "0").strip().lower() in ("1", "true", "yes"))
+MINI_APP_URL = os.getenv("MINI_APP_URL", "").strip()
 ENFORCE_OWNER = (not AUTH_MULTI_USER) or (not AUTH_REQUIRED)
 auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE, enforce_owner=ENFORCE_OWNER)
 FRAME_DIR = config.DATA_DIR / "frames"
@@ -310,6 +317,21 @@ async def main() -> None:
                          owner_id=OWNER_ID, interval=NOTIFY_INTERVAL,
                          database=db, pause_store=pause_store, source_cache=cache),
             name="tg-video-monitor")
+    # 3.9.0 / FR-10 §5: embedded Mini App launcher bot (opt-in, off by default).
+    # tg-video runs its OWN Bot API long-poller (no Telethon user session, so it
+    # never conflicts with the reader clients). /start -> Mini App button; the
+    # Mini App's auth gate enforces the password. Requires MINI_APP_URL.
+    miniapp_task = None
+    if BOT_RUN:
+        if not MINI_APP_URL:
+            log.error("BOT_RUN=1 but MINI_APP_URL is empty; launcher bot not started")
+        else:
+            from app.core import miniapp_bot
+            _launcher = miniapp_bot.MiniAppBot(token=_bot, mini_app_url=MINI_APP_URL,
+                                               access=access)
+            miniapp_bot.set_bot(_launcher)
+            miniapp_task = asyncio.create_task(_launcher.run(),
+                                               name="tg-video-miniapp-bot")
     # Explicit SIGTERM/SIGINT handling (production reliability): systemd sends
     # SIGTERM on stop/restart. Without an in-process handler, uvicorn may exit
     # on its own without ever running the finally block below -- so pending
@@ -379,6 +401,17 @@ async def main() -> None:
                              return_exceptions=True)
         if monitor_task is not None:
             await asyncio.gather(monitor_task, return_exceptions=True)
+        # 3.9.0 / FR-10 §5: stop the launcher bot cleanly (signal + cancel the
+        # task) so its long-poll exits without leaking the connection.
+        try:
+            from app.core import miniapp_bot
+            miniapp_bot.stop_bot()
+        except Exception:
+            pass
+        if miniapp_task is not None and not miniapp_task.done():
+            miniapp_task.cancel()
+        if miniapp_task is not None:
+            await asyncio.gather(miniapp_task, return_exceptions=True)
         # Cleanly close every account's client (secondary accounts included),
         # not just the primary one.
         try:

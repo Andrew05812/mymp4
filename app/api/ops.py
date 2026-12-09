@@ -548,6 +548,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                 name=full_name)
             # Never echo the password back or include it in any detail.
             if res["ok"]:
+                # 3.9.0 / FR-10 §5: the embedded launcher bot (when enabled)
+                # deletes the /start prompt it sent, so no stale message is
+                # left behind. No-op when the bot is off.
+                from app.core import miniapp_bot
+                miniapp_bot.notify_granted(uid)
                 return {"ok": True, "status": res["status"], "expires_at": res["expires_at"]}
             if res["status"] == "locked":
                 return {"ok": False, "status": "locked",
