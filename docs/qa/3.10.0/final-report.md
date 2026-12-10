@@ -28,7 +28,7 @@ A real, production-safe **Topics routing system** (FR-08):
 
 | Area | Result |
 |---|---|
-| pytest Windows | **364 passed, 1 skipped** |
+| pytest Windows | **371 passed, 1 skipped** |
 | pytest Linux Docker (prod OS) | **exit 0 — all pass** (same 365-test suite) |
 | ruff `app/` | **clean** |
 | Frontend | **19/19** + `node --check` OK |

@@ -35,7 +35,7 @@ as the send path, and a safe, additive, opt-in migration.
 
 | Gate | Result |
 |---|---|
-| pytest (Windows) | **364 passed, 1 skipped** (345 baseline + 19 Topics + migration/backup updates) |
+| pytest (Windows) | **371 passed, 1 skipped** (345 baseline + 19 Topics + 7 Topics-processor + migration/backup updates) |
 | pytest (Linux Docker) | see `regression-report.md` |
 | ruff `app/` | clean |
 | Frontend `node --test` | **19/19** |

@@ -4,7 +4,7 @@
 
 | Gate | Requirement | Status |
 |---|---|---|
-| Local pytest (Windows) | all pass | ✅ 364 passed, 1 skipped |
+| Local pytest (Windows) | all pass | ✅ 371 passed, 1 skipped |
 | Linux Docker pytest | all pass (production OS) | ✅ exit code 0 (all pass) |
 | ruff `app/` | clean | ✅ clean |
 | Frontend `node --test` | all pass | ✅ 19/19 + `node --check` OK |

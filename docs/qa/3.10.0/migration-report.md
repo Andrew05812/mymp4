@@ -48,7 +48,7 @@ the operator explicitly changes it.
 | preserve-first keeps old+new data | `test_375_backup::test_preserve_first_snapshot_keeps_old_and_new_data` |
 | `CURRENT_VERSION` now 10 | `test_db::test_current_version_recorded` |
 
-All of these pass in the full 364-test run (Windows) and the Linux Docker run.
+All of these pass in the full 371-test run (Windows) and the Linux Docker run.
 
 ## Roll-forward / production
 
