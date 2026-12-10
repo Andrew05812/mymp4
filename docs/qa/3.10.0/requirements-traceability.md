@@ -16,7 +16,7 @@ Statuses are honest: `VERIFIED-LOCAL` = proven by code + unit/E2E/in-process;
 | R8 | **Topic-aware preview using the SAME logic as send** | `preview_types`/`preview_caption` reuse `rules.evaluate`/`apply_caption`; API `/preview` | `test_topics.py` "preview caption == send caption"; `e2e_393` preview | **VERIFIED-LOCAL** |
 | R9 | **Back-compat + migration + rollback** (additive, opt-in) | v10 migration; `routing_mode` default `legacy`; legacy path unchanged | `test_migration_upgrade`, `test_375_backup` (version-agnostic); `rollback.md` | **VERIFIED-LOCAL** |
 | R10 | **Albums stay whole** (one unit per destination, never per-file) | `_process_topics` fetches album once, `send_album` per destination | `test_topics.py` album-as-unit; code review | **VERIFIED-LOCAL** |
-| R11 | **No duplicate delivery** on retry across destinations | `queue.delivered_dests` per-task log | code + unit (`set/get_delivered_dests`); see `known-limitations.md` | **VERIFIED-LOCAL** (real-TG retry **BLOCKED**) |
+| R11 | **No duplicate delivery** on retry across destinations | `queue.delivered_dests` per-task log | code + unit (`set/get_delivered_dests`) + `test_topics_processor.py` (multi-dest send, duplicate collapse, **retry skips already-delivered**); see `known-limitations.md` | **VERIFIED-LOCAL** (real-TG retry **BLOCKED**) |
 | R12 | **UI** to manage Topics + preview | «Топики» tab (`index.html`, `ui-ops.js`) | visual QA 387/0; `topics_visual_check.py` browser flow | **VERIFIED-LOCAL** |
 | R13 | **Real Telegram delivery** to forum topics via `send_file(..., reply_to=topic_id)` | `TelegramSink.send_file/send_album` with `reply_to` | — | **BLOCKED** (no safe test channel) |
 

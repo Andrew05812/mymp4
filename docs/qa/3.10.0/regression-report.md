@@ -4,7 +4,7 @@
 
 | Suite | 3.9.0 baseline | 3.10.0 | Notes |
 |---|---|---|---|
-| pytest (Windows) | 345 passed, 1 skipped | **364 passed, 1 skipped** | +19 Topics; migration/backup tests made version-agnostic (still pass) |
+| pytest (Windows) | 345 passed, 1 skipped | **370 passed, 1 skipped** | +19 Topics +6 Topics-processor (multi-dest send/retry); migration/backup tests made version-agnostic (still pass) |
 | pytest (Linux Docker) | 346 passed | **exit 0 — all pass** (same 365-test suite; quiet-mode count line dropped by the docker→pipe flush, pytest exit code is authoritative) | run via `mp4linux-base:latest` |
 | ruff `app/` | clean | **clean** | 10 findings in new code fixed (import order, `X\|None`, f-string, unused var, implicit Optional) |
 | Frontend `node --test tests/frontend/` | 19/19 | **19/19** | + `node --check` on all three JS files: OK |
@@ -24,6 +24,13 @@
 - **`e2e_393_topics.py` (21):** the full `/api/topics` contract over HTTP,
   including the no-auth 401, duplicate-name 409, invalid-mode 400, and the
   "deleting a Topic never changes the post count" guarantee.
+- **`test_topics_processor.py` (6):** drives the actual `VideoProcessor._process_topics`
+  multi-destination **send** path (which the routing-decision + HTTP tests do not
+  cover directly): deliver to each unique destination once; collapse duplicate
+  destinations to one send; filter when nothing matches; **skip already-delivered
+  destinations on a retried task** (`delivered_dests`); disabled Topic not routed;
+  and — critically — **`legacy` mode ignores Topics** (routes via the 3.9.0 path),
+  proving the back-compat guarantee at the processor level.
 
 ## No-regression evidence for the changed backend files
 
@@ -53,6 +60,7 @@ tests/test_topics.py       NEW (19)
 tests/test_migration_upgrade.py  version-agnostic
 tests/test_375_backup.py   version-agnostic
 tests/e2e/e2e_393_topics.py NEW (21)
+tests/test_topics_processor.py   NEW (6) — multi-dest send + retry-skip + legacy-ignores-topics
 tests/e2e/visual_qa.py     topics tab added
 tests/e2e/topics_visual_check.py NEW (browser helper)
 ```
