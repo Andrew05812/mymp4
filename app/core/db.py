@@ -5,11 +5,16 @@ Versioned, transactional, idempotent migrations preserve v1 data
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
 
 from app.core import schema_v5
+from app.core import topics as _topics
+
+# Sentinel: "field not provided" for update_topic (distinct from None = set to NULL).
+_UNSET = object()
 
 
 class ThreadLocalConnection:
@@ -81,7 +86,7 @@ class ThreadLocalConnection:
                     pass
             self._conns.clear()
 
-CURRENT_VERSION = 9
+CURRENT_VERSION = 10
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -224,6 +229,27 @@ class Database:
                     "INSERT INTO meta(key,value) VALUES('schema_version','9') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
+            if version < 10:
+                # 3.10.0 / FR-08: Topics — first-class routing destinations.
+                # Additive: a new `topics` table + a `routing_mode` setting that
+                # DEFAULTS to "legacy" so existing single-target behaviour is
+                # unchanged until the operator opts into "topics". Legacy
+                # source/category/global rules are left intact. Reversible by
+                # dropping the table + removing the setting (see rollback.md).
+                conn.executescript(schema_v5.TOPICS_SQL)
+                # Per-destination delivery log for multi-Topic sends (FR-08): a
+                # JSON list of "chat:forum" already delivered, so a retry never
+                # re-sends to a destination that already got the post.
+                self._ensure_column("queue", "delivered_dests", "TEXT")
+                # NOTE: no `settings` row is inserted. `get_routing_mode()`
+                # defaults to "legacy" when the row is absent, so the migration
+                # never touches the settings table (keeps backup/snapshot row
+                # comparisons stable) and the mode only materialises once the
+                # operator explicitly changes it.
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','10') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
             conn.commit()
         except Exception:
             conn.rollback()
@@ -260,6 +286,117 @@ class Database:
             "SELECT * FROM admin_audit ORDER BY id DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- topics (3.10.0 / FR-08) ------------------------------------------
+    # Additive routing destinations. Deleting/disabling a Topic never touches
+    # posts / post_items / sent / queue history.
+    _TOPICS_POLICY_BOOL = ("allow_video", "allow_video_note", "allow_animation",
+                           "allow_photo", "allow_document", "allow_album")
+    _TOPICS_POLICY_INT = ("min_duration", "max_duration", "min_size", "max_size",
+                          "min_resolution", "max_resolution")
+
+    def _topic_policy_all(self, policy: dict) -> list:
+        """Ordered values for ALL policy columns (absent -> None = inherit)."""
+        vals = []
+        for k in _topics.POLICY_FIELDS:
+            v = (policy or {}).get(k)
+            if v is None:
+                vals.append(None)
+            elif k in self._TOPICS_POLICY_BOOL:
+                vals.append(1 if v else 0)
+            elif k in self._TOPICS_POLICY_INT:
+                vals.append(int(v))
+            else:
+                vals.append(v)
+        return vals
+
+    def list_topics(self) -> list:
+        rows = self.conn.execute(
+            "SELECT * FROM topics ORDER BY priority DESC, id").fetchall()
+        return [_topics.topic_from_row(r) for r in rows]
+
+    def get_topic(self, topic_id: int):
+        row = self.conn.execute("SELECT * FROM topics WHERE id=?", (topic_id,)).fetchone()
+        return _topics.topic_from_row(row) if row else None
+
+    def get_routing_mode(self) -> str:
+        m = self.get_setting("routing_mode", _topics.ROUTING_LEGACY)
+        return m if m in _topics.VALID_ROUTING else _topics.ROUTING_LEGACY
+
+    def set_routing_mode(self, mode: str) -> None:
+        if mode not in _topics.VALID_ROUTING:
+            raise ValueError(f"invalid routing_mode: {mode!r}")
+        self.set_setting("routing_mode", mode)
+
+    def insert_topic(self, *, name: str, enabled: bool = True,
+                     chat_id: int | None = None, forum_topic_id: int | None = None,
+                     priority: int = 0, source_ids: list | None = None,
+                     category_ids: list | None = None,
+                     policy: dict | None = None) -> int:
+        now = time.time()
+        cols = ["name", "enabled", "chat_id", "topic_id", "priority",
+                "source_ids", "category_ids"] + list(_topics.POLICY_FIELDS)
+        vals = [str(name).strip(), 1 if enabled else 0, chat_id, forum_topic_id,
+                int(priority or 0), json.dumps(source_ids or []),
+                json.dumps(category_ids or [])] + self._topic_policy_all(policy)
+        upd = ",".join(f"{c}=excluded.{c}" for c in cols if c != "name")
+        ph = ",".join("?" * len(vals))
+        cur = self.conn.execute(
+            "INSERT INTO topics(" + ",".join(cols) + ",created_at,updated_at) "
+            "VALUES(" + ph + ",?,?) ON CONFLICT(name) DO UPDATE SET "
+            + upd + ",updated_at=excluded.updated_at", vals + [now, now])
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def update_topic(self, topic_id: int, *, name=_UNSET, enabled=_UNSET,
+                     chat_id=_UNSET, forum_topic_id=_UNSET, priority=_UNSET,
+                     source_ids=_UNSET, category_ids=_UNSET,
+                     policy: dict | None = None) -> bool:
+        sets, params = [], []
+
+        def _add(col, val):
+            sets.append(col + "=?")
+            params.append(val)
+
+        if name is not _UNSET:
+            _add("name", str(name).strip())
+        if enabled is not _UNSET:
+            _add("enabled", 1 if enabled else 0)
+        if chat_id is not _UNSET:
+            _add("chat_id", chat_id)
+        if forum_topic_id is not _UNSET:
+            _add("topic_id", forum_topic_id)
+        if priority is not _UNSET:
+            _add("priority", int(priority or 0))
+        if source_ids is not _UNSET:
+            _add("source_ids", json.dumps(source_ids or []))
+        if category_ids is not _UNSET:
+            _add("category_ids", json.dumps(category_ids or []))
+        if policy is not None:
+            for k in _topics.POLICY_FIELDS:
+                if k in policy:
+                    v = policy[k]
+                    if v is None:
+                        _add(k, None)
+                    elif k in self._TOPICS_POLICY_BOOL:
+                        _add(k, 1 if v else 0)
+                    elif k in self._TOPICS_POLICY_INT:
+                        _add(k, int(v))
+                    else:
+                        _add(k, v)
+        if not sets:
+            return False
+        sets.append("updated_at=?")
+        params.append(time.time())
+        params.append(topic_id)
+        self.conn.execute("UPDATE topics SET " + ",".join(sets) + " WHERE id=?", params)
+        self.conn.commit()
+        return True
+
+    def delete_topic(self, topic_id: int) -> bool:
+        cur = self.conn.execute("DELETE FROM topics WHERE id=?", (topic_id,))
+        self.conn.commit()
+        return cur.rowcount > 0
 
     # -- categories -------------------------------------------------------
     def list_categories(self) -> list[dict]:

@@ -355,6 +355,178 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             category=p.category, source_link="https://t.me/" + p.source_username)
         return {"preview": rulesmod.preview_caption(cfg, p.original, vars_)}
 
+    # -- topics (3.10.0 / FR-08) ------------------------------------------
+    # First-class routing destinations. ADDITIVE: the `routing_mode` setting
+    # (default "legacy") keeps the historical single-target behaviour unless the
+    # operator opts into "topics". The preview endpoints use the SAME evaluate()
+    # + apply_caption() as the send path (app/core/topics.py), so what the UI
+    # shows is exactly what gets delivered.
+    from app.core import topics as topics_mod
+
+    class TopicIn(BaseModel):
+        name: str = ""
+        enabled: bool = True
+        chat_id: int | None = None
+        topic_id: int | None = None
+        priority: int = 0
+        source_ids: list[int] = []
+        category_ids: list[int] = []
+        allow_video: bool | None = None
+        allow_video_note: bool | None = None
+        allow_animation: bool | None = None
+        allow_photo: bool | None = None
+        allow_document: bool | None = None
+        allow_album: bool | None = None
+        min_duration: int | None = None
+        max_duration: int | None = None
+        min_size: int | None = None
+        max_size: int | None = None
+        min_resolution: int | None = None
+        max_resolution: int | None = None
+        include_keywords: str | None = None
+        exclude_keywords: str | None = None
+        keyword_mode: str | None = None
+        caption_mode: str | None = None
+        caption_template: str | None = None
+
+    def _topic_policy(t: TopicIn) -> dict:
+        d = t.model_dump()
+        return {k: d[k] for k in topics_mod.POLICY_FIELDS}
+
+    @locked
+    @app.get("/api/topics", dependencies=[Depends(auth_dep)])
+    def list_topics():
+        return {"routing_mode": database.get_routing_mode(),
+                "topics": [t.to_dict() for t in database.list_topics()]}
+
+    @locked
+    @app.put("/api/topics/routing-mode", dependencies=[Depends(auth_dep)])
+    def set_routing_mode(body: dict = Body(...)):
+        mode = (body or {}).get("routing_mode")
+        try:
+            database.set_routing_mode(mode)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        database.audit("topics.routing_mode", detail=mode)
+        return {"ok": True, "routing_mode": database.get_routing_mode()}
+
+    @locked
+    @app.get("/api/topics/{topic_id}", dependencies=[Depends(auth_dep)])
+    def get_topic(topic_id: int):
+        t = database.get_topic(topic_id)
+        if t is None:
+            raise HTTPException(status_code=404, detail="topic not found")
+        return t.to_dict()
+
+    @locked
+    @app.post("/api/topics", dependencies=[Depends(auth_dep)])
+    def create_topic(t: TopicIn):
+        if not t.name or not t.name.strip():
+            raise HTTPException(status_code=400, detail="name is required")
+        if any(x.name == t.name.strip() for x in database.list_topics()):
+            raise HTTPException(status_code=409, detail="topic name already exists")
+        tid = database.insert_topic(
+            name=t.name, enabled=t.enabled, chat_id=t.chat_id,
+            forum_topic_id=t.topic_id, priority=t.priority,
+            source_ids=t.source_ids, category_ids=t.category_ids,
+            policy=_topic_policy(t))
+        database.audit("topics.create", target=str(tid), detail=t.name.strip())
+        return {"ok": True, "id": tid}
+
+    @locked
+    @app.patch("/api/topics/{topic_id}", dependencies=[Depends(auth_dep)])
+    def update_topic(topic_id: int, t: TopicIn = Body(...)):
+        if database.get_topic(topic_id) is None:
+            raise HTTPException(status_code=404, detail="topic not found")
+        if not t.name or not t.name.strip():
+            raise HTTPException(status_code=400, detail="name is required")
+        database.update_topic(
+            topic_id, name=t.name, enabled=t.enabled, chat_id=t.chat_id,
+            forum_topic_id=t.topic_id, priority=t.priority,
+            source_ids=t.source_ids, category_ids=t.category_ids,
+            policy=_topic_policy(t))
+        database.audit("topics.update", target=str(topic_id))
+        return {"ok": True}
+
+    @locked
+    @app.delete("/api/topics/{topic_id}", dependencies=[Depends(auth_dep)])
+    def delete_topic(topic_id: int):
+        if not database.delete_topic(topic_id):
+            raise HTTPException(status_code=404, detail="topic not found")
+        database.audit("topics.delete", target=str(topic_id))
+        return {"ok": True}
+
+    class TopicPreviewIn(BaseModel):
+        post_id: int | None = None
+        media_type: str | None = None
+        text: str | None = None
+        meta: dict = {}
+        date: str = ""
+        time: str = ""
+
+    @locked
+    @app.post("/api/topics/{topic_id}/preview", dependencies=[Depends(auth_dep)])
+    def preview_topic(topic_id: int, p: TopicPreviewIn):
+        t = database.get_topic(topic_id)
+        if t is None:
+            raise HTTPException(status_code=404, detail="topic not found")
+        media_type, text = p.media_type, p.text
+        source_title = source_username = category = ""
+        items_count = 0
+        if p.post_id is not None:
+            if post_store is None:
+                raise HTTPException(status_code=503, detail="post library unavailable")
+            post = post_store.get(p.post_id)
+            if post is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            if media_type is None:
+                media_type = post.media_type or post.kind
+            if text is None:
+                text = post.caption or ""
+            items_count = len(post.items or [])
+            sm = _source_meta(database, post.source_id, source_cache)
+            source_title, source_username = sm.get("title") or "", sm.get("username") or ""
+            cat = database.assignment_for(post.source_id)
+            if cat is not None:
+                c = database.get_category(cat)
+                category = c["name"] if c else ""
+        media_type = media_type or "other"
+        compatible, reason = topics_mod.topic_compatible(t, media_type, p.meta or {}, text or "")
+        types = topics_mod.preview_types(t, p.meta or {}, text or "")
+        caption = topics_mod.preview_caption(
+            t, text or "", source_title=source_title, source_username=source_username,
+            category=category, date=p.date, time=p.time)
+        is_album = media_type == "album" or items_count > 1
+        return {"topic_id": t.id, "topic_name": t.name, "enabled": t.enabled,
+                "media_type": media_type, "compatible": compatible, "reason": reason,
+                "types": types, "caption": caption, "items_count": items_count,
+                "album_note": ("Альбом будет отправлен целиком в одну точку (не по файлам)."
+                                if is_album else None)}
+
+    class TopicRoutePreviewIn(BaseModel):
+        post_id: int
+
+    @locked
+    @app.post("/api/topics/route-preview", dependencies=[Depends(auth_dep)])
+    def route_preview(p: TopicRoutePreviewIn):
+        """For a given post: which enabled Topics would receive it (and why).
+        Uses the SAME evaluate() the send path uses."""
+        if post_store is None:
+            raise HTTPException(status_code=503, detail="post library unavailable")
+        post = post_store.get(p.post_id)
+        if post is None:
+            raise HTTPException(status_code=404, detail="post not found")
+        cat = database.assignment_for(post.source_id)
+        route = topics_mod.route_topics(
+            database.list_topics(), post.source_id, cat,
+            post.media_type or post.kind, {}, post.caption or "")
+        names = {r["topic_id"]: (database.get_topic(r["topic_id"]).name
+                                 if database.get_topic(r["topic_id"]) else "?")
+                 for r in route}
+        return {"post_id": post.id, "routing_mode": database.get_routing_mode(),
+                "route": route, "destinations": topics_mod.allowed_destinations(route),
+                "topic_names": names}
+
     # -- monitoring -------------------------------------------------------
     @app.get("/api/monitoring", dependencies=[Depends(auth_dep)])
     def monitoring():

@@ -24,7 +24,7 @@ ALBUM_WINDOW = 60       # message-id window used to collect an album
 class VideoProcessor:
     def __init__(self, *, resolver, is_sent, mark_sent, events, target_chat,
                  category_of, category_topic, category_name, source_info,
-                 sink):
+                 sink, topics_provider=None):
         self.resolver = resolver
         self.is_sent = is_sent
         self.mark_sent = mark_sent
@@ -35,6 +35,11 @@ class VideoProcessor:
         self.category_name = category_name      # category_id -> name
         self.source_info = source_info          # source_id -> (title, username)|None
         self.sink = sink
+        # FR-08 (3.10.0): optional callable -> (routing_mode, [Topic]). When it
+        # returns mode=="topics" with >=1 enabled Topic, posts route through
+        # Topics; otherwise (None or "legacy") the historical single-target path
+        # below runs UNCHANGED.
+        self.topics_provider = topics_provider
 
     def _emit(self, etype, **kw):
         try:
@@ -77,6 +82,18 @@ class VideoProcessor:
             queue.fail(int(task["id"]), error="message not found", permanent=True)
             return "dead_letter"
 
+        # FR-08 (3.10.0): opt-in Topic routing. Only when the operator sets
+        # routing_mode="topics" with >=1 enabled Topic. Default falls through to
+        # the historical single-target path below (unchanged).
+        if self.topics_provider is not None:
+            try:
+                mode, topics = self.topics_provider()
+            except Exception:
+                mode, topics = "legacy", []
+            if mode == "topics" and topics:
+                return await self._process_topics(
+                    client, queue, task, msg, source_id, category_id, topics)
+
         allowed, reason = self.resolver.evaluate_message(
             msg, source_id=source_id, category_id=category_id)
         if not allowed:
@@ -106,6 +123,84 @@ class VideoProcessor:
                                               source_id, category_id, topic_id)
         return await self._send_single(client, queue, task, msg, source_id,
                                        category_id, topic_id)
+
+    async def _process_topics(self, client, queue, task, msg, source_id,
+                              category_id, topics) -> str:
+        """FR-08 (3.10.0): route one post to its matching enabled Topics.
+
+        The destination decision uses the SAME evaluate() the preview uses
+        (app.core.topics.route_topics). Albums are sent intact to each matched
+        destination (never per-file). A post may hit several Topics, but each
+        concrete (chat, forum) destination receives it at most once; per-dest
+        delivery is logged on the queue task so a retry never re-sends.
+        """
+        from app.core import topics as topics_mod
+        tid = int(task["id"])
+        media_type = rules.classify_media(msg)
+        meta = rules.media_meta(msg)
+        text = getattr(msg, "text", "") or ""
+        route = topics_mod.route_topics(topics, source_id, category_id,
+                                        media_type, meta, text)
+        dests = topics_mod.allowed_destinations(route)
+        if not dests:
+            rejected = sorted({r["reason"] for r in route if r.get("reason")})
+            reason = "; ".join(rejected)[:300] if rejected else "нет сопоставленного топика"
+            queue.complete(tid)
+            self._emit(Ev.VIDEO_FILTERED, source_id=source_id,
+                       tg_msg_id=int(task["tg_msg_id"]),
+                       source_title=self._title(source_id), queue_task_id=tid,
+                       status="filtered", detail=reason)
+            return "filtered"
+
+        # Album: fetch the whole group once (sent intact to every destination).
+        grouped_id = getattr(msg, "grouped_id", None)
+        album = None
+        if grouped_id and task.get("grouped_id"):
+            await asyncio.sleep(ALBUM_SETTLE)
+            album = await self._fetch_album(client, source_id, int(grouped_id),
+                                            int(task["tg_msg_id"]))
+            if len(album) <= 1:
+                album = None
+        caption = self._caption(msg, source_id, category_id)
+
+        already = set(queue.get_delivered_dests(tid))
+        to_send = [d for d in dests
+                   if queue._dest_key(d["chat_id"], d["topic_forum_id"]) not in already]
+        if not to_send:
+            # Every matched destination already got it (idempotent retry no-op).
+            queue.complete(tid, destination=(dests[0]["chat_id"] or self.target_chat))
+            return "succeeded"
+
+        queue.start_delivery(tid)
+        for d in to_send:
+            chat = d["chat_id"] or self.target_chat
+            reply_to = d["topic_forum_id"]
+            try:
+                if album:
+                    media = [m.media for m in album if m.media is not None]
+                    await self.sink.send_album(chat, media, caption=caption,
+                                               reply_to=reply_to)
+                else:
+                    await self.sink.send_file(chat, msg.media, caption=caption,
+                                              reply_to=reply_to)
+            except FloodWaitError as exc:
+                queue.fail(tid, error=f"FloodWait {exc.seconds}")
+                return "retry_wait"
+            except Exception as exc:
+                queue.fail(tid, error=str(exc)[:300])
+                return "retry_wait"
+            already.add(queue._dest_key(d["chat_id"], d["topic_forum_id"]))
+            queue.set_delivered_dests(tid, already)
+
+        self.mark_sent(source_id, int(task["tg_msg_id"]))
+        queue.complete(tid, destination=(dests[0]["chat_id"] or self.target_chat))
+        self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,
+                   tg_msg_id=int(task["tg_msg_id"]),
+                   source_title=self._title(source_id), queue_task_id=tid,
+                   dest_chat=dests[0]["chat_id"] or self.target_chat,
+                   status="delivered",
+                   detail=f"topics={len(dests)}" if len(dests) > 1 else None)
+        return "succeeded"
 
     def _title(self, source_id: int) -> str | None:
         info = self.source_info(source_id)

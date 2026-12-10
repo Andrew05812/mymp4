@@ -182,11 +182,18 @@ def _source_info(source_id):
     return None
 
 
+def _topics_provider():
+    """FR-08 (3.10.0): (routing_mode, [Topic]) for the processor. Additive —
+    the default mode is 'legacy' (single-target path unchanged)."""
+    with db_lock:
+        return db.get_routing_mode(), db.list_topics()
+
+
 _tg_processor = VideoProcessor(
     resolver=rule_resolver, is_sent=db.is_sent, mark_sent=db.mark_sent,
     events=event_log, target_chat=TARGET_CHAT, category_of=_category_of,
     category_topic=_category_topic, category_name=_category_name,
-    source_info=_source_info, sink=_sink)
+    source_info=_source_info, sink=_sink, topics_provider=_topics_provider)
 
 
 def _route_exists(chat_id):

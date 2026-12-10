@@ -17,6 +17,10 @@ TYPE_PHOTO = "photo"
 TYPE_DOCUMENT = "document"
 TYPE_OTHER = "other"
 
+# Every content type the policy can allow/deny (used by Topics preview matrix).
+ALL_TYPES = (TYPE_VIDEO, TYPE_VIDEO_NOTE, TYPE_ANIMATION, TYPE_PHOTO,
+             TYPE_DOCUMENT, TYPE_OTHER)
+
 # Caption modes
 CAP_KEEP = "keep"
 CAP_PREPEND = "prepend"

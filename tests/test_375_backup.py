@@ -23,7 +23,7 @@ import sqlite3
 import time
 
 from app.core import password_auth as pa
-from app.core.db import Database
+from app.core.db import CURRENT_VERSION, Database
 
 
 def _connect(path) -> sqlite3.Connection:
@@ -36,7 +36,7 @@ def test_preserve_first_snapshot_keeps_old_and_new_data(tmp_path):
     dbfile = tmp_path / "live.db"
     conn = _connect(dbfile)
     conn.execute("PRAGMA journal_mode=WAL")
-    Database(conn)  # migrate to v9
+    Database(conn)  # migrate to current
     now = time.time()
 
     # --- OLD data (pre-existing, as in production v6 -> migrated) -----------
@@ -87,7 +87,7 @@ def test_preserve_first_snapshot_keeps_old_and_new_data(tmp_path):
     assert sc.execute("SELECT COUNT(*) FROM allowed_users").fetchone()[0] == 1
     assert sc.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 1
     assert sc.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 1
-    assert sc.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
+    assert sc.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(CURRENT_VERSION)
     sc.close()
 
     # --- RESTORE: re-open the snapshot through the app (idempotent) ----------
@@ -99,7 +99,7 @@ def test_preserve_first_snapshot_keeps_old_and_new_data(tmp_path):
     assert rc.execute("SELECT COUNT(*) FROM allowed_users").fetchone()[0] == 1
     assert rc.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 1
     assert rc.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 1
-    assert rc.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
+    assert rc.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(CURRENT_VERSION)
     rc.close()
     conn.close()
 
