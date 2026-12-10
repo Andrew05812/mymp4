@@ -84,10 +84,10 @@
       _mediaCache.delete(k);
     }
   }
-  // Call after setting innerHTML that contains .mreal[data-post] images.
+  // Call after setting innerHTML that contains .mreal[data-post] media elements.
   function hydrateMedia(container) {
     if (!container) return;
-    container.querySelectorAll('img.mreal[data-post]').forEach(function (el) {
+    container.querySelectorAll('.mreal[data-post]').forEach(function (el) {
       loadMedia(Number(el.getAttribute('data-post')),
                 Number(el.getAttribute('data-pos') || 1), el);
     });
@@ -96,13 +96,19 @@
     _mediaCache.forEach(function (e) { if (e.url) { try { URL.revokeObjectURL(e.url); } catch (x) { /* noop */ } } });
     _mediaCache.clear();
   }
-  // <img> placeholder for private media: the icon shows until the authorized
-  // fetch fills in a Blob URL (or stays if it fails / is absent).
-  function mediaImg(post, pos, icon) {
+  // <img>/<video> placeholder for private media: the icon shows until the
+  // authorized fetch fills in a Blob URL (or stays if it fails / is absent).
+  // Video items render a real <video controls> player: a video/mp4 Blob cannot
+  // render inside <img>, so before 3.9.1 video previews downloaded the full
+  // asset and displayed nothing (only the type icon fallback was visible).
+  function mediaImg(post, pos, icon, mtype) {
     var i = esc(icon || '▪️');
-    return '<div class="mwrap">' +
-      '<img class="mreal" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '" ' +
-      'alt="' + i + '" style="display:none">' +
+    var kind = mtype || (pos === 1 ? post.kind : '') || '';
+    var attrs = ' class="mreal" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '" ';
+    var el = kind.indexOf('video') === 0
+      ? '<video' + attrs + 'controls playsinline preload="metadata" style="display:none"></video>'
+      : '<img' + attrs + 'alt="' + i + '" style="display:none">';
+    return '<div class="mwrap">' + el +
       '<div class="ph" style="display:flex">' + i + '</div>' +
       '</div>';
   }
@@ -141,7 +147,7 @@
     // Prefer a REAL asset (photo/document/animation thumbnail, or the video
     // frame). Fall back to the content-type icon only when there is no real
     // media to show.
-    if (p.items && p.items.length && p.items[0].file_id) return mediaImg(p, 1, kindInfo(p.kind).icon);
+    if (p.items && p.items.length && p.items[0].file_id) return mediaImg(p, 1, kindInfo(p.kind).icon, p.items[0].media_type);
     var ki = kindInfo(p.kind); return ki.icon;
   }
   function postTitle(p) {
@@ -297,12 +303,12 @@
         // A real album: show every item's actual asset (or its icon if absent).
         media = '<div class="album">' + d.items.map(function (it) {
           var icon = kindIcon(it.media_type);
-          var inner = it.file_id ? mediaImg(d, it.pos, icon) : '<div class="ph">' + icon + '</div>';
+          var inner = it.file_id ? mediaImg(d, it.pos, icon, it.media_type) : '<div class="ph">' + icon + '</div>';
           return '<div class="acell">' + inner + '</div>';
         }).join('') + '</div>';
       } else if (d.items && d.items.length && (d.items[0].file_id || (d.kind === 'video' && d.frame_url))) {
         // Single photo / video-with-frame / document: real asset, icon fallback.
-        media = mediaImg(d, 1, ki.icon);
+        media = mediaImg(d, 1, ki.icon, (d.items[0] && d.items[0].media_type) || d.kind);
       } else if (d.kind === 'document') {
         var it0 = (d.items && d.items[0]) || {};
         media = '<div class="docfile">' + ki.icon +
