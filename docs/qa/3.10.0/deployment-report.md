@@ -56,5 +56,15 @@ deploying 3.10.0 **does not change production delivery behaviour** until the
 operator turns Topics on. Therefore the release is safe to deploy; real-TG
 Topics delivery remains an opt-in, separately-verified step.
 
-**Deploy status:** *(to be filled at deploy time: commit SHA, service state,
-healthz, schema, telegram_connected, backup filename.)*
+**Deploy status: COMPLETE + VERIFIED (2026-12-10, mysw).**
+
+- **Pre-deploy backup:** `tg-video-20261210-133151.sqlite3` (925 KB) — `integrity_check` ok; captured posts=226, sent=660, queue=728, sources=8 (schema v9). (1 pre-existing FK violation in the live DB, unrelated to this deploy.)
+- **Git:** `git pull --ff-only origin main` on `/home/adelf/projects/tg-video`: `4269fb8 → 5d4a3f7`, clean tree.
+- **Service:** `sudo systemctl restart tg-video.service` → `active`, **NRestarts=0**.
+- **Version:** `3.10.0`; `app/core/topics.py` present.
+- **Migration:** `schema_version` **9 → 10**; `topics` table created (0 rows); `queue.delivered_dests` column present; `routing_mode` = **legacy** (row absent → legacy default → **3.9.0 delivery behaviour unchanged**).
+- **healthz:** `{"status":"ok","telegram_connected":true}`; session authorized (owner user_id 9014542875); queue worker started (parallel=2); Uvicorn on `127.0.0.1:8080`. No startup errors in `journalctl`.
+- **Data intact:** posts=226, sent=660, queue=728, sources=8 (identical to the backup).
+- **Public (from mysw):** Funnel `https://mysw.taildbba3c.ts.net/healthz` → **200**; `/` serves the HTML **with the «Топики» tab**; `/api/topics` (no initData) → **401** (auth-protected, via local + Funnel).
+- **Worker B** (`tg-video-proxy…workers.dev`): currently in the **documented Cloudflare Edge TLS-handshake transient** — all three known-good edge IPs hang/525 at this moment. **Not** a mymp4 defect and **not** deploy-related (zero Worker config was changed this release). The authoritative, always-available public path is the Funnel URL (200). Per the 3.9.0 infra note, do **not** treat the Worker as down; re-test via a good edge / check-host.net if a user reports a full outage.
+- **Post-deploy smoke:** the «Топики» tab is present in the served HTML and the API is auth-gated; `routing_mode` stays `legacy`, so live delivery is byte-for-byte 3.9.0 until the operator explicitly enables Topics.
