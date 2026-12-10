@@ -934,7 +934,10 @@ var TGV_PANES = {
   // (loaded later), same delegation pattern as the accounts pane above.
   access: { title: 'Доступ', path: null, render: function (el) {
     if (window.tgvPosts && tgvPosts.loadAccess) tgvPosts.loadAccess();
-  } }
+  } },
+  // 3.10.0 / FR-08: first-class routing destinations (Topics). Real API path,
+  // so the generic loader fetches /api/topics and renders the list + CRUD.
+  topics: { title: 'Топики', path: '/api/topics', render: tgvRenderTopics }
 };
 
 function tgvToast(msg, kind) {
@@ -1041,6 +1044,257 @@ function tgvRulesSaveFromHead() {
 function tgvHistoryToggle() {
   TGV_HISTORY.problems = !TGV_HISTORY.problems;
   tgvRenderHistory({});
+}
+
+// -- topics (3.10.0 / FR-08) ------------------------------------------------
+// First-class routing destinations. The preview uses the SAME evaluate() the
+// send path uses (app/core/topics.py), so what you see is what gets delivered.
+var TGV_TOPICS = { list: [], mode: 'legacy', editId: null, formOpen: false,
+                   previewId: null, mediaType: 'video' };
+
+function tgvTopicTypes(policy) {
+  var names = { allow_video: 'видео', allow_video_note: 'видео-заметки',
+    allow_animation: 'GIF/MP4', allow_photo: 'фото', allow_document: 'документы',
+    allow_album: 'альбомы' };
+  var keys = ['allow_video', 'allow_video_note', 'allow_animation', 'allow_photo',
+    'allow_document', 'allow_album'];
+  return keys.map(function (k) {
+    var v = policy ? policy[k] : undefined;
+    var c = v ? 'background:rgba(45,150,90,.15);color:var(--ok,#1a7f37)' :
+              'background:rgba(120,120,120,.15);color:var(--muted,#8a8a8a)';
+    return '<span style="display:inline-block;padding:1px 6px;border-radius:6px;font-size:11px;margin:1px 2px 1px 0;' + c + '">' + names[k] + '</span>';
+  }).join(' ');
+}
+
+function tgvTopicById(id) {
+  for (var i = 0; i < TGV_TOPICS.list.length; i++) if (TGV_TOPICS.list[i].id === id) return TGV_TOPICS.list[i];
+  return null;
+}
+
+function tgvTopicCard(t) {
+  var dest = (t.chat_id ? t.chat_id : 'цель по умолчанию') +
+    (t.topic_id != null ? ' / #' + t.topic_id : '');
+  var scope = [];
+  if (t.source_ids && t.source_ids.length) scope.push('источники: ' + t.source_ids.join(', '));
+  if (t.category_ids && t.category_ids.length) scope.push('категории: ' + t.category_ids.join(', '));
+  if (!scope.length) scope.push('все источники');
+  return '<div class="mstats tgv-topic" data-testid="topic-card-' + t.id + '">' +
+    '<div class="statrow"><b>' + tgvEsc(t.name) + '</b> ' +
+    tgvPill(t.enabled ? 'вкл' : 'выкл', t.enabled ? 'ok' : 'muted') +
+    '<span>приоритет ' + (t.priority || 0) + '</span></div>' +
+    '<div>→ ' + tgvEsc(String(dest)) + '</div>' +
+    '<div>' + scope.join(' · ') + '</div>' +
+    '<div>' + tgvTopicTypes(t.policy) + '</div>' +
+    '<div class="toolbar">' +
+    '<button type="button" class="ghost" data-topics-edit="' + t.id + '">✎ Изменить</button>' +
+    '<button type="button" class="ghost" data-topics-preview="' + t.id + '">👁 Предпросмотр</button>' +
+    '<button type="button" class="ghost" data-topics-toggle="' + t.id + '">' + (t.enabled ? '⏻ Выкл' : '⏻ Вкл') + '</button>' +
+    '<button type="button" class="ghost" data-topics-del="' + t.id + '">🗑 Удалить</button>' +
+    '</div></div>';
+}
+
+function tgvTopicFormHtml() {
+  var e = (TGV_TOPICS.editId != null) ? tgvTopicById(TGV_TOPICS.editId) : {};
+  var p = (e && e.policy) || {};
+  function chk(k, label) {
+    var on = (p[k] == null) ? true : !!p[k];
+    return '<label class="tgv-chk"><input type="checkbox" data-tpf="' + k + '"' +
+      (on ? ' checked' : '') + '>' + label + '</label>';
+  }
+  function num(k, label, val) {
+    return '<label>' + label + ' <input type="number" data-tpf="' + k + '" value="' +
+      (val == null ? '' : val) + '"></label>';
+  }
+  function sel(k, label, opts, cur) {
+    return '<label>' + label + ' <select data-tpf="' + k + '">' + opts.map(function (m) {
+      return '<option value="' + m + '"' + ((cur == null ? m : cur) === m ? ' selected' : '') + '>' + m + '</option>';
+    }).join('') + '</select></label>';
+  }
+  return '<form id="topicForm" class="tgv-form">' +
+    '<h4>' + (TGV_TOPICS.editId != null ? 'Редактирование: ' + tgvEsc(e.name || '') : 'Новый топик') + '</h4>' +
+    '<label>Название <input data-tpf="name" value="' + tgvEsc(e.name || '') + '" required></label>' +
+    '<label>Chat ID (пусто = цель по умолчанию) <input type="number" data-tpf="chat_id" value="' + (e.chat_id == null ? '' : e.chat_id) + '"></label>' +
+    '<label>Forum Topic ID (пусто = без темы) <input type="number" data-tpf="topic_id" value="' + (e.topic_id == null ? '' : e.topic_id) + '"></label>' +
+    '<label>Приоритет <input type="number" data-tpf="priority" value="' + (e.priority == null ? 0 : e.priority) + '"></label>' +
+    '<label>Источники (id через запятую; пусто = все) <input data-tpf="source_ids" value="' + tgvEsc((e.source_ids || []).join(',')) + '"></label>' +
+    '<label>Категории (id через запятую; пусто = все) <input data-tpf="category_ids" value="' + tgvEsc((e.category_ids || []).join(',')) + '"></label>' +
+    '<div class="tgv-chks">' +
+    chk('allow_video', 'видео') + chk('allow_video_note', 'видео-заметки') +
+    chk('allow_animation', 'GIF/MP4') + chk('allow_photo', 'фото') +
+    chk('allow_document', 'документы') + chk('allow_album', 'альбомы') + '</div>' +
+    num('min_duration', 'Мин. длительность (с)', p.min_duration) +
+    num('max_duration', 'Макс. длительность (с)', p.max_duration) +
+    num('min_size', 'Мин. размер (Б)', p.min_size) +
+    num('max_size', 'Макс. размер (Б)', p.max_size) +
+    num('min_resolution', 'Мин. разрешение', p.min_resolution) +
+    num('max_resolution', 'Макс. разрешение', p.max_resolution) +
+    '<label>Ключевые слова (включать) <input data-tpf="include_keywords" value="' + tgvEsc(p.include_keywords || '') + '"></label>' +
+    '<label>Ключевые слова (исключать) <input data-tpf="exclude_keywords" value="' + tgvEsc(p.exclude_keywords || '') + '"></label>' +
+    sel('keyword_mode', 'Режим ключевых слов', ['any', 'all'], p.keyword_mode) +
+    sel('caption_mode', 'Подпись', ['none', 'original', 'template'], p.caption_mode) +
+    '<label>Шаблон подписи <input data-tpf="caption_template" value="' + tgvEsc(p.caption_template || '') + '"></label>' +
+    '<label class="tgv-chk"><input type="checkbox" data-tpf="enabled"' +
+      (e.enabled == null || e.enabled ? ' checked' : '') + '> Включён</label>' +
+    '<div class="toolbar">' +
+    '<button type="submit" class="btn">' + (TGV_TOPICS.editId != null ? 'Сохранить' : 'Создать') + '</button>' +
+    '<button type="button" class="ghost" data-topics-closeform>Отмена</button></div></form>';
+}
+
+function tgvTopicPreviewHtml() {
+  var t = tgvTopicById(TGV_TOPICS.previewId);
+  return '<div class="mstats" data-testid="topic-preview" id="topicPreview">' +
+    '<div class="statrow"><b>Предпросмотр: ' + tgvEsc(t ? t.name : '') + '</b></div>' +
+    '<label>Тип контента <select id="topicPreviewType">' +
+    ['video', 'video_note', 'animation', 'photo', 'document', 'album', 'other']
+      .map(function (m) { return '<option value="' + m + '"' + (TGV_TOPICS.mediaType === m ? ' selected' : '') + '>' + m + '</option>'; }).join('') +
+    '</select></label>' +
+    '<label>Текст/капшион <input id="topicPreviewText" value="" placeholder="(необязательно)"></label>' +
+    '<div class="toolbar"><button type="button" class="btn" data-topics-runpreview="' + TGV_TOPICS.previewId + '">Проверить</button></div>' +
+    '<div id="topicPreviewResult" class="mstats" style="margin-top:8px">—</div></div>';
+}
+
+function tgvTopicCollect(form) {
+  var out = {};
+  var nodes = form.querySelectorAll('[data-tpf]');
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i], k = n.dataset.tpf;
+    out[k] = (n.type === 'checkbox') ? n.checked : n.value;
+  }
+  var ids = function (v) {
+    return String(v || '').split(',').map(function (s) { s = s.trim(); return s === '' ? null : parseInt(s, 10); })
+      .filter(function (x) { return x !== null && !isNaN(x); });
+  };
+  var num = function (k) { var v = out[k]; v = (v === '' || v == null) ? null : parseInt(v, 10); return (v == null || isNaN(v)) ? null : v; };
+  var str = function (k) { var v = out[k]; return (v == null || v === '') ? null : String(v); };
+  return {
+    name: out.name, enabled: !!out.enabled,
+    chat_id: num('chat_id'), topic_id: num('topic_id'), priority: num('priority') || 0,
+    source_ids: ids(out.source_ids), category_ids: ids(out.category_ids),
+    allow_video: out.allow_video, allow_video_note: out.allow_video_note,
+    allow_animation: out.allow_animation, allow_photo: out.allow_photo,
+    allow_document: out.allow_document, allow_album: out.allow_album,
+    min_duration: num('min_duration'), max_duration: num('max_duration'),
+    min_size: num('min_size'), max_size: num('max_size'),
+    min_resolution: num('min_resolution'), max_resolution: num('max_resolution'),
+    include_keywords: str('include_keywords'), exclude_keywords: str('exclude_keywords'),
+    keyword_mode: str('keyword_mode'), caption_mode: str('caption_mode'),
+    caption_template: str('caption_template')
+  };
+}
+
+function tgvRenderTopics(d) {
+  d = d || {};
+  TGV_TOPICS.list = d.topics || [];
+  TGV_TOPICS.mode = d.routing_mode || 'legacy';
+  var mode = TGV_TOPICS.mode;
+  var modePill = (mode === 'topics') ? tgvPill('режим: Топики', 'ok') : tgvPill('режим: legacy (одна цель)', 'muted');
+  var modeBtn = '<button type="button" class="ghost" data-topics-mode="' + (mode === 'topics' ? 'legacy' : 'topics') + '">' +
+    (mode === 'topics' ? 'Вернуться в legacy' : 'Включить режим Топиков') + '</button>';
+  var head = tgvPaneHeadHtml('topics', 'Топики') +
+    '<div class="statrow">' + modePill +
+    '<span>Legacy — как раньше (одна цель + категория). Топики — гибкая маршрутизация по типу/фильтрам.</span></div>' +
+    '<div class="toolbar">' +
+    '<button type="button" class="btn" data-topics-new>＋ Новый топик</button>' + modeBtn + '</div>';
+  var form = TGV_TOPICS.formOpen ? tgvTopicFormHtml() : '';
+  var cards = TGV_TOPICS.list.map(tgvTopicCard).join('');
+  if (!cards) cards = tgvEmpty('Топиков пока нет. Создайте первый — и при необходимости включите режим Топиков.');
+  var preview = (TGV_TOPICS.previewId != null) ? tgvTopicPreviewHtml() : '';
+  tgvPaneEl('topics').innerHTML = head + form + cards + preview;
+}
+
+// re-render the topics pane from cached state (no fetch) — used by form open/close
+function tgvTopicsRerender() { tgvRenderTopics({ topics: TGV_TOPICS.list, routing_mode: TGV_TOPICS.mode }); }
+
+// -- topics: delegated handlers (3.10.0 / FR-08) --------------------------
+document.addEventListener('submit', function (ev) {
+  if (ev.target && ev.target.id === 'topicForm') {
+    ev.preventDefault();
+    var body = tgvTopicCollect(ev.target);
+    if (!body.name || !body.name.trim()) { tgvToast('Название обязательно', 'error'); return; }
+    var editId = TGV_TOPICS.editId;
+    var req = (editId != null) ? api('/api/topics/' + editId, 'PATCH', body)
+                               : api('/api/topics', 'POST', body);
+    req.then(function () {
+      TGV_TOPICS.editId = null; TGV_TOPICS.formOpen = false;
+      tgvToast(editId != null ? 'Топик обновлён' : 'Топик создан');
+      tgvLoad('topics');
+    }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+  }
+});
+
+document.addEventListener('change', function (ev) {
+  if (ev.target && ev.target.id === 'topicPreviewType') TGV_TOPICS.mediaType = ev.target.value;
+});
+
+document.addEventListener('click', function (ev) {
+  var t;
+  if ((t = ev.target.closest('[data-topics-new]'))) {
+    TGV_TOPICS.editId = null; TGV_TOPICS.formOpen = true; TGV_TOPICS.previewId = null; tgvTopicsRerender(); return;
+  }
+  if ((t = ev.target.closest('[data-topics-closeform]'))) {
+    TGV_TOPICS.editId = null; TGV_TOPICS.formOpen = false; tgvTopicsRerender(); return;
+  }
+  if ((t = ev.target.closest('[data-topics-edit]'))) {
+    TGV_TOPICS.editId = parseInt(t.dataset.topicsEdit, 10); TGV_TOPICS.formOpen = true; TGV_TOPICS.previewId = null; tgvTopicsRerender(); return;
+  }
+  if ((t = ev.target.closest('[data-topics-preview]'))) {
+    TGV_TOPICS.previewId = parseInt(t.dataset.topicsPreview, 10); TGV_TOPICS.formOpen = false; tgvTopicsRerender();
+    (function (id) { /* pre-run a default preview */
+      api('/api/topics/' + id + '/preview', 'POST', { media_type: TGV_TOPICS.mediaType, text: '', meta: {} })
+        .then(function (r) { var el = document.getElementById('topicPreviewResult');
+          if (el) el.innerHTML = tgvTopicPreviewResultHtml(r); }).catch(function () {});
+    })(TGV_TOPICS.previewId); return;
+  }
+  if ((t = ev.target.closest('[data-topics-runpreview]'))) {
+    var pid = parseInt(t.dataset.topicsRunpreview, 10);
+    var ptext = (document.getElementById('topicPreviewText') || {}).value || '';
+    api('/api/topics/' + pid + '/preview', 'POST', { media_type: TGV_TOPICS.mediaType, text: ptext, meta: {} })
+      .then(function (r) { var el = document.getElementById('topicPreviewResult'); if (el) el.innerHTML = tgvTopicPreviewResultHtml(r); })
+      .catch(function (e) { var el2 = document.getElementById('topicPreviewResult'); if (el2) el2.textContent = 'Ошибка: ' + e.message; });
+    return;
+  }
+  if ((t = ev.target.closest('[data-topics-toggle]'))) {
+    var tid = parseInt(t.dataset.topicsToggle, 10), cur = tgvTopicById(tid);
+    if (!cur) return;
+    var p2 = cur.policy || {};
+    var nb = { name: cur.name, enabled: !cur.enabled, chat_id: cur.chat_id, topic_id: cur.topic_id,
+      priority: cur.priority || 0, source_ids: cur.source_ids || [], category_ids: cur.category_ids || [],
+      allow_video: p2.allow_video, allow_video_note: p2.allow_video_note, allow_animation: p2.allow_animation,
+      allow_photo: p2.allow_photo, allow_document: p2.allow_document, allow_album: p2.allow_album,
+      min_duration: p2.min_duration, max_duration: p2.max_duration, min_size: p2.min_size, max_size: p2.max_size,
+      min_resolution: p2.min_resolution, max_resolution: p2.max_resolution,
+      include_keywords: p2.include_keywords, exclude_keywords: p2.exclude_keywords,
+      keyword_mode: p2.keyword_mode, caption_mode: p2.caption_mode, caption_template: p2.caption_template };
+    api('/api/topics/' + tid, 'PATCH', nb).then(function () { tgvToast(cur.enabled ? 'Топик выключен' : 'Топик включён'); tgvLoad('topics'); })
+      .catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    return;
+  }
+  if ((t = ev.target.closest('[data-topics-del]'))) {
+    var did = parseInt(t.dataset.topicsDel, 10);
+    tgvConfirm('Удалить топик? История (посты, отправка) НЕ затрагивается.', 'Удалить топик').then(function (ok) {
+      if (!ok) return;
+      api('/api/topics/' + did, 'DELETE').then(function () { tgvToast('Топик удалён'); tgvLoad('topics'); })
+        .catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    });
+    return;
+  }
+  if ((t = ev.target.closest('[data-topics-mode]'))) {
+    var mode = t.dataset.topicsMode;
+    tgvConfirm('Переключить режим маршрутизации на «' + mode + '»?', 'Смена режима').then(function (ok) {
+      if (!ok) return;
+      api('/api/topics/routing-mode', 'PUT', { routing_mode: mode }).then(function () { tgvToast('Режим: ' + mode); tgvLoad('topics'); })
+        .catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    });
+    return;
+  }
+});
+
+function tgvTopicPreviewResultHtml(r) {
+  var line = (r.compatible
+    ? '<span style="color:var(--ok,#1a7f37)">✓ примет этот контент</span>'
+    : '<span style="color:var(--bad,#b42318)">✗ не примет: ' + tgvEsc(r.reason || '') + '</span>');
+  return line + '<div style="margin-top:6px"><b>Капшион:</b> ' + tgvEsc(r.caption || '—') + '</div>' +
+    (r.album_note ? '<div>' + tgvEsc(r.album_note) + '</div>' : '');
 }
 
 document.addEventListener('click', function (ev) {

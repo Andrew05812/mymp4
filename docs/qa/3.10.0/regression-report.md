@@ -1,0 +1,58 @@
+# Regression Report — 3.10.0 vs 3.9.0 baseline
+
+## Test matrix
+
+| Suite | 3.9.0 baseline | 3.10.0 | Notes |
+|---|---|---|---|
+| pytest (Windows) | 345 passed, 1 skipped | **364 passed, 1 skipped** | +19 Topics; migration/backup tests made version-agnostic (still pass) |
+| pytest (Linux Docker) | 346 passed | **exit 0 — all pass** (same 365-test suite; quiet-mode count line dropped by the docker→pipe flush, pytest exit code is authoritative) | run via `mp4linux-base:latest` |
+| ruff `app/` | clean | **clean** | 10 findings in new code fixed (import order, `X\|None`, f-string, unused var, implicit Optional) |
+| Frontend `node --test tests/frontend/` | 19/19 | **19/19** | + `node --check` on all three JS files: OK |
+| E2E `e2e_390` (global posts) | ALL PASS | **ALL PASS** | no regression |
+| E2E `e2e_391` (FR verification) | ALL PASS | **ALL PASS** | no regression |
+| E2E `e2e_392` (navigation) | ALL PASS | **ALL PASS** | no regression |
+| **E2E `e2e_393` (Topics, NEW)** | — | **21/21 PASS** | CRUD, preview, routing-mode, auth, 409 dup, 400, history-preservation |
+| Visual QA sweep | 351 / 0 / 149 / 0 | **387 / 0 / 167 / 0** | Topics tab added to the sweep |
+
+## What the new coverage proves
+
+- **`tests/test_topics.py` (19):** v10 migration + idempotency; policy
+  defaults/round-trip; source/category scope; routing allowed/rejected;
+  destination dedup; disabled Topics; album-as-unit; **preview types == `rules.evaluate`**;
+  **preview caption == send-path caption**; routing-mode validation; CRUD;
+  duplicate-name upsert; delete preserves `sent` history.
+- **`e2e_393_topics.py` (21):** the full `/api/topics` contract over HTTP,
+  including the no-auth 401, duplicate-name 409, invalid-mode 400, and the
+  "deleting a Topic never changes the post count" guarantee.
+
+## No-regression evidence for the changed backend files
+
+The changed backend files are `db.py` (v10 + CRUD), `queue.py`
+(`delivered_dests`), `processor.py` (opt-in `_process_topics`), `rules.py`
+(`ALL_TYPES`), `app.py` (`topics_provider` wiring), `api/ops.py` (endpoints).
+The **entire existing 345-test suite still passes** — including the queue
+lifecycle, rules, multi-account (FR-11), auth (FR-10), backup, and the 300-request
+concurrency test — confirming the legacy path is unchanged and the additions are
+isolated.
+
+## Files changed
+
+```
+app/__init__.py            version → 3.10.0
+app/core/topics.py         NEW
+app/core/schema_v5.py      TOPICS_SQL
+app/core/db.py             v10 migration, CURRENT_VERSION=10, Topics CRUD, routing-mode
+app/core/rules.py          ALL_TYPES
+app/core/queue.py          delivered_dests + get/set helpers (+json)
+app/core/processor.py      topics_provider + _process_topics
+app.py                     topics_provider wiring
+app/api/ops.py             /api/topics* endpoints
+index.html                 Топики tab + pane + narrow-width tabbar CSS
+static/ui-ops.js           Топики UI + handlers
+tests/test_topics.py       NEW (19)
+tests/test_migration_upgrade.py  version-agnostic
+tests/test_375_backup.py   version-agnostic
+tests/e2e/e2e_393_topics.py NEW (21)
+tests/e2e/visual_qa.py     topics tab added
+tests/e2e/topics_visual_check.py NEW (browser helper)
+```

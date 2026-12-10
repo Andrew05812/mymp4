@@ -8,6 +8,7 @@ key plus the existing `sent` dedup ledger before any network send.
 """
 from __future__ import annotations
 
+import json
 import time
 
 from app.core.events import Ev
@@ -126,6 +127,28 @@ class Queue:
         q = ",".join("?" * len(ids))
         rows = self.conn.execute(f"SELECT * FROM queue WHERE id IN ({q})", ids).fetchall()
         return [dict(r) for r in rows]
+
+    # -- per-destination delivery log (FR-08 multi-Topic) -----------------
+    @staticmethod
+    def _dest_key(chat_id, forum_id) -> str:
+        return f"{chat_id}:{forum_id}"
+
+    def get_delivered_dests(self, task_id: int) -> list:
+        row = self.conn.execute(
+            "SELECT delivered_dests FROM queue WHERE id=?", (task_id,)).fetchone()
+        if not row or row["delivered_dests"] in (None, ""):
+            return []
+        try:
+            v = json.loads(row["delivered_dests"])
+            return v if isinstance(v, list) else []
+        except (ValueError, TypeError):
+            return []
+
+    def set_delivered_dests(self, task_id: int, dests: list) -> None:
+        self.conn.execute(
+            "UPDATE queue SET delivered_dests=? WHERE id=?",
+            (json.dumps([str(d) for d in dests]), task_id))
+        self.conn.commit()
 
     def complete(self, task_id: int, *, destination: int | None = None,
                  delivered_msg_id: int | None = None) -> bool:

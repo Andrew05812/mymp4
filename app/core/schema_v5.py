@@ -194,3 +194,41 @@ CREATE TABLE IF NOT EXISTS allowed_users (
 );
 CREATE INDEX IF NOT EXISTS idx_allowed_users_status ON allowed_users(status);
 """
+
+# 3.10.0 / FR-08: first-class routing destinations. Additive — a fresh table;
+# legacy source/category/global rules are untouched. The policy columns mirror
+# RuleConfig (None => inherit the dataclass default). `source_ids` / `category_ids`
+# are JSON arrays (empty = no restriction). `chat_id` NULL => default TARGET_CHAT;
+# `topic_id` is the forum reply_to within that chat (NULL => no reply).
+TOPICS_SQL = """
+CREATE TABLE IF NOT EXISTS topics (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL UNIQUE,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    chat_id         INTEGER,
+    topic_id        INTEGER,
+    priority        INTEGER NOT NULL DEFAULT 0,
+    source_ids      TEXT NOT NULL DEFAULT '[]',
+    category_ids    TEXT NOT NULL DEFAULT '[]',
+    allow_video     INTEGER,
+    allow_video_note INTEGER,
+    allow_animation INTEGER,
+    allow_photo     INTEGER,
+    allow_document  INTEGER,
+    allow_album     INTEGER,
+    min_duration    INTEGER,
+    max_duration    INTEGER,
+    min_size        INTEGER,
+    max_size        INTEGER,
+    min_resolution  INTEGER,
+    max_resolution  INTEGER,
+    include_keywords TEXT,
+    exclude_keywords TEXT,
+    keyword_mode    TEXT,
+    caption_mode    TEXT,
+    caption_template TEXT,
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_topics_enabled ON topics(enabled);
+"""

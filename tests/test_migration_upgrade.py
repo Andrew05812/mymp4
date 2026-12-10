@@ -11,7 +11,7 @@ row**, byte for byte — proving the migration is lossless and never alters or
 drops existing data.
 
 Proven:
-  1. schema_version=9, every new table/column exists;
+  1. schema_version=<current>, every new table/column exists;
   2. FULL content comparison across ALL user tables + pre-existing columns;
   3. ``PRAGMA foreign_key_check`` clean (no orphans introduced by migration);
   4. **idempotency** — re-opening the migrated DB changes nothing;
@@ -172,7 +172,7 @@ def test_v6_to_v9_upgrade_preserves_all_data(tmp_path):
     db = Database(conn)  # runs v7 + v8 + v9
 
     # 1) version bumped to current
-    assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
+    assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(dbmod.CURRENT_VERSION)
 
     # 2) all new content-layer + allow-list tables exist
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -204,8 +204,8 @@ def test_v6_to_v9_upgrade_preserves_all_data(tmp_path):
     # 6) IDEMPOTENCY: re-opening the migrated DB is a no-op (safe to restart)
     v9_snapshot = _snapshot(conn, colmap)
     conn2 = sqlite3.connect(str(dbfile))
-    Database(conn2)  # re-run migrations on an already-v9 DB
-    assert conn2.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
+    Database(conn2)  # re-run migrations on an already-current DB
+    assert conn2.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(dbmod.CURRENT_VERSION)
     assert _snapshot(conn2, colmap) == v9_snapshot, "re-opening the migrated DB changed data"
     conn2.close()
 
@@ -270,6 +270,6 @@ def test_wal_aware_backup_restore_integrity(tmp_path):
     rsnap = _snapshot(rconn, colmap)
     for table in colmap:
         assert rsnap[table] == before[table], f"restored {table} differs from original"
-    assert rconn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
+    assert rconn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(dbmod.CURRENT_VERSION)
     conn.close()
     rconn.close()
