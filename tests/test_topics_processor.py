@@ -46,6 +46,35 @@ class FakeSink:
         return True
 
 
+class AlbumSink:
+    """Separates single-file sends from album sends (records media list)."""
+
+    def __init__(self):
+        self.files = []
+        self.albums = []   # (chat, [media...])
+
+    async def send_file(self, chat, media, *, caption, reply_to):
+        self.files.append(chat)
+        return True
+
+    async def send_album(self, chat, media, *, caption, reply_to):
+        self.albums.append((chat, list(media)))
+        return True
+
+
+class AlbumFakeClient:
+    """_fetch -> anchor (non-range); _fetch_album -> the grouped list (range)."""
+
+    def __init__(self, anchor, album):
+        self.anchor = anchor
+        self.album = album
+
+    async def get_messages(self, peer, ids=None):
+        if isinstance(ids, range):
+            return self.album
+        return self.anchor
+
+
 def _msg(duration=60, text="hello"):
     return _A(id=5, chat_id=1001, date=datetime(2026, 5, 12, 10, 30), text=text,
               media="media", grouped_id=None,
@@ -159,3 +188,28 @@ def test_legacy_mode_ignores_topics(db):
     # NOT to the Topic's -9001 destination
     assert [c for c, _ in sink.sent] == [-100]
     assert [r for _, r in sink.sent] == [7]
+
+
+def test_topics_album_sent_intact_to_each_destination(db):
+    """An album matching several Topics is sent ONCE per destination, intact
+    (never split into per-file sends, never re-fetched per destination)."""
+    db.set_routing_mode("topics")
+    db.insert_topic(name="Kino", chat_id=-5001, forum_topic_id=11,
+                    policy={"allow_video": True, "allow_photo": False})
+    db.insert_topic(name="Archive", chat_id=-5002, forum_topic_id=22,
+                    policy={"allow_video": True, "allow_photo": False})
+    q = Queue(db.conn)
+    q.enqueue(1001, 5, grouped_id=777)
+    album = [_A(id=i, grouped_id=777, media=f"m{i}") for i in (5, 6, 7)]
+    anchor = _A(id=5, chat_id=1001, date=datetime(2026, 5, 12, 10, 30),
+                text="album", media="m5", grouped_id=777,
+                video=_A(duration=60, size=1000, w=1920, h=1080))
+    sink = AlbumSink()
+    st = _run(make_topics_proc(db, sink), AlbumFakeClient(anchor, album), q)
+    assert st == "succeeded"
+    # exactly one send_album per destination (2), no per-file sends
+    assert len(sink.albums) == 2 and len(sink.files) == 0
+    assert set(c for c, _ in sink.albums) == {-5001, -5002}
+    # the SAME full 3-media album went to every destination (intact)
+    for _chat, media in sink.albums:
+        assert media == ["m5", "m6", "m7"]
