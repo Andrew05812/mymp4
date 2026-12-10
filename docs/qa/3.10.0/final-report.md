@@ -29,7 +29,7 @@ A real, production-safe **Topics routing system** (FR-08):
 | Area | Result |
 |---|---|
 | pytest Windows | **371 passed, 1 skipped** |
-| pytest Linux Docker (prod OS) | **exit 0 — all pass** (same 365-test suite) |
+| pytest Linux Docker (prod OS) | **372 passed, 0 skipped, exit 0** (full re-run 2026-12-10; [`linux-regression.log`](linux-regression.log)) |
 | ruff `app/` | **clean** |
 | Frontend | **19/19** + `node --check` OK |
 | Topics E2E (`e2e_393`) | **21/21** |

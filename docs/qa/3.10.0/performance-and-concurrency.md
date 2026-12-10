@@ -32,7 +32,7 @@ already-sent destinations are not repeated on the retry.
 
 ## Concurrency evidence
 
-- Full 371-test suite (Windows) + Linux Docker run — includes the 300-request
+- Full 372-test suite (Windows: 371 passed/1 skipped; **Linux: 372 passed/0 skipped** — the 1 delta is a POSIX-only signal test) + Linux Docker run — includes the 300-request
   concurrency test from 3.9.0 (still green).
 - `test_topics.py` CRUD under the same DB lock semantics.
 - `e2e_393` exercises create/update/delete against a live (in-process) app.

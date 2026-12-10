@@ -13,6 +13,8 @@ as the send path, and a safe, additive, opt-in migration.
 | Schema | **v10** (v9 → v10: `topics` table + `queue.delivered_dests`; idempotent) |
 | Routing mode | `legacy` (default, unchanged behaviour) / `topics` (opt-in) |
 | Branch | `feat/3.10.0-topics` (base `main` @ `1958e0e`) |
+| Deployed code release | **`5d4a3f7`** (3.10.0 merge) — the running `app/` code |
+| Repo HEAD / server working tree | **`5f205b0`** (`origin/main`; server synced via test/docs-only commits, no restart) |
 
 ## What shipped
 
@@ -36,7 +38,7 @@ as the send path, and a safe, additive, opt-in migration.
 | Gate | Result |
 |---|---|
 | pytest (Windows) | **371 passed, 1 skipped** (345 baseline + 19 Topics + 7 Topics-processor + migration/backup updates) |
-| pytest (Linux Docker) | see `regression-report.md` |
+| pytest (Linux Docker) | **372 passed, 0 skipped** (full re-run 2026-12-10; [`linux-regression.log`](linux-regression.log)) — see `regression-report.md` |
 | ruff `app/` | clean |
 | Frontend `node --test` | **19/19** |
 | Topics E2E (`e2e_393`) | **21/21** |

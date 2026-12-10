@@ -5,7 +5,7 @@
 | Gate | Requirement | Status |
 |---|---|---|
 | Local pytest (Windows) | all pass | ✅ 371 passed, 1 skipped |
-| Linux Docker pytest | all pass (production OS) | ✅ exit code 0 (all pass) |
+| Linux Docker pytest | all pass (production OS) | ✅ **372 passed, 0 skipped, exit 0** (full re-run 2026-12-10) |
 | ruff `app/` | clean | ✅ clean |
 | Frontend `node --test` | all pass | ✅ 19/19 + `node --check` OK |
 | Topics E2E | all pass | ✅ 21/21 |
@@ -60,6 +60,7 @@ Topics delivery remains an opt-in, separately-verified step.
 
 - **Pre-deploy backup:** `tg-video-20261210-133151.sqlite3` (925 KB) — `integrity_check` ok; captured posts=226, sent=660, queue=728, sources=8 (schema v9). (1 pre-existing FK violation in the live DB, unrelated to this deploy.)
 - **Git:** `git pull --ff-only origin main` on `/home/adelf/projects/tg-video`: `4269fb8 → 5d4a3f7`, clean tree.
+- **SHA — deployed code vs git HEAD (do not conflate):** the **deployed code release** is **`5d4a3f7`** (the 3.10.0 merge; feat `d4188ba`) — this is the `app/` code the service runs. The later commits **`e4b612c`** / **`be53143`** (Topics-processor tests) and **`5f205b0`** (QA-doc alignment) are **test/docs-only** (no `app/` change), so they were synced to the server working tree with a plain `git pull --ff-only` (no restart). Hence: **running app code = `5d4a3f7`**, while the **server working-tree HEAD = repo `origin/main` = `5f205b0`** (re-verified 2026-12-10, clean tree, service still `NRestarts=0`).
 - **Service:** `sudo systemctl restart tg-video.service` → `active`, **NRestarts=0**.
 - **Version:** `3.10.0`; `app/core/topics.py` present.
 - **Migration:** `schema_version` **9 → 10**; `topics` table created (0 rows); `queue.delivered_dests` column present; `routing_mode` = **legacy** (row absent → legacy default → **3.9.0 delivery behaviour unchanged**).

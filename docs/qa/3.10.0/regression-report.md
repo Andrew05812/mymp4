@@ -5,7 +5,7 @@
 | Suite | 3.9.0 baseline | 3.10.0 | Notes |
 |---|---|---|---|
 | pytest (Windows) | 345 passed, 1 skipped | **371 passed, 1 skipped** | +19 Topics +7 Topics-processor (multi-dest send/retry/album-intact); migration/backup tests made version-agnostic (still pass) |
-| pytest (Linux Docker) | 346 passed | **exit 0 — all pass** (same 365-test suite; quiet-mode count line dropped by the docker→pipe flush, pytest exit code is authoritative) | run via `mp4linux-base:latest` |
+| pytest (Linux Docker) | 346 passed | **372 passed, 0 skipped, exit 0** | full-suite re-run 2026-12-10 on `mp4linux-base:latest` (Python 3.12.3), incl. all 7 `test_topics_processor.py` (each verified by name). Both OS collect **372**; the single delta vs Windows is `test_startup_shutdown.py` (POSIX-only signal handler) → skipped on Windows, passed on Linux. Log: [`linux-regression.log`](linux-regression.log) |
 | ruff `app/` | clean | **clean** | 10 findings in new code fixed (import order, `X\|None`, f-string, unused var, implicit Optional) |
 | Frontend `node --test tests/frontend/` | 19/19 | **19/19** | + `node --check` on all three JS files: OK |
 | E2E `e2e_390` (global posts) | ALL PASS | **ALL PASS** | no regression |
