@@ -384,6 +384,10 @@ class _TgFake:
     async def get_message(self, chat, msg_id):
         return self._Msg(msg_id, media=object())
 
+    async def get_messages(self, chat, ids=None):
+        # Telethon >= 1.45 plural API (singular get_message was removed there).
+        return [self._Msg(i, media=object()) for i in (ids or [])]
+
     async def send_file(self, chat, media, *, caption, reply_to=None):
         self.sends.append(("file", chat, media, caption, reply_to))
 
@@ -561,6 +565,38 @@ def test_forward_original_unknown_delivery_is_logged(tmp_path, caplog):
     assert body["ok"] is False and body["status"] == "delivery_unknown"
     joined = " | ".join(rec.getMessage() for rec in caplog.records)
     assert "delivery_unknown" in joined and "TimeoutError" in joined, joined
+    env["conn"].close()
+
+
+def test_forward_video_works_with_plural_only_telethon(tmp_path):
+    """3.10.1 closeout: Telethon >= 1.45 removed the singular client.get_message
+    (production runs 1.45.0). The forward paths must fall back to the plural
+    get_messages and succeed instead of surfacing as delivery_unknown."""
+    env = _env(tmp_path)
+    tg, c = env["tg"], env["client"]
+    cls = type(tg)
+    saved = cls.__dict__.get("get_message")
+    if saved is not None:
+        del cls.get_message  # simulate Telethon >= 1.45 (plural API only)
+    try:
+        p = _seed_post(env["posts"], kind="video")
+        r = c.post("/api/forward-post",
+                   json={"post_id": p.id, "dest_channel": 777, "mode": "custom"},
+                   headers=H())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body.get("ok") is True or body.get("status") not in (
+            "delivery_unknown",), body
+        # original mode (text) also goes through the same compatibility shim
+        t = _seed_post(env["posts"], kind="text", msg_id=5002)
+        r2 = c.post("/api/forward-post",
+                    json={"post_id": t.id, "dest_channel": 777,
+                          "mode": "original"}, headers=H())
+        assert r2.status_code == 200, r2.text
+        assert r2.json().get("status") != "delivery_unknown", r2.json()
+    finally:
+        if saved is not None:
+            cls.get_message = saved
     env["conn"].close()
 
 

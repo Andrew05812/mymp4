@@ -1242,7 +1242,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 dest_peer = await tg_client.get_entity(payload.dest_channel)
                 # Resolve the source channel peer and the message.
                 src_peer = await tg_client.get_entity(p.origin_chat)
-                msg = await tg_client.get_message(src_peer, p.origin_msg_id)
+                msg = await _get_single_message(tg_client, src_peer, p.origin_msg_id)
                 if msg is None:
                     raise HTTPException(status_code=404, detail="original message no longer exists")
                 forwarded = await tg_client.forward_messages(
@@ -1386,6 +1386,22 @@ def _source_meta(database, source_id: int, source_cache=None) -> dict:
     return {"channel_id": source_id, "username": None, "title": None}
 
 
+async def _get_single_message(client, entity, msg_id):
+    """Fetch one message by id, across Telethon versions (3.10.1 closeout).
+
+    Telethon 1.45.0 REMOVED the singular ``client.get_message`` helper (the
+    upstream API now exposes only ``get_messages``). Before we noticed, the
+    media-forward paths below raised ``AttributeError`` in production, which
+    the delivery classifier honestly reported as ``delivery_unknown``. This
+    shim works on both old (<1.45, ``get_message``) and new (>=1.45,
+    ``get_messages``) clients, and on test fakes that expose either.
+    """
+    if hasattr(client, "get_message"):
+        return await client.get_message(entity, msg_id)
+    msgs = await client.get_messages(entity, ids=[msg_id])
+    return msgs[0] if msgs else None
+
+
 def _delivery_error_kind(exc: BaseException) -> str:
     """Classify a send failure for safe retry semantics.
 
@@ -1455,7 +1471,7 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                                                   caption or (post.caption or ""),
                                                   reply_to=reply_to)
         else:
-            msg = await client.get_message(post.origin_chat, post.origin_msg_id)
+            msg = await _get_single_message(client, post.origin_chat, post.origin_msg_id)
             if msg is None or msg.media is None:
                 raise HTTPException(status_code=404, detail="original media no longer exists")
             delivered = await client.send_file(dest_peer, msg.media, caption=caption,
