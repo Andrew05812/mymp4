@@ -63,7 +63,7 @@ NOTIFY_INTERVAL = config.float_env("NOTIFY_INTERVAL", 900.0)
 # hostage while a DC route is degraded (observed 2026-12-12: DC2 unreachable
 # 20+ min, direct WS and the CF fallback both timing out — the port stayed
 # closed and the Mini App was fully down with the proxy).
-TG_CONNECT_TIMEOUT = config.float_env("TG_CONNECT_TIMEOUT", 60.0)
+TG_CONNECT_TIMEOUT = config.float_env("TG_CONNECT_TIMEOUT", 30.0)
 # Delay between whole-connect attempts when a connect() attempt itself fails.
 TG_RECONNECT_DELAY = config.float_env("TG_RECONNECT_DELAY", 10.0)
 
