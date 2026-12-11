@@ -32,7 +32,7 @@
 - `/api/monitoring` (auth) — 200, keys: categories, queue, sources, worker, ts.
 - Secret-leak scan на payload — CLEAN.
 - Health: active, NRestarts=0, telegram_connected=true (проверки 21:19, 21:25, 22:05 MSK).
-- Queue: 0 pending, 800 succeeded; dead_letters — только исторический
+- Queue: 0 pending, 793 succeeded / 7 dead_letter (total 800 rows, max id 800); dead_letters — только исторический
   source `-1003991024816` («message not found» — upstream удалил сообщения).
 
 ## Ограничения

@@ -12,7 +12,7 @@ unit/E2E) · `VERIFIED-PROD-DATA` (сверено с живой БД, read-only)
 | FR | Требование | Доказательство | Статус |
 |---|---|---|---|
 | 01 | Навигация + честные ссылки (public → `t.me/…`, private → None+reason) | `e2e_392` (15/15) в составе 387 | **VERIFIED-LOCAL** |
-| 02 | Очередь: delete/retry/cancel, 3-стороннее различение | `e2e_391` (FR-02 блок, 8 checks) + живая очередь (800 succeeded, 0 pending) | **VERIFIED** (prod-данные) |
+| 02 | Очередь: delete/retry/cancel, 3-стороннее различение | `e2e_391` (FR-02 блок, 8 checks) + живая очередь (793 succeeded / 0 pending, max id 800) | **VERIFIED** (prod-данные) |
 | 03 | Альбомы: один пост, items, кадры только single videos | `e2e_391` + 31 реальный альбом в prod | **VERIFIED-PROD-DATA**; real-TG `send_album` через processor — BLOCKED (policy, см. FR-08) |
 | 04 | Регенерация кадра (single videos; guards) | `e2e_391` (FR-04 guards, 4 checks) + ffmpeg tests в 387 | **VERIFIED-LOCAL** |
 | 05 | Подписи: preview == applied (5 modes) | `e2e_391` (parity) + `test_3101` per-Topic caption | **VERIFIED-LOCAL** |

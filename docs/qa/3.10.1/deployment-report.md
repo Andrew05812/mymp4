@@ -28,8 +28,7 @@
 ## Данные (до → после, read-only сверка)
 
 - posts: 349 → 359 (живой parser работает, только рост)
-- queue: 793 succeeded → 800, 0 pending; dead_letter: 5 → 7
-  (новые 2 — исторический source `-1003991024816`, «message not found», не 3.10.1)
+- queue: total rows 793 (backup) → 800 (live, live parser enqueued new posts); current split 793 succeeded / 7 dead_letter / 0 pending; dead_letter +2 = historical source `-1003991024816` (upstream deleted messages), not 3.10.1
 - sources: 11 → 10 (удалена scratch-row `channel_id=1`, 0 refs, FK-фикс)
 - topics: 0 → 1 (QA-топик id=1, **disabled** после acceptance)
 - backup ⊆ live: 0 потерянных id (posts, queue)
