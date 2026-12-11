@@ -1,5 +1,13 @@
 # Real-Telegram Acceptance — 3.10.0 (honest)
 
+> **SUPERSEDED by 3.10.1 (2026-12-11):** the "BLOCKED" items below were
+> **unblocked** — three dedicated test resources (`@mymp4grouptest` forum,
+> `@mymp4grouptest2` group, `@mymp4channeltest` channel) now exist, and real-TG
+> delivery to a **forum topic** (reply_to), a **group** and a **channel** was
+> executed on production in safe mode (no `routing_mode` switch). See
+> [`../3.10.1/real-telegram-acceptance.md`](../3.10.1/real-telegram-acceptance.md)
+> and [`../3.10.1/topics-production-acceptance.md`](../3.10.1/topics-production-acceptance.md).
+
 Principle: local `FakeClient` / in-process E2E is **not** real-Telegram
 acceptance. Only behaviour actually observed against a live Telegram surface is
 `PASS (real-TG)`. We never fake a PASS.
