@@ -513,3 +513,75 @@ def test_forward_post_topic_not_found_or_disabled(tmp_path):
                       "dest_topic": tid, "mode": "original"}, headers=H())
     assert r2.status_code == 409
     env["conn"].close()
+
+# ===========================================================================
+# 7. delivery_unknown observability + FR-01 history->post navigation
+# ===========================================================================
+
+def test_forward_custom_unknown_delivery_is_logged(tmp_path, caplog):
+    import logging as _logging
+    env = _env(tmp_path)
+    tg, c = env["tg"], env["client"]
+
+    async def _boom(dest, media, *, caption=None, reply_to=None):
+        raise ConnectionError("connection reset")
+    tg.send_file = _boom
+
+    p = _seed_post(env["posts"], kind="video")
+    caplog.clear()
+    caplog.set_level(_logging.WARNING, logger="app.api.ops")
+    r = c.post("/api/forward-post",
+               json={"post_id": p.id, "dest_channel": 777, "mode": "custom"},
+               headers=H())
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False and body["status"] == "delivery_unknown"
+    joined = " | ".join(rec.getMessage() for rec in caplog.records)
+    assert "delivery_unknown" in joined and "ConnectionError" in joined, joined
+    env["conn"].close()
+
+
+def test_forward_original_unknown_delivery_is_logged(tmp_path, caplog):
+    import logging as _logging
+    env = _env(tmp_path)
+    tg, c = env["tg"], env["client"]
+
+    async def _boom(dest, msgs, from_peer=None, reply_to=None):
+        raise TimeoutError("rpc timeout")
+    tg.forward_messages = _boom
+
+    p = _seed_post(env["posts"], kind="text")
+    caplog.clear()
+    caplog.set_level(_logging.WARNING, logger="app.api.ops")
+    r = c.post("/api/forward-post",
+               json={"post_id": p.id, "dest_channel": 777, "mode": "original"},
+               headers=H())
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False and body["status"] == "delivery_unknown"
+    joined = " | ".join(rec.getMessage() for rec in caplog.records)
+    assert "delivery_unknown" in joined and "TimeoutError" in joined, joined
+    env["conn"].close()
+
+
+def test_events_expose_post_id_for_history_navigation(tmp_path):
+    """/api/events enriches events that carry a queue_task_id with the task's
+    post_id, so the History view can offer "Открыть пост" (FR-01). Events
+    without a task (or tasks without a post) are left untouched."""
+    env = _env(tmp_path)
+    queue, c = env["queue"], env["client"]
+    p = _seed_post(env["posts"], kind="video", source_id=500)
+    tid, created = queue.enqueue(source_id=500, tg_msg_id=77, post_id=p.id)
+    assert created
+    r = c.get("/api/events", headers=H())
+    assert r.status_code == 200
+    items = r.json()["items"]
+    assert items, "enqueue must emit a video.enqueued event"
+    ev = next(x for x in items if x.get("queue_task_id") == tid)
+    assert ev["post_id"] == p.id
+    # an event without queue_task_id must not gain a post_id key from the join
+    env["queue"].events.record("test.note", detail="no task link")
+    r2 = c.get("/api/events", headers=H())
+    bare = next(x for x in r2.json()["items"] if x.get("queue_task_id") is None)
+    assert "post_id" not in bare
+    env["conn"].close()

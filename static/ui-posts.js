@@ -827,9 +827,20 @@
 
   function byId(id) { return document.getElementById(id); }
 
+  // -- cross-navigation: queue/history -> catalog post -----------------------
+  // 3.10.1 FR-01: queue/history rows link to the catalog post. Switch to the
+  // global "Посты" tab and open the post's preview directly (openPreview is
+  // id-based, so no need to find the post in the current page first).
+  function openPost(postId) {
+    var tab = byId('tab-posts');
+    if (tab) tab.click();
+    openPreview(Number(postId));
+  }
+
   // -- public API ------------------------------------------------------------
   window.tgvPosts = {
     openPosts: openPosts, refreshPosts: refreshPosts, openPreview: openPreview,
+    openPost: openPost,
     openEditor: openEditor, navigateToSource: navigateToSource, loadAccounts: loadAccounts,
     checkAuth: checkAuth, addAccount: addAccount, loadAllPosts: loadAllPosts,
     loadAccess: loadAccess, accessAdd: accessAdd, setAccessTabVisible: setAccessTabVisible,

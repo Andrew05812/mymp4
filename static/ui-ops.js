@@ -292,6 +292,9 @@ function tgvQueueRow(t) {
   var err = t.last_error
     ? '<div class="qerr">' + tgvEsc(tgvHumanLine(t.last_error) || t.last_error) + '</div>' : '';
   var tries = t.attempts == null ? 0 : t.attempts;
+  var nav = t.post_id
+    ? '<button type="button" class="ghost" data-gopost="' + t.post_id + '">Открыть пост</button>'
+    : '';
   return '<article class="qrow" data-testid="queue-row">' +
     '<div class="qtop">' +
     '<span class="qid">#' + tgvEsc(t.id) + '</span>' +
@@ -300,7 +303,7 @@ function tgvQueueRow(t) {
     '<div class="qsub">источник ' + tgvEsc(t.source_id) +
     ' · сообщение ' + tgvEsc(t.tg_msg_id) +
     ' · попыток ' + tgvEsc(tries) + '</div>' + err +
-    (act ? '<div class="qact">' + act + '</div>' : '') +
+    ((act + nav) ? '<div class="qact">' + nav + act + '</div>' : '') +
     '</article>';
 }
 
@@ -350,6 +353,9 @@ function tgvHistoryRow(e) {
       '<div class="hcode">' + tgvEsc(e.etype) + '</div></details>'
     : '';
   var bare = !e.source_title && !hint && !human && !details;
+  var nav = e.post_id
+    ? '<div class="hact"><button type="button" class="ghost" data-gopost="' + e.post_id + '">Открыть пост #' + e.post_id + '</button></div>'
+    : '';
   return '<article class="hrow' + (bare ? ' hcompact' : '') +
     '" data-testid="history-row">' +
     '<div class="htop"><span class="pill ' + tone + '" title="' + tgvEsc(e.etype) + '"><span class="dot ' + tone +
@@ -358,7 +364,7 @@ function tgvHistoryRow(e) {
     (e.source_title ? '<div class="htitle">' + tgvEsc(e.source_title) + '</div>' : '') +
     (hint ? '<div class="hint">' + tgvEsc(hint) + '</div>' : '') +
     (human ? '<div class="hdetail">' + tgvEsc(human) + '</div>' : '') +
-    details +
+    details + nav +
     '</article>';
 }
 
@@ -1303,6 +1309,13 @@ function tgvTopicPreviewResultHtml(r) {
 
 document.addEventListener('click', function (ev) {
   if (ev.target.closest('[data-rulesave]')) { tgvRulesSaveFromHead(); return; }
+  // 3.10.1 FR-01: queue/history "Открыть пост" — jump to the catalog preview.
+  var gp = ev.target.closest('[data-gopost]');
+  if (gp) {
+    if (window.tgvPosts && tgvPosts.openPost) tgvPosts.openPost(+gp.dataset.gopost);
+    else tgvToast('Раздел «Посты» недоступен', 'error');
+    return;
+  }
   if (ev.target.closest('#historyFilter')) { tgvHistoryToggle(); return; }
   var more = ev.target.closest('[data-historymore]');
   if (more) { tgvHistoryMore(more); return; }

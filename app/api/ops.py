@@ -150,7 +150,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     def _ticket_sig(post_id: int, pos: int, exp: int) -> "str | None":
         if media_ticket_key is None:
             return None
-        msg = f"tg-video-media-ticket-v1:{post_id}:{pos}:{exp}".encode("utf-8")
+        msg = f"tg-video-media-ticket-v1:{post_id}:{pos}:{exp}".encode()
         return hmac.new(media_ticket_key, msg, hashlib.sha256).hexdigest()[:32]
 
     def _ticket_ok(post_id: int, pos: int, exp: int, ticket: str) -> bool:
@@ -227,6 +227,20 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                              offset=offset)
         total = events.count(etype=etype, source_id=source_id, status=status,
                              since=since, until=until)
+        # 3.10.1 FR-01: history rows link to the post they describe. Events
+        # carry queue_task_id; join the queue row (once, batched) to surface
+        # its post_id so the UI can offer "Открыть пост" without a schema change.
+        task_ids = {it.get("queue_task_id") for it in items
+                    if it.get("queue_task_id")}
+        if task_ids and database is not None:
+            qm = ",".join("?" * len(task_ids))
+            pmap = dict(database.conn.execute(
+                f"SELECT id, post_id FROM queue WHERE id IN ({qm})",
+                tuple(task_ids)).fetchall())
+            for it in items:
+                tid = it.get("queue_task_id")
+                if tid in pmap:
+                    it["post_id"] = pmap[tid]
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 
     @app.get("/api/events/stats", dependencies=[Depends(auth_dep)])
@@ -1237,6 +1251,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise
             except Exception as e:
                 if _delivery_error_kind(e) == "unknown":
+                    # 3.10.1 closeout: make the unknown outcome diagnosable —
+                    # log the underlying exception type (no secrets, no media).
+                    log.warning(
+                        "forward original delivery_unknown post=%s dest=%s: %s: %s",
+                        p.id, dest_peer, type(e).__name__, e)
                     return {"ok": False, "status": "delivery_unknown", "mode": "original",
                             "detail": ("Состояние пересылки неизвестно: сообщение могло уже "
                                        "быть доставлено. Автоповтор не выполняется, чтобы не "
@@ -1445,6 +1464,11 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
         raise
     except Exception as e:
         if _delivery_error_kind(e) == "unknown":
+            # 3.10.1 closeout: make the unknown outcome diagnosable — log the
+            # underlying exception type (no secrets, no media content).
+            log.warning(
+                "forward custom delivery_unknown post=%s dest=%s reply_to=%s: %s: %s",
+                post.id, dest_peer, reply_to, type(e).__name__, e)
             return {"ok": False, "status": "delivery_unknown", "mode": "custom",
                     "detail": ("Состояние отправки неизвестно: сообщение могло уже "
                                "быть доставлено. Автоповтор не выполняется, чтобы не "
