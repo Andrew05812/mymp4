@@ -23,7 +23,7 @@ Telegram sources
 | `app.py` | Wiring, event handler, queue worker, clean exit |
 | `config.py` | env, Telethon client, MTProxy secret |
 | `app/api/__init__.py` | FastAPI app factory |
-| `app/api/ops.py` | events/queue/pause/rules/monitoring/backup endpoints |
+| `app/api/ops.py` | events/queue/pause/rules/monitoring/backup/posts/media endpoints |
 | `app/core/db.py` | SQLite repository + versioned migrations |
 | `app/core/schema_v5.py` | DDL for the reliability layer |
 | `app/core/events.py` | event history repository |
@@ -33,6 +33,9 @@ Telegram sources
 | `app/core/pause.py` | source pause state |
 | `app/core/quickadd.py` | resolve a username/url/id to a source |
 | `app/core/backup.py` | read-only backup inspection |
+| `app/core/posts.py` | captured-posts store (items, frames, captions) |
+| `app/core/frames.py` | ffmpeg frame extraction for video posts |
+| `app/core/media_cache.py` | on-demand asset cache (atomic writes) |
 | `app/core/auth.py` | initData validation |
 | `app/core/avatars.py` | profile-photo cache |
 | `app/core/sources.py` | channel/group classification + cache |
@@ -56,6 +59,38 @@ Telegram sources
 Effective per-message rules: source-level > category-level > global. The
 legacy per-category `min_seconds` remains the category default for
 `min_duration` unless explicitly overridden.
+
+## Media pipeline (fixed 2026-12-11)
+
+Captured posts must show their real assets (photos, videos, documents) in the
+Mini App. The 2026-12-11 fix removed the silent-failure defect where
+Telethon's `download_media("<bare file_id>")` returned `None` for every
+userbot message — bare numeric file ids are bot file ids only — so every
+preview showed «недоступно» and no video ever played.
+
+- **Resolution**: `media_cache.get_or_download()` resolves the source Message
+  first (`get_messages`) and downloads through that object; a bare file_id is
+  only a last-resort fallback. A silent no-op (client returns without writing
+  anything) is a `DownloadFailed`, never a silent miss.
+- **Atomic cache**: downloads land as `*.part` and are `os.replace`d into the
+  media cache; a per-key lock makes concurrent requests share one download.
+- **Honest errors**: source message deleted at Telegram → `SourceGone` →
+  HTTP 410 («удалено» in the UI); fetch fails now → HTTP 502; degenerate
+  item → 404. Failures are logged and shown, never masked as success.
+- **Native playback**: a `<video src>` element cannot send `X-Init-Data`, so
+  the media route also accepts a short-lived HMAC ticket issued by
+  `media-ticket` (key derived from the bot token with domain separation,
+  TTL 900 s, bound to one `(post, pos)` pair). Bytes stream with HTTP
+  Range/206 for progressive playback with sound in the Telegram WebView.
+  Media never becomes public: tickets expire and unlock exactly one item.
+- **Content sniffing**: response types come from magic bytes (MP4, JPEG,
+  PNG, GIF, WebM, PDF) — Telegram "animations" are H.264 MP4, never
+  image/png.
+- **Frames**: the first video download schedules ffmpeg frame generation in
+  the background; card previews use the frame JPEG (zero video traffic) and
+  «Новый кадр» re-runs generation on demand.
+- **Crypto speedups**: `cryptg` (optional, listed in requirements.txt)
+  accelerates Telethon's cryptography; the pure-python fallback remains.
 
 ## Public chain
 

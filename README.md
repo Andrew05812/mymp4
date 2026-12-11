@@ -17,6 +17,11 @@ runtime SQLite database stay on the GMKtec mini PC only.
   the configured forum topics, with deduplication and FloodWait handling.
 - Mini App panel: search, combinable filters (type / assignment / category),
   sorting, bulk assign/unassign, and full category management.
+- Real media in the Mini App (fixed 2026-12-11): captured photos and videos
+  stream from an atomic on-demand cache; videos play in a native `<video>`
+  player authorised by short-lived signed tickets and streamed with HTTP
+  Range. A source deleted at Telegram shows an honest «удалено» state instead
+  of a silent «недоступно».
 - Refresh of the source list through Telegram dialogs, with an in-memory
   TTL cache.
 - Telegram `initData` validation (HMAC signature, freshness, owner check).
@@ -34,6 +39,10 @@ app/core/db.py       SQLite repository with versioned migrations
 app/core/auth.py     Telegram initData validator
 app/core/sources.py  channel/group classification + dialog enumeration
 app/core/forward.py  video detection + forwarding logic
+app/core/posts.py    captured-posts store (items, frames, rendered captions)
+app/core/frames.py   ffmpeg frame extraction for video posts
+app/core/media_cache.py  on-demand asset cache (atomic writes, honest errors)
+static/ui-posts.js   posts list / preview / media player (Mini App)
 tests/               pytest backend suite
 tests/frontend/      node:test frontend suite
 ```

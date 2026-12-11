@@ -121,3 +121,31 @@ Unknown category returns `404`; a bulk list with no `channel_id` returns
 
 All routes require a valid, fresh `X-Init-Data` header signed by a trusted bot
 token and the owner allowlist. OpenAPI/docs stay disabled.
+
+## Posts & media endpoints (media pipeline fixed 2026-12-11)
+
+Captured posts (source-message snapshots with their real assets) and media
+streaming. All of these require the usual auth gate except the media stream
+itself, which additionally accepts a short-lived ticket (below).
+
+| Method & path | Purpose |
+|---|---|
+| GET `/api/posts` | Captured post list (kind, caption, item count) |
+| GET `/api/posts/{id}` | One post: items (`pos`, `media_type`, `file_name`, `file_size`), rendered caption, source, original link |
+| GET `/api/posts/{id}/media?pos=N` | Actual asset bytes for item position N (1–10). Auth: `X-Init-Data` header OR query `exp`+`ticket`. HTTP `Range` → `206`. Content-type is sniffed from magic bytes (Telegram "animations" are `video/mp4`, never `image/png`). A video post with a generated frame serves the frame JPEG instead. |
+| POST `/api/posts/{id}/media-ticket?pos=N` | Issue a streaming ticket `{ "exp": <unix>, "ticket": "<32-hex>" }`: HMAC-SHA256 over `post:pos:exp`, key derived from the bot token (domain-separated), TTL 900 s, valid for exactly one `(post, pos)` pair. `503` when the ticket feature is disabled (no key configured). |
+| POST `/api/posts/{id}/regenerate-frame` | Re-run ffmpeg frame extraction for a video post (`502` when the source was deleted at Telegram) |
+| POST `/api/posts/{id}/delete` | Remove a captured post |
+| GET `/api/frames/{name}` | Generated frame image (jpg/png), path-traversal safe, same auth gate |
+
+Media status codes are honest, never a silent success: `410` — the source
+message was deleted at Telegram (the UI shows «удалено»); `502` — the bytes
+cannot be fetched right now (download failed, or the client produced no file);
+`404` — unknown post/item or a degenerate item; `401`/`403` — missing or
+invalid auth, or no access grant when the gate is on.
+
+**Why tickets exist:** a native `<video src>` element cannot send the
+`X-Init-Data` header. The player first requests a ticket (full auth gate),
+then streams `GET /api/posts/{id}/media?pos=N&exp=…&ticket=…` with HTTP
+Range. Tickets expire, are bound to one item, and never make the media
+public.
