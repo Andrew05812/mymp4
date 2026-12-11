@@ -224,8 +224,29 @@ class FakeClient:
         self._downloads = getattr(self, "_downloads", {})
         self._downloads[key] = self._downloads.get(key, 0) + 1
         if file:
+            # 2026-12-11: with --video-file the fixture serves a REAL, browser
+            # decodable video (e.g. a small WebM) for video messages so the
+            # playback E2E asserts genuine decoding; photos keep the PNG.
+            video = getattr(self, "_video_bytes", None)
+            # The resolved fake Message from get_messages() carries no .video
+            # attribute, so the cache path suffix (derived from the item's
+            # media_type by the production code) is the reliable video signal.
+            # NB: production downloads atomically via a "*.part" temp file,
+            # so the suffix check must look past ".part".
+            fname = str(file).lower()
+            if fname.endswith(".part"):
+                fname = fname[: -len(".part")]
+            is_video = (getattr(target, "video", None) is not None
+                        or fname.endswith(".mp4"))
+            payload = (video if video is not None and is_video
+                       else _make_png(160, 100, _color_for(target)))
+            print(f"[fixture] download_media key={key} "
+                  f"file={Path(file).name} "
+                  f"video_bytes={'set ' + str(len(video)) if video is not None else 'None'} "
+                  f"is_video={is_video} -> {'video' if payload is video else 'png'}",
+                  file=sys.stderr, flush=True)
             with open(file, "wb") as fh:
-                fh.write(_make_png(160, 100, _color_for(target)))
+                fh.write(payload)
         return file
 
     async def get_entity(self, ref):
@@ -419,7 +440,8 @@ def build_fixture(workdir: Path):
 
 
 def make_app(workdir: Path, *, auth_required: bool = False,
-             owner_id: int | None = None, backup_dir: Path | None = None):
+             owner_id: int | None = None, backup_dir: Path | None = None,
+             video_file: str | None = None):
     """Build the real FastAPI app around a fresh fixture database.
 
     ``auth_required`` / ``owner_id`` (3.7.5) let the E2E exercise the hardened
@@ -473,6 +495,13 @@ def make_app(workdir: Path, *, auth_required: bool = False,
     frame_dir.mkdir(parents=True, exist_ok=True)
 
     client = FakeClient()
+    if video_file:
+        client._video_bytes = Path(video_file).read_bytes()
+        print(f"[fixture] --video-file received: {video_file} "
+              f"({len(client._video_bytes)} B)", file=sys.stderr, flush=True)
+    else:
+        print("[fixture] no --video-file: videos will be served as PNG",
+              file=sys.stderr, flush=True)
 
     # 3.7.1: wire the REAL capture pipeline the same way app.py does, so the
     # E2E can drive real post capture (the only faked part is Telegram event
@@ -512,7 +541,13 @@ def make_app(workdir: Path, *, auth_required: bool = False,
                      post_store=post_store, access=access,
                      account_store=account_store, account_manager=account_manager,
                      frame_dir=frame_dir,
-                     auth_required=auth_required)
+                     auth_required=auth_required,
+                     # 2026-12-11: the SAME ticket-key derivation as production
+                     # app.py (domain-separated HMAC of the bot token) so the
+                     # E2E exercises the real native <video> streaming flow.
+                     media_ticket_key=hmac.new(FIXTURE_TOKEN.encode("utf-8"),
+                                               b"tg-video:media-ticket-v1",
+                                               hashlib.sha256).digest())
 
     # QA-only: simulate an incoming Telegram message and drive it through the
     # REAL PostCapture (the isolated-transport boundary). Production has no such
@@ -569,12 +604,17 @@ def main() -> None:
     parser.add_argument("--print-initdata", action="store_true")
     parser.add_argument("--auth", action="store_true",
                         help="run with the hardened profile (AUTH_REQUIRED, allow-list)")
+    parser.add_argument("--video-file", default=None,
+                        help="serve these real bytes (e.g. a small WebM) for "
+                             "video messages so a browser can actually play them")
     args = parser.parse_args()
     if args.print_initdata:
         print(init_data())
         return
     import uvicorn
-    app = make_app(Path(args.workdir), auth_required=args.auth, owner_id=OWNER_ID if args.auth else None)
+    app = make_app(Path(args.workdir), auth_required=args.auth,
+                   owner_id=OWNER_ID if args.auth else None,
+                   video_file=args.video_file)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 
