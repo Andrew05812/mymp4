@@ -35,9 +35,23 @@
 - Queue: 0 pending, 793 succeeded / 7 dead_letter (total 800 rows, max id 800); dead_letters — только исторический
   source `-1003991024816` («message not found» — upstream удалил сообщения).
 
+## Производительность (3.10.1, production, loopback, 15 запросов/эндпоинт)
+
+| Эндпоинт | p50 / p95 / max (мс) |
+|---|---|
+| `/healthz` (без auth) | 0 / 12 / 12 |
+| `/api/posts` (auth) | 1 / 1 / 1 |
+| `/api/monitoring` (auth) | 4 / 4 / 4 |
+| `/api/topics` (auth) | 1 / 1 / 1 |
+| `/api/rules/global` (auth) | 1 / 1 / 1 |
+
+Регрессии от 3.10.1 нет (новые пути — только `allow_text`-покрытие и
+audit-only запись, оба O(1)). Конкурентная модель (300-запросный тест 3.9.0)
+прошла в составе 387. Детали: `docs/qa/3.10.0/performance-and-concurrency.md`.
+
 ## Ограничения
 
 - Worker A (Bot API proxy) — CF-1010 с обоих egress на момент проверки
   (инфраструктурно; read-back отложен).
-- Производительность: без изменений к 3.10.0 (3.10.1 — только логика, без
-  тяжёлых путей); perf-тесты 3.10.0 остаются в силе.
+- Real-user открытие Mini App из физического Telegram-клиента — за пользователем
+  (все компоненты цепочки верифицированы, см. miniapp-access-diagnostics.md).
