@@ -55,6 +55,6 @@ resolve `dest_topic → (chat_id, topic_id)` работает; (c) достав�
 - Production-канал `-1004202424528` (TARGET_CHAT) тестовым контентом НЕ наполнялся (проверено по queue: последние succeeded — только production-источники).
 
 **Bottom line:** real-TG acceptance FR-08/FR-09 — **PARTIAL-PASS (real-TG)**:
-transport-доставка (forum topic + group + channel) подтверждена живым Telegram;
+transport-доставка (forum topic + group + channel + **целый альбом в forum topic**) подтверждена живым Telegram;
 read-back и multi-destination processor-сценарий — честно BLOCKED/DEFERRED по
 причинам выше.

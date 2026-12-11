@@ -18,7 +18,7 @@ unit/E2E) · `VERIFIED-PROD-DATA` (сверено с живой БД, read-only)
 | 05 | Подписи: preview == applied (5 modes) | `e2e_391` (parity) + `test_3101` per-Topic caption | **VERIFIED-LOCAL** |
 | 06 | Полный превью поста (source, link, caption, items) | `e2e_391` (FR-06, 4 checks) | **VERIFIED-LOCAL** |
 | 07 | Per-post действия: caption/delete/regen/forward | `e2e_391` + forward-сьют (test_api_370) в 387 | **VERIFIED-LOCAL** |
-| 08 | Топики/типы контента + совместимость; **Topics FR-08** | 3.10.0: R1–R12 VERIFIED-LOCAL (см. 3.10.0/requirements-traceability). **3.10.1: R13 разблокирован** — real-TG `reply_to`-доставка в форум-топик (msg 18); `allow_text` (v11) + album-typing + PREVIEW==SEND — 16 новых тестов | **PARTIAL (real-TG)**: transport PASS; multi-dest processor — BLOCKED (policy) |
+| 08 | Топики/типы контента + совместимость; **Topics FR-08** | 3.10.0: R1–R12 VERIFIED-LOCAL (см. 3.10.0/requirements-traceability). **3.10.1: R13 разблокирован** — real-TG `reply_to`-доставка в форум-топик (msg 18) + **целый альбом в forum topic** (topic 7); `allow_text` (v11) + album-typing + PREVIEW==SEND — 16 новых тестов | **PARTIAL (real-TG)**: transport PASS (forum/group/channel/album); multi-dest processor — BLOCKED (policy) |
 | 09 | Глобальный раздел «Предыдущие посты» + count==filter | `e2e_390` (12/12) | **VERIFIED-LOCAL** |
 | 10 | Auth: initData, пароль, lockout, owner, §5 launcher | `test_password_auth`, `test_miniapp_bot`, e2e_375_auth в 387; prod: 401 без initData | **VERIFIED-LOCAL** (real-TG §5-поток — BLOCKED как в 3.9.0) |
 | 11 | Multi-account: dedup, app-user ≠ reading-account, is_primary | `e2e_391` (FR-11, 5 checks) + prod `is_primary` (id=1) | **VERIFIED** (prod-данные); real-TG 2-й импорт — BLOCKED |
@@ -26,6 +26,7 @@ unit/E2E) · `VERIFIED-PROD-DATA` (сверено с живой БД, read-only)
 ## Real-TG (новое в 3.10.1)
 
 - Forum topic / group / channel — **доставлено** (server-assigned msg id 18/11/11).
+- **Целый альбом** (media group) в forum topic «Альбомы» — **доставлен** (deployed forward path, `reply_to=7`).
 - Read-back — DEFERRED (Worker A CF-1010, инфраструктурно).
 - Подробности: [real-telegram-acceptance.md](real-telegram-acceptance.md),
   [topics-production-acceptance.md](topics-production-acceptance.md).
@@ -60,6 +61,6 @@ SQL параметризован, monitoring без утечек — [security.m
 ## Остатки (честно)
 
 1. **Read-back Bot API** — отложен до снятия CF-1010 с Worker A (повтор: getUpdates, поиск `MYMP4 QA 3.10.1`).
-2. **Multi-destination processor на реальном TG** — policy-blocked (требует временного `routing_mode=topics` + dedicated-канала).
+2. **Multi-destination processor на реальном TG** — policy-blocked (требует временного `routing_mode=topics` + dedicated-канала). Альбом-доставка в forum topic уже подтверждена real-TG через deployed forward path.
 3. **Worker B** CF edge instability — инфраструктурный (GMKtec DevOps); Funnel является primary, Worker B — fallback.
 4. Real-TG §5-launcher (FR-10) и 2-й real-TG импорт (FR-11) — BLOCKED как в 3.9.0 (нужна вторая живая сессия).

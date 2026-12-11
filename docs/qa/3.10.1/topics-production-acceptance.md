@@ -27,8 +27,9 @@ fallback + forum `reply_to`) — клиент не знает про чаты.
    - post 348 → `dest_topic:1` → `ok, delivered_msg_id=18, topic_id=9`
    - post 349 → группа -1005632010103 → `ok, delivered_msg_id=11`
    - post 350 → канал -1005796532494 → `ok, delivered_msg_id=11`
-4. **Read-back:** отложен (Worker A CF-1010) — см. real-telegram-acceptance.md.
-5. **Очистка:** Topic id=1 **disabled** (запись сохранена как evidence),
+4. **Целый альбом (round 2):** post 360 (album) → `dest_topic:2` (forum «Альбомы», `reply_to=7`), mode=custom → `ok, topic_id=7` — media group (несколько media одной отправкой) доставлен в forum topic через deployed forward path.
+5. **Read-back:** отложен (Worker A CF-1010) — см. real-telegram-acceptance.md.
+6. **Очистка:** QA-топики id=1 и id=2 **disabled** (записи сохранены как evidence),
    scratch-row `sources.channel_id=1` удалена (FK violation устранён),
    production-канал не получал тестового контента (проверено по queue).
 

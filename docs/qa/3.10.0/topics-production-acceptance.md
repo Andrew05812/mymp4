@@ -16,6 +16,7 @@ processor.
 | Forum topic `-1006070134054`, reply_to=9 | `ok, msg id 18` |
 | Группа `-1005632010103` | `ok, msg id 11` |
 | Канал `-1005796532494` | `ok, msg id 11` |
+| **Целый альбом** в forum topic «Альбомы» (`reply_to=7`) | `ok, topic_id=7` (media group, round 2) |
 
 Server-assigned message IDs = подтверждение приёма Telegram.
 
