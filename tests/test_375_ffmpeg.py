@@ -89,6 +89,12 @@ def app_no_ffmpeg(tmp_path):
         "MYMP4_TELEGRAM_CLIENT_FACTORY": "qa_fake_client:make_fake_client",
         "BOT_TOKEN": "fake:token", "OWNER_ID": str(OWNER), "TARGET_CHAT": "1001",
         "PORT": str(PORT), "QA_FAKE_TELEGRAM_DISCONNECT_AFTER": "300",
+        # Pin the access gate OFF explicitly: this fixture assumes gate-off,
+        # but Popen(cwd=ROOT) lets python-dotenv pick up the production .env
+        # (AUTH_REQUIRED=1, AUTH_MULTI_USER=1), which 403s the test's forged
+        # uid (the 3 known failures of 2026-12-11/12). Explicit env wins
+        # over dotenv, so the test is deterministic on any machine.
+        "AUTH_REQUIRED": "0", "AUTH_MULTI_USER": "0",
     })
     # no ffmpeg/ffprobe on PATH in the child -> like GMKtec K12
     env["PATH"] = _strip_ffmpeg_from_path()

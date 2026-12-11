@@ -144,6 +144,12 @@ def frame_app(tmp_path):
         "MYMP4_TELEGRAM_CLIENT_FACTORY": "qa_fake_client:make_fake_client",
         "BOT_TOKEN": "fake:token", "OWNER_ID": "12345", "TARGET_CHAT": "1001",
         "PORT": str(PORT), "QA_FAKE_TELEGRAM_DISCONNECT_AFTER": "300",
+        # Pin the access gate OFF explicitly: this fixture assumes gate-off,
+        # but Popen(cwd=ROOT) lets python-dotenv pick up the production .env
+        # (AUTH_REQUIRED=1, AUTH_MULTI_USER=1), which 403s the test's forged
+        # uid (the 3 known failures of 2026-12-11/12). Explicit env wins
+        # over dotenv, so the test is deterministic on any machine.
+        "AUTH_REQUIRED": "0", "AUTH_MULTI_USER": "0",
     })
     logf = open(str(tmp_path / "fs.log"), "w", encoding="utf-8")  # noqa: SIM115
     p = subprocess.Popen([sys.executable, str(ROOT / "app.py")],

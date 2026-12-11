@@ -22,6 +22,12 @@ runtime SQLite database stay on the GMKtec mini PC only.
   player authorised by short-lived signed tickets and streamed with HTTP
   Range. A source deleted at Telegram shows an honest «удалено» state instead
   of a silent «недоступно».
+- Resilient startup (fixed 2026-12-12): the web API comes up even when
+  Telegram is unreachable. After `TG_CONNECT_TIMEOUT` the app starts in
+  degraded mode — `/healthz` honestly reports `telegram_connected=false` and
+  delivery pauses — while a background task reconnects every
+  `TG_RECONNECT_DELAY`. The HTTP port never waits on Telegram again, and a
+  transient mid-run drop reconnects without restarting the web server.
 - Refresh of the source list through Telegram dialogs, with an in-memory
   TTL cache.
 - Telegram `initData` validation (HMAC signature, freshness, owner check).

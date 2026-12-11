@@ -20,7 +20,7 @@ Telegram sources
 
 | Module | Responsibility |
 |---|---|
-| `app.py` | Wiring, event handler, queue worker, clean exit |
+| `app.py` | Wiring, event handler, queue worker, degraded-mode startup, clean exit |
 | `config.py` | env, Telethon client, MTProxy secret |
 | `app/api/__init__.py` | FastAPI app factory |
 | `app/api/ops.py` | events/queue/pause/rules/monitoring/backup/posts/media endpoints |
@@ -53,6 +53,20 @@ Telegram sources
   `retry_wait` tasks; startup is recorded as an event.
 - **Idempotency**: a task is never re-sent if already in `sent`; message is
   re-fetched from Telegram and filters re-applied each attempt.
+- **Degraded startup (fixed 2026-12-12)**: the HTTP server no longer waits on
+  the Telegram connect. The initial connect runs in its own task bounded by
+  `TG_CONNECT_TIMEOUT` (default 30 s); on timeout or network failure the API
+  starts anyway in degraded mode — `/healthz` honestly reports
+  `telegram_connected=false`, the queue worker stays gated off (the durable
+  queue resumes on reconnect, nothing is claimed while disconnected) and a
+  background lifecycle task retries the whole connect every
+  `TG_RECONNECT_DELAY` (default 10 s) until it succeeds. Session-level
+  failures (revoked key, unauthorized session) stay fatal: the process exits
+  so systemd reports the failure instead of retrying forever. A transient
+  mid-run drop reconnects inside Telethon and never restarts the web server
+  (only a real disconnect does). APIs that need the session answer honestly
+  (`DownloadFailed` → HTTP 502), never hang. Regression:
+  `tests/test_telegram_resilience_20261212.py`, `tests/test_startup_degraded.py`.
 
 ## Rule inheritance
 

@@ -68,6 +68,26 @@ class StartupFakeClient:
             os.environ.get("QA_FAKE_TELEGRAM_CONNECT_FAILS", "0") or 0)
         self._connect_delay = float(
             os.environ.get("QA_FAKE_TELEGRAM_CONNECT_DELAY", "0") or 0)
+        # 2026-12-12 resilience tests (additive knobs, all default OFF):
+        # - connect_calls counts every connect() attempt; the entrypoint
+        #   retries the WHOLE connect on failure, reusing this same instance.
+        # - QA_FAKE_TELEGRAM_DROP_AT/DROP_FOR: a transient mid-run network
+        #   drop -- at DROP_AT seconds after a successful connect,
+        #   is_connected() flips to False for DROP_FOR seconds and back
+        #   (auto-recovery). Mirrors real Telethon, whose sender reconnects
+        #   internally WITHOUT ending run_until_disconnected(). While the
+        #   drop knob is active and the client is down, get_messages()
+        #   raises ConnectionError exactly like a real disconnected client
+        #   ("Cannot send requests while disconnected").
+        # - QA_FAKE_TELEGRAM_CONNECT_AUTH_FAIL: every connect() raises the
+        #   real telethon AuthKeyError (fatal session failure -> the
+        #   entrypoint must exit instead of retrying forever).
+        self.connect_calls = 0
+        self._drop_at = float(os.environ.get("QA_FAKE_TELEGRAM_DROP_AT", "0") or 0)
+        self._drop_for = float(os.environ.get("QA_FAKE_TELEGRAM_DROP_FOR", "0") or 0)
+        self._dropped = False
+        self._connect_auth_fail = (
+            os.environ.get("QA_FAKE_TELEGRAM_CONNECT_AUTH_FAIL", "0") == "1")
         _FAKE_INSTANCES.append(self)
 
     # -- lifecycle ---------------------------------------------------------
@@ -81,8 +101,15 @@ class StartupFakeClient:
         self._handlers.append((filter, handler))
 
     async def connect(self):
+        self.connect_calls += 1
+        print(f"[qa-fake] connect attempt #{self.connect_calls}", flush=True)
         if self._connect_delay > 0:
             await asyncio.sleep(self._connect_delay)
+        if self._connect_auth_fail:
+            # Fatal session-level failure (revoked key): the entrypoint must
+            # NOT retry this forever -- it exits for a manual re-login.
+            from telethon.errors import AuthKeyError
+            raise AuthKeyError(None, "simulated revoked session (QA)")
         if self._connect_fails > 0:
             self._connect_fails -= 1
             raise ConnectionError("simulated network outage (QA)")
@@ -95,6 +122,13 @@ class StartupFakeClient:
                 loop = asyncio.get_running_loop()
                 loop.call_later(self._auto_disconnect_after,
                                 lambda: asyncio.ensure_future(self.disconnect()))
+            except RuntimeError:
+                pass
+        if self._drop_at > 0:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.call_later(self._drop_at,
+                                lambda: asyncio.ensure_future(self._simulate_drop()))
             except RuntimeError:
                 pass
 
@@ -110,6 +144,26 @@ class StartupFakeClient:
     async def disconnect(self):
         self._connected = False
         self._run_event.set()
+
+    async def _simulate_drop(self):
+        """Transient network drop with auto-recovery.
+
+        Unlike disconnect(), this does NOT set _run_event: run_until_disconnected()
+        keeps blocking, exactly like real Telethon during a temporary DC outage
+        (its sender reconnects in the background and the entrypoint keeps running).
+        """
+        if not self._connected or self._run_event.is_set():
+            return  # already down or shutting down: nothing to drop
+        print("[qa-fake] transient drop simulated (is_connected -> False)",
+              flush=True)
+        self._dropped = True
+        self._connected = False
+        await asyncio.sleep(self._drop_for)
+        if not self._connected and not self._run_event.is_set():
+            self._connected = True
+            self._dropped = False
+            print("[qa-fake] transient drop recovered (is_connected -> True)",
+                  flush=True)
 
     async def run_until_disconnected(self):
         # Blocks until disconnect() (or the task is cancelled on shutdown).
@@ -130,6 +184,12 @@ class StartupFakeClient:
         return _Msg(msg_id)
 
     async def get_messages(self, chat, ids=None, limit=None):
+        if self._drop_at > 0 and not self._connected:
+            # Faithful to real Telethon 1.45: a disconnected client raises
+            # immediately instead of hanging ("Cannot send requests while
+            # disconnected"). Only active when the drop knob is set, so all
+            # pre-existing test behaviour is unchanged.
+            raise ConnectionError("Cannot send requests while disconnected")
         return [_Msg(i) for i in (list(ids) if ids else [])]
 
     async def send_file(self, chat, media, *, caption, reply_to=None):
