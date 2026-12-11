@@ -1242,11 +1242,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 dest_peer = await tg_client.get_entity(payload.dest_channel)
                 # Resolve the source channel peer and the message.
                 src_peer = await tg_client.get_entity(p.origin_chat)
-                msg = await _get_single_message(tg_client, src_peer, p.origin_msg_id)
-                if msg is None:
-                    raise HTTPException(status_code=404, detail="original message no longer exists")
-                forwarded = await tg_client.forward_messages(
-                    dest_peer, [msg], from_peer=src_peer, reply_to=reply_to)
+                forwarded = await _forward_original(tg_client, dest_peer,
+                                                    src_peer, p.origin_msg_id,
+                                                    reply_to)
             except HTTPException:
                 raise
             except Exception as e:
@@ -1400,6 +1398,41 @@ async def _get_single_message(client, entity, msg_id):
         return await client.get_message(entity, msg_id)
     msgs = await client.get_messages(entity, ids=[msg_id])
     return msgs[0] if msgs else None
+
+
+async def _forward_original(client, dest_peer, src_peer, msg_id, reply_to):
+    """Faithful forward (keeps the "forwarded from" header) across Telethon.
+
+    Telethon 1.44+ REMOVED ``reply_to`` from ``client.forward_messages`` (and
+    1.45 removed the singular ``get_message``), which silently broke the
+    "переслать оригинал" button and, worse, broke forwarding into a forum
+    TOPIC (the only way to target a topic is reply_to). The TL layer still
+    supports ``reply_to`` on ForwardMessagesRequest, so on those versions we
+    issue the raw request directly; on older Telethon the high-level API is
+    used. Returns the list of forwarded messages.
+    """
+    import inspect as _inspect
+    sig_params = _inspect.signature(client.forward_messages).parameters
+    if "reply_to" in sig_params:
+        msg = await _get_single_message(client, src_peer, msg_id)
+        if msg is None:
+            raise HTTPException(status_code=404,
+                                detail="original message no longer exists")
+        return await client.forward_messages(dest_peer, [msg],
+                                             from_peer=src_peer,
+                                             reply_to=reply_to)
+    # Raw TL path (Telethon >= 1.44): single-id ForwardMessagesRequest with
+    # an explicit reply_to (a forum topic id when targeting a topic).
+    # Note: 1.45 no longer ships InputMessageEmpty; an absent reply_to is
+    # simply left as None.
+    from telethon.tl.functions.messages import ForwardMessagesRequest
+    from telethon.tl.types import InputMessageID
+    to_in = await client.get_input_entity(dest_peer)
+    from_in = await client.get_input_entity(src_peer)
+    rt = InputMessageID(id=int(reply_to)) if reply_to else None
+    res = await client(ForwardMessagesRequest(to_peer=to_in, id=[int(msg_id)],
+                                              from_peer=from_in, reply_to=rt))
+    return list(getattr(res, "messages", None) or [])
 
 
 def _delivery_error_kind(exc: BaseException) -> str:

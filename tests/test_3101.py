@@ -388,6 +388,20 @@ class _TgFake:
         # Telethon >= 1.45 plural API (singular get_message was removed there).
         return [self._Msg(i, media=object()) for i in (ids or [])]
 
+    async def get_input_entity(self, ref):
+        return self._Peer(ref)
+
+    async def __call__(self, request):
+        # Raw TL request path (Telethon >= 1.44 forwards without reply_to kw).
+        rid = getattr(request, "id", 1)
+        reply = getattr(request, "reply_to", None)
+        self.sends.append(("tl_forward", rid, reply))
+
+        class R:
+            def __init__(s2):
+                s2.messages = [_TgFake._Msg(rid, media=object())]
+        return R()
+
     async def send_file(self, chat, media, *, caption, reply_to=None):
         self.sends.append(("file", chat, media, caption, reply_to))
 
@@ -597,6 +611,42 @@ def test_forward_video_works_with_plural_only_telethon(tmp_path):
     finally:
         if saved is not None:
             cls.get_message = saved
+    env["conn"].close()
+
+
+def test_forward_original_raw_tl_on_modern_telethon(tmp_path):
+    """3.10.1 closeout: Telethon >= 1.44 removed reply_to from
+    client.forward_messages. The original-mode forward must fall back to the
+    raw ForwardMessagesRequest (which still supports reply_to, incl. forum
+    topics) and report success with the topic targeted."""
+    env = _env(tmp_path)
+    tg, c = env["tg"], env["client"]
+    cls = type(tg)
+    saved = cls.__dict__.get("forward_messages")
+
+    async def _modern(self, dest, msgs, from_peer=None):
+        raise TypeError(
+            "forward_messages() got an unexpected keyword argument 'reply_to'")
+    cls.forward_messages = _modern  # signature has no reply_to -> raw path
+    try:
+        d = env["db"]
+        tid = d.insert_topic(name="Forum", chat_id=-500, forum_topic_id=7,
+                             policy={"allow_video": True})
+        p = _seed_post(env["posts"], kind="video")
+        r = c.post("/api/forward-post",
+                   json={"post_id": p.id, "dest_channel": 0,
+                         "dest_topic": tid, "mode": "original"}, headers=H())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body.get("ok") is True and body.get("topic_id") == 7, body
+        tl = [s for s in tg.sends if s and s[0] == "tl_forward"]
+        assert len(tl) == 1
+        _, rids, reply = tl[0]
+        assert rids == [p.origin_msg_id]
+        assert getattr(reply, "id", None) == 7  # forum topic targeted
+    finally:
+        if saved is not None:
+            cls.forward_messages = saved
     env["conn"].close()
 
 
