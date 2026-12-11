@@ -65,9 +65,17 @@ class Queue:
         """Create a task or return an existing live one. Returns (id, created)."""
         now = self._now_ts()
         idem = self._idempotency(source_id, tg_msg_id, correlation)
-        existing = self.conn.execute(
-            "SELECT id, status FROM queue WHERE source_id=? AND tg_msg_id=?",
-            (source_id, tg_msg_id)).fetchone()
+        existing = None
+        if correlation:
+            # Group-level dedup (3.10.1): e.g. album items carry a shared
+            # correlation, so the whole group produces ONE queue task.
+            existing = self.conn.execute(
+                "SELECT id, status FROM queue WHERE idempotency=?",
+                (correlation,)).fetchone()
+        if existing is None:
+            existing = self.conn.execute(
+                "SELECT id, status FROM queue WHERE source_id=? AND tg_msg_id=?",
+                (source_id, tg_msg_id)).fetchone()
         if existing is not None:
             if existing["status"] in _ACTIVE or existing["status"] == STATUS_SUCCEEDED:
                 return int(existing["id"]), False

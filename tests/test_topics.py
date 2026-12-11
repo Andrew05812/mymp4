@@ -12,7 +12,7 @@ import sqlite3
 import pytest
 
 from app.core import rules
-from app.core.db import Database
+from app.core.db import CURRENT_VERSION, Database
 from app.core.topics import (
     Topic, allowed_destinations, preview_caption, preview_types, route_topics,
     topic_matches_scope,
@@ -40,20 +40,24 @@ def _video_topic(**kw):
 
 # -- migration ---------------------------------------------------------------
 
-def test_migrate_to_v10_adds_topics_and_default_mode(db):
+def test_migrate_to_current_adds_topics_and_default_mode(db):
     d, conn = db
     v = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-    assert v == "10"
+    assert v == str(CURRENT_VERSION)  # 3.10.1: v11 (v10 topics + allow_text)
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='topics'").fetchone()
+    # 3.10.1: allow_text column exists on all three policy tables
+    for tbl in ("source_settings", "category_settings", "topics"):
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({tbl})")]
+        assert "allow_text" in cols
     assert d.get_routing_mode() == "legacy"  # back-compat: legacy is the default
 
 
 def test_migration_is_idempotent(db):
     d, conn = db
-    Database(conn)  # run the migration again on the already-v10 DB
+    Database(conn)  # run the migration again on the already-current DB
     v = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-    assert v == "10"
+    assert v == str(CURRENT_VERSION)
     assert d.list_topics() == []
 
 

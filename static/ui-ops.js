@@ -709,7 +709,8 @@ var TGV_RULE_TYPES = [
   ['allow_animation', 'GIF'],
   ['allow_photo', 'Фото'],
   ['allow_document', 'Документ'],
-  ['allow_album', 'Альбом']
+  ['allow_album', 'Альбом'],
+  ['allow_text', 'Текст']
 ];
 
 var TGV_KW_MODES = [
@@ -1055,9 +1056,9 @@ var TGV_TOPICS = { list: [], mode: 'legacy', editId: null, formOpen: false,
 function tgvTopicTypes(policy) {
   var names = { allow_video: 'видео', allow_video_note: 'видео-заметки',
     allow_animation: 'GIF/MP4', allow_photo: 'фото', allow_document: 'документы',
-    allow_album: 'альбомы' };
+    allow_album: 'альбомы', allow_text: 'текст' };
   var keys = ['allow_video', 'allow_video_note', 'allow_animation', 'allow_photo',
-    'allow_document', 'allow_album'];
+    'allow_document', 'allow_album', 'allow_text'];
   return keys.map(function (k) {
     var v = policy ? policy[k] : undefined;
     var c = v ? 'background:rgba(45,150,90,.15);color:var(--ok,#1a7f37)' :
@@ -1121,7 +1122,8 @@ function tgvTopicFormHtml() {
     '<div class="tgv-chks">' +
     chk('allow_video', 'видео') + chk('allow_video_note', 'видео-заметки') +
     chk('allow_animation', 'GIF/MP4') + chk('allow_photo', 'фото') +
-    chk('allow_document', 'документы') + chk('allow_album', 'альбомы') + '</div>' +
+    chk('allow_document', 'документы') + chk('allow_album', 'альбомы') +
+    chk('allow_text', 'текст') + '</div>' +
     num('min_duration', 'Мин. длительность (с)', p.min_duration) +
     num('max_duration', 'Макс. длительность (с)', p.max_duration) +
     num('min_size', 'Мин. размер (Б)', p.min_size) +
@@ -1173,6 +1175,7 @@ function tgvTopicCollect(form) {
     allow_video: out.allow_video, allow_video_note: out.allow_video_note,
     allow_animation: out.allow_animation, allow_photo: out.allow_photo,
     allow_document: out.allow_document, allow_album: out.allow_album,
+    allow_text: out.allow_text,
     min_duration: num('min_duration'), max_duration: num('max_duration'),
     min_size: num('min_size'), max_size: num('max_size'),
     min_resolution: num('min_resolution'), max_resolution: num('max_resolution'),
@@ -1261,6 +1264,7 @@ document.addEventListener('click', function (ev) {
       priority: cur.priority || 0, source_ids: cur.source_ids || [], category_ids: cur.category_ids || [],
       allow_video: p2.allow_video, allow_video_note: p2.allow_video_note, allow_animation: p2.allow_animation,
       allow_photo: p2.allow_photo, allow_document: p2.allow_document, allow_album: p2.allow_album,
+      allow_text: p2.allow_text,
       min_duration: p2.min_duration, max_duration: p2.max_duration, min_size: p2.min_size, max_size: p2.max_size,
       min_resolution: p2.min_resolution, max_resolution: p2.max_resolution,
       include_keywords: p2.include_keywords, exclude_keywords: p2.exclude_keywords,

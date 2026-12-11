@@ -86,7 +86,7 @@ class ThreadLocalConnection:
                     pass
             self._conns.clear()
 
-CURRENT_VERSION = 10
+CURRENT_VERSION = 11
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -250,6 +250,19 @@ class Database:
                     "INSERT INTO meta(key,value) VALUES('schema_version','10') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
+            if version < 11:
+                # 3.10.1 / FR-08: allow_text policy field (plain text / link
+                # posts). Additive nullable column on the three rule tables;
+                # NULL == "not set" (conservative default False), so existing
+                # installations never start routing text until the operator
+                # explicitly allows it. Legacy routing is unaffected.
+                self._ensure_column("source_settings", "allow_text", "INTEGER")
+                self._ensure_column("category_settings", "allow_text", "INTEGER")
+                self._ensure_column("topics", "allow_text", "INTEGER")
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','11') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
             conn.commit()
         except Exception:
             conn.rollback()
@@ -291,7 +304,7 @@ class Database:
     # Additive routing destinations. Deleting/disabling a Topic never touches
     # posts / post_items / sent / queue history.
     _TOPICS_POLICY_BOOL = ("allow_video", "allow_video_note", "allow_animation",
-                           "allow_photo", "allow_document", "allow_album")
+                           "allow_photo", "allow_document", "allow_album", "allow_text")
     _TOPICS_POLICY_INT = ("min_duration", "max_duration", "min_size", "max_size",
                           "min_resolution", "max_resolution")
 

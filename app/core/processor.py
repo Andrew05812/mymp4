@@ -136,7 +136,14 @@ class VideoProcessor:
         """
         from app.core import topics as topics_mod
         tid = int(task["id"])
-        media_type = rules.classify_media(msg)
+        # An album item is routed as type "album" so allow_album/allow_photo
+        # policies behave the way the UI matrix promises (3.10.1 fix: before,
+        # classify_media() returned the item's own type and a dedicated album
+        # Topic could never match).
+        _grouped = getattr(msg, "grouped_id", None)
+        media_type = (rules.TYPE_ALBUM
+                      if (_grouped and task.get("grouped_id"))
+                      else rules.classify_media(msg))
         meta = rules.media_meta(msg)
         text = getattr(msg, "text", "") or ""
         route = topics_mod.route_topics(topics, source_id, category_id,
@@ -153,7 +160,7 @@ class VideoProcessor:
             return "filtered"
 
         # Album: fetch the whole group once (sent intact to every destination).
-        grouped_id = getattr(msg, "grouped_id", None)
+        grouped_id = _grouped
         album = None
         if grouped_id and task.get("grouped_id"):
             await asyncio.sleep(ALBUM_SETTLE)
@@ -161,7 +168,15 @@ class VideoProcessor:
                                             int(task["tg_msg_id"]))
             if len(album) <= 1:
                 album = None
-        caption = self._caption(msg, source_id, category_id)
+        # PREVIEW == SEND (3.10.1): the caption for each destination is
+        # rendered with the policy of the Topic that matched THAT destination
+        # (topics.preview_caption == rules.apply_caption, the same function the
+        # per-Topic preview endpoint shows). The source-rule caption is kept
+        # only as a fallback for destinations whose Topic row disappeared.
+        ctx = self._caption_context(msg, source_id, category_id)
+        original_text = text
+        topic_by_id = {t.id: t for t in topics}
+        fallback_caption = self._caption(msg, source_id, category_id)
 
         already = set(queue.get_delivered_dests(tid))
         to_send = [d for d in dests
@@ -175,6 +190,11 @@ class VideoProcessor:
         for d in to_send:
             chat = d["chat_id"] or self.target_chat
             reply_to = d["topic_forum_id"]
+            t = topic_by_id.get(d["topic_id"])
+            if t is not None:
+                caption = topics_mod.preview_caption(t, original_text, vars_=ctx)
+            else:
+                caption = fallback_caption
             try:
                 if album:
                     media = [m.media for m in album if m.media is not None]
@@ -206,8 +226,9 @@ class VideoProcessor:
         info = self.source_info(source_id)
         return info[0] if info else None
 
-    def _caption(self, msg, source_id: int, category_id: int | None) -> str:
-        cfg = self.resolver.effective(source_id, category_id)
+    def _caption_context(self, msg, source_id: int, category_id: int | None) -> dict:
+        """Template variables shared by the legacy and the per-Topic caption
+        renderers (same values the preview endpoints pass to preview_caption)."""
         info = self.source_info(source_id)
         title, username = (info if info else (None, None))
         now = msg.date
@@ -215,12 +236,16 @@ class VideoProcessor:
         time_str = now.strftime("%H:%M") if now else ""
         cname = self.category_name(category_id) if category_id else ""
         link = f"https://t.me/{username}" if username else ""
-        vars_ = rules.caption_vars(
+        return rules.caption_vars(
             source_title=title or "", source_username=username or "",
             date=date_str, time=time_str,
             original_caption=getattr(msg, "text", "") or "",
             category=cname or "", source_link=link)
-        return rules.apply_caption(cfg, getattr(msg, "text", "") or "", vars_)
+
+    def _caption(self, msg, source_id: int, category_id: int | None) -> str:
+        cfg = self.resolver.effective(source_id, category_id)
+        return rules.apply_caption(cfg, getattr(msg, "text", "") or "",
+                                   self._caption_context(msg, source_id, category_id))
 
     async def _send_single(self, client, queue, task, msg, source_id,
                            category_id, topic_id) -> str:

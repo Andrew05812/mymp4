@@ -86,8 +86,8 @@ class FakeClient:
                 fh.write(b"\xff\xd8\xff\xe0FAKEIMG\xff\xd9")  # minimal JPEG-ish
         return file
 
-    async def forward_messages(self, dest, msgs, from_peer=None):
-        self.sends.append(("forward", msgs, None))
+    async def forward_messages(self, dest, msgs, from_peer=None, reply_to=None):
+        self.sends.append(("forward", msgs, None, reply_to))
         return list(msgs)
 
 
@@ -360,8 +360,8 @@ def test_original_forward_preserves(env):
                json={"post_id": p.id, "dest_channel": 55, "mode": "original"},
                headers=H())
     assert r.status_code == 200 and r.json()["mode"] == "original"
-    (op, _msgs, _cap), = env["tg"].sends
-    assert op == "forward"
+    (op, _msgs, _cap, reply_to), = env["tg"].sends
+    assert op == "forward" and reply_to is None
 
 
 # -- real media (thumbnails) -----------------------------------------------

@@ -407,29 +407,46 @@
   }
   function closeEditor() { byId('editorModal').classList.remove('open'); }
 
-  // -- forward (send selected to a channel) ----------------------------------
+  // -- forward (send selected to a channel or a Topic) -----------------------
   function openForward() {
     var body = byId('forwardBody');
-    body.innerHTML = '<p style="font-size:13px;color:var(--hint)" style="margin-bottom:10px">' + state.selected.size + ' пост(ов) выбрано. Выберите канал:</p>' +
-      '<select id="fwdDest" aria-label="Канал"></select>' +
+    body.innerHTML = '<p style="font-size:13px;color:var(--hint)">' + state.selected.size + ' пост(ов) выбрано. Выберите назначение (канал или Topic):</p>' +
+      '<select id="fwdDest" aria-label="Назначение"></select>' +
       '<div class="emode" style="margin-top:12px">' +
       '  <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px;min-height:44px"><input type="checkbox" id="fwdUseCaption" style="margin-top:3px" checked> <span><b>Переслать с описанием поста.</b> Используется описание из редактора (рассчитывается тем же механизмом, что предпросмотр).</span></label>' +
       '</div>' +
       '<p style="font-size:12px;color:var(--hint);margin-top:8px">Если снять галочку — честная пересылка оригинала (сохраняется авторство и исходный текст).</p>' +
       '<div class="pactions" style="margin-top:14px"><button type="button" class="btn" id="fwdGo">Переслать</button><button type="button" class="btn plain" id="fwdCancel">Отмена</button></div>';
     byId('forwardModal').classList.add('open');
-    // populate channels from sources (kind=channel)
+    // populate destinations: channels from sources + enabled Topics (3.10.1).
     var dest = byId('fwdDest');
     (window.S && S.sources || []).forEach(function (s) {
-      if (s.kind === 'channel') { var o = document.createElement('option'); o.value = s.id; o.textContent = s.title + ' (ID ' + s.id + ')'; dest.appendChild(o); }
+      if (s.kind === 'channel') { var o = document.createElement('option'); o.value = 'ch:' + s.id; o.textContent = s.title + ' (ID ' + s.id + ')'; dest.appendChild(o); }
     });
+    api('/api/topics', 'GET').then(function (tj) {
+      var topics = (tj && tj.topics) ? tj.topics : (Array.isArray(tj) ? tj : []);
+      var grp = topics.filter(function (t) { return t.enabled; });
+      if (!grp.length) return;
+      var og = document.createElement('optgroup'); og.label = 'Topics';
+      grp.forEach(function (t) {
+        var o = document.createElement('option');
+        o.value = 'tp:' + t.id;
+        var place = (t.topic_id != null) ? 'топик ' + t.topic_id : (t.chat_id != null ? 'чат ' + t.chat_id : 'цель по умолчанию');
+        o.textContent = 'Топик: ' + t.name + ' (' + place + ')';
+        og.appendChild(o);
+      });
+      dest.appendChild(og);
+    }).catch(function () { /* Topics tab optional; channels stay */ });
     byId('fwdCancel').onclick = closeForward;
     byId('fwdGo').onclick = function () {
-      var destId = Number(byId('fwdDest').value);
-      if (!destId) { toast('Выберите канал', 'error'); return; }
+      var raw = byId('fwdDest').value;
+      if (!raw) { toast('Выберите назначение', 'error'); return; }
+      var isTopic = raw.indexOf('tp:') === 0;
+      var destId = Number(raw.split(':')[1]);
+      if (!destId) { toast('Выберите назначение', 'error'); return; }
       byId('fwdGo').disabled = true;
       toast('Пересылка ' + state.selected.size + ' пост(ов)…');
-      // forward each selected post to the destination channel via the API.
+      // forward each selected post to the destination via the API.
       var ids = Array.from(state.selected);
       var done = 0, failed = 0;
       (function next(i) {
@@ -439,7 +456,9 @@
           toast(failed ? 'Готово: ' + (ids.length - failed) + ' ок, ' + failed + ' ошиб.' : 'Переслано ' + ids.length);
           return; }
         var mode = byId('fwdUseCaption').checked ? 'custom' : 'original';
-        api('/api/forward-post', 'POST', { post_id: ids[i], dest_channel: destId, mode: mode })
+        var payload = { post_id: ids[i], dest_channel: destId, mode: mode };
+        if (isTopic) payload.dest_topic = destId; // server resolves chat/forum
+        api('/api/forward-post', 'POST', payload)
           .then(function () { done++; }).catch(function (e) { failed++; console.warn('forward', e.message); })
           .then(function () { next(i + 1); });
       })(0);

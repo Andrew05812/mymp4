@@ -191,7 +191,7 @@ class FakeClient:
             id = 710000 + len(self._sends)
         return _R()
 
-    async def forward_messages(self, dest, msgs, from_peer=None):
+    async def forward_messages(self, dest, msgs, from_peer=None, reply_to=None):
         if getattr(dest, "id", None) == 999999:
             raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])

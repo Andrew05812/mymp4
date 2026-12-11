@@ -39,13 +39,13 @@ from app.core.rules import (
 # RuleConfig default".
 POLICY_FIELDS = (
     "allow_video", "allow_video_note", "allow_animation", "allow_photo",
-    "allow_document", "allow_album", "min_duration", "max_duration", "min_size",
+    "allow_document", "allow_album", "allow_text", "min_duration", "max_duration", "min_size",
     "max_size", "min_resolution", "max_resolution", "include_keywords",
     "exclude_keywords", "keyword_mode", "caption_mode", "caption_template",
 )
 
 _BOOL_POLICY = ("allow_video", "allow_video_note", "allow_animation",
-                "allow_photo", "allow_document", "allow_album")
+                "allow_photo", "allow_document", "allow_album", "allow_text")
 _INT_POLICY = ("min_duration", "max_duration", "min_size", "max_size",
                "min_resolution", "max_resolution")
 
@@ -207,13 +207,20 @@ def preview_types(topic: Topic, meta: dict, text: str) -> dict:
             for t in ALL_TYPES}
 
 
-def preview_caption(topic: Topic, original: str, *, source_title: str = "",
+def preview_caption(topic: Topic, original: str, *, vars_: dict | None = None,
+                    source_title: str = "",
                     source_username: str = "", category: str = "",
                     date: str = "", time: str = "") -> str:
-    """Render the caption EXACTLY as the send path would (same apply_caption)."""
-    link = "https://t.me/" + source_username if source_username else ""
-    vars_ = caption_vars(
-        source_title=source_title, source_username=source_username,
-        date=date, time=time, original_caption=original,
-        category=category, source_link=link)
+    """Render the caption EXACTLY as the send path would (same apply_caption).
+
+    Accepts either a ready-made template ``vars_`` dict (what the processor's
+    ``_caption_context`` builds — 3.10.1: keeps preview and send on ONE set of
+    values) or individual fields for the lightweight preview endpoints.
+    """
+    if vars_ is None:
+        link = "https://t.me/" + source_username if source_username else ""
+        vars_ = caption_vars(
+            source_title=source_title, source_username=source_username,
+            date=date, time=time, original_caption=original,
+            category=category, source_link=link)
     return apply_caption(topic.policy, original, vars_)

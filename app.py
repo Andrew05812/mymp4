@@ -21,7 +21,7 @@ from telethon import events
 
 import config
 from app.api import build_app
-from app.core import forward, sources
+from app.core import forward, rules as _rules, sources
 from app.core.account_manager import AccountManager
 from app.core.accounts import AccountStore
 from app.core.auth import TelegramAuth
@@ -142,7 +142,7 @@ app = build_app(database=db, auth=auth, tg_client=client,
                 rule_resolver=rule_resolver, db_lock=db_lock,
                 post_store=post_store, access=access,
                 account_store=account_store, account_manager=account_manager, frame_dir=FRAME_DIR,
-                auth_required=AUTH_REQUIRED)
+                auth_required=AUTH_REQUIRED, target_chat=TARGET_CHAT)
 
 
 class TelegramSink:
@@ -219,15 +219,33 @@ async def _handle_incoming(source_id: int, account_id, message) -> None:
         await post_capture.on_message(message, source_id=source_id, account_id=account_id)
     except Exception:
         log.exception("post capture failed for chat=%s", source_id)
-    # 2) Forwarding: only qualifying videos enter the work queue. (The library
-    #    above records everything regardless of the forwarding rules.)
-    if not forward.is_video_message(message):
-        return
+    # 2) Routing / forwarding.
     msg_id = getattr(message, "id", None) or 0
-    if db.is_sent(source_id, msg_id):
-        return
     grouped = getattr(message, "grouped_id", None)
     info = _source_info(source_id)
+    # FR-08 (3.10.1): in "topics" mode EVERY captured content type is routed
+    # through the Topic engine, so all of them enter the queue (photo,
+    # video, album, document, text/link). Legacy mode keeps the historical
+    # video-only path UNCHANGED below. Album items dedupe to ONE task per
+    # group (correlation) so the processor sends the album intact exactly
+    # once per destination.
+    if db.get_routing_mode() == "topics":
+        if not db.is_sent(source_id, msg_id):
+            correlation = (f"topics-album:{source_id}:{grouped}"
+                           if grouped else None)
+            work_queue.enqueue(
+                source_id, msg_id, grouped_id=grouped,
+                media_type=_rules.classify_media(message),
+                destination=TARGET_CHAT,
+                source_title=info[0] if info else None,
+                account_id=account_id, correlation=correlation)
+        return
+    # Legacy: only qualifying videos enter the work queue. (The library above
+    # records everything regardless of the forwarding rules.)
+    if not forward.is_video_message(message):
+        return
+    if db.is_sent(source_id, msg_id):
+        return
     # enqueue() is the single authoritative emitter of `video.enqueued`
     # (create AND reclaim); the handler no longer records its own copy, which
     # used to double the event on reclaim (one re-detection -> two events).

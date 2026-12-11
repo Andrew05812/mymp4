@@ -78,7 +78,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                  source_cache=None, refresher=None,
                  post_store=None, access=None, account_store=None,
                  account_manager=None,
-                 frame_dir=None, auth_required=False):
+                 frame_dir=None, auth_required=False, target_chat=None):
     """Register management routes on an existing FastAPI app."""
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
@@ -283,6 +283,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         allow_photo: bool | None = None
         allow_document: bool | None = None
         allow_album: bool | None = None
+        allow_text: bool | None = None
         min_duration: int | None = None
         max_duration: int | None = None
         min_size: int | None = None
@@ -377,6 +378,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         allow_photo: bool | None = None
         allow_document: bool | None = None
         allow_album: bool | None = None
+        allow_text: bool | None = None
         min_duration: int | None = None
         max_duration: int | None = None
         min_size: int | None = None
@@ -480,7 +482,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if post is None:
                 raise HTTPException(status_code=404, detail="post not found")
             if media_type is None:
-                media_type = post.media_type or post.kind
+                media_type = _post_topic_media_type(post)
             if text is None:
                 text = post.caption or ""
             items_count = len(post.items or [])
@@ -517,15 +519,32 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         if post is None:
             raise HTTPException(status_code=404, detail="post not found")
         cat = database.assignment_for(post.source_id)
+        media_type = _post_topic_media_type(post)
         route = topics_mod.route_topics(
             database.list_topics(), post.source_id, cat,
-            post.media_type or post.kind, {}, post.caption or "")
+            media_type, {}, post.caption or "")
         names = {r["topic_id"]: (database.get_topic(r["topic_id"]).name
                                  if database.get_topic(r["topic_id"]) else "?")
                  for r in route}
+        # PREVIEW == SEND (3.10.1): show the exact per-destination caption the
+        # processor will render (Topic policy, same preview_caption function).
+        sm = _source_meta(database, post.source_id, source_cache)
+        date_str, time_str = _post_preview_dt(post)
+        captions = {}
+        for r in route:
+            t = database.get_topic(r["topic_id"])
+            if t is not None:
+                captions[str(r["topic_id"])] = topics_mod.preview_caption(
+                    t, post.caption or "",
+                    source_title=sm.get("title") or "",
+                    source_username=sm.get("username") or "",
+                    category=("" if cat is None else
+                              (database.get_category(cat) or {}).get("name", "")),
+                    date=date_str, time=time_str)
         return {"post_id": post.id, "routing_mode": database.get_routing_mode(),
-                "route": route, "destinations": topics_mod.allowed_destinations(route),
-                "topic_names": names}
+                "route": route,
+                "destinations": topics_mod.allowed_destinations(route),
+                "topic_names": names, "captions": captions}
 
     # -- monitoring -------------------------------------------------------
     @app.get("/api/monitoring", dependencies=[Depends(auth_dep)])
@@ -893,6 +912,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # caption (exactly what the in-app preview shows, via post_render).
             # Albums respect Telegram's 10-media group limit.
             mode: str = Field(default="original", pattern="^(original|custom)$")
+            # FR-08/FR-09 (3.10.1): forward to a Topic instead of a raw chat id.
+            # When set, the server resolves (chat_id or TARGET_CHAT, forum
+            # topic_id) from the Topic row — the client never has to know the
+            # default target chat.
+            dest_topic: int | None = Field(default=None, gt=0)
 
         @app.put("/api/posts/{post_id}/caption", dependencies=[Depends(auth_dep)])
         def put_caption(post_id: int, r: CaptionIn):
@@ -1005,9 +1029,25 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=404, detail="post not found")
             if not tg_client.is_connected():
                 raise HTTPException(status_code=503, detail="telegram is not connected")
+            # FR-08 (3.10.1): a Topic destination is resolved server-side so
+            # the client can pick "send to Topic X" without knowing chats.
+            reply_to = None
+            if payload.dest_topic is not None:
+                t = database.get_topic(payload.dest_topic)
+                if t is None:
+                    raise HTTPException(status_code=404, detail="topic not found")
+                if not t.enabled:
+                    raise HTTPException(status_code=409, detail="topic is disabled")
+                if t.chat_id is None and target_chat is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="topic without explicit chat cannot be forwarded")
+                payload.dest_channel = t.chat_id or target_chat
+                reply_to = t.topic_id
             if payload.mode == "custom":
                 return await _forward_custom(p, payload.dest_channel, database,
-                                             source_cache, tg_client, queue)
+                                             source_cache, tg_client, queue,
+                                             reply_to=reply_to)
             # Forward the ORIGINAL Telegram message(s) to the destination
             # channel, preserving media, captions and authorship. This is the
             # faithful "переслать" and is the only way to move a photo
@@ -1019,7 +1059,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 msg = await tg_client.get_message(src_peer, p.origin_msg_id)
                 if msg is None:
                     raise HTTPException(status_code=404, detail="original message no longer exists")
-                forwarded = await tg_client.forward_messages(dest_peer, [msg], from_peer=src_peer)
+                forwarded = await tg_client.forward_messages(
+                    dest_peer, [msg], from_peer=src_peer, reply_to=reply_to)
             except HTTPException:
                 raise
             except Exception as e:
@@ -1030,18 +1071,21 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                        "создавать дубликат — проверьте канал и при необходимости "
                                        "отправьте повторно вручную.")}
                 raise HTTPException(status_code=502, detail=f"forward failed: {e}") from None
-            # Best-effort: record the send as a queue task so it is auditable.
-            qid = None
-            if queue is not None:
-                try:
-                    qid = queue.enqueue(payload.dest_channel, payload.post_id,
-                                        media_type=p.kind, caption=p.caption,
-                                        post_id=p.id, account_id=p.account_id)
-                except Exception:
-                    qid = None
+            # 3.10.1: record the manual send in the audit trail only. The old
+            # code enqueued a queue task whose (source_id, tg_msg_id) pointed
+            # at the DESTINATION chat + the catalog post id — the worker then
+            # re-fetched that bogus message, failed with "message not found"
+            # and dead-lettered it: every manual forward polluted the queue.
+            try:
+                database.audit("post.forward",
+                               target=f"post {p.id} -> {payload.dest_channel}"
+                                      + (f":{reply_to}" if reply_to else ""),
+                               detail=f"mode={payload.mode}, forwarded={len(forwarded)}")
+            except Exception:
+                pass
             return {"ok": True, "mode": "original",
                     "forwarded": len(forwarded) if forwarded else 1,
-                    "queue_id": qid}
+                    "topic_id": reply_to}
 
     # -- queue deletion (3.7.0) -------------------------------------------
     if queue is not None:
@@ -1180,8 +1224,10 @@ def _delivery_error_kind(exc: BaseException) -> str:
     return "unknown"
 
 
-async def _forward_custom(post, dest_channel, database, source_cache, client, queue):
-    """Send a captured post to a channel WITH the user's (post) description.
+async def _forward_custom(post, dest_channel, database, source_cache, client, queue,
+                    reply_to: int | None = None):
+    """Send a captured post to a destination (chat or forum topic) WITH the
+    user's (post) description.
 
     Telegram's `forward_messages` cannot change the caption, so a custom
     description requires re-sending the media. The caption is computed with the
@@ -1211,14 +1257,18 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
             media = media[:10]
             if not media:
                 raise HTTPException(status_code=404, detail="album media no longer available")
-            delivered = await client.send_file(dest_peer, media, caption=caption)
+            delivered = await client.send_file(dest_peer, media, caption=caption,
+                                               reply_to=reply_to)
         elif post.kind in (KIND_TEXT, KIND_LINK):
-            delivered = await client.send_message(dest_peer, caption or (post.caption or ""))
+            delivered = await client.send_message(dest_peer,
+                                                  caption or (post.caption or ""),
+                                                  reply_to=reply_to)
         else:
             msg = await client.get_message(post.origin_chat, post.origin_msg_id)
             if msg is None or msg.media is None:
                 raise HTTPException(status_code=404, detail="original media no longer exists")
-            delivered = await client.send_file(dest_peer, msg.media, caption=caption)
+            delivered = await client.send_file(dest_peer, msg.media, caption=caption,
+                                               reply_to=reply_to)
     except HTTPException:
         raise
     except Exception as e:
@@ -1230,16 +1280,17 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                                "отправьте повторно вручную.")}
         raise HTTPException(status_code=502, detail=f"send failed: {e}") from None
 
-    qid = None
-    if queue is not None:
-        try:
-            qid = queue.enqueue(dest_channel, post.origin_msg_id, media_type=post.kind,
-                                caption=caption, post_id=post.id, account_id=post.account_id)
-        except Exception:
-            qid = None
+    # 3.10.1: audit-only recording (see forward_post: the old phantom queue
+    # task dead-lettered on re-fetch and polluted the queue history).
+    try:
+        database.audit("post.forward", target=f"post {post.id} -> {dest_channel}"
+                       + (f":{reply_to}" if reply_to else ""),
+                       detail="mode=custom")
+    except Exception:
+        pass
     return {"ok": True, "mode": "custom",
             "delivered_msg_id": getattr(delivered, "id", None),
-            "caption_truncated": False, "queue_id": qid}
+            "caption_truncated": False, "topic_id": reply_to}
 
 
 def _caption_vars(post, src: dict) -> dict:
@@ -1253,3 +1304,22 @@ def _caption_vars(post, src: dict) -> dict:
         date=_time.strftime("%d.%m.%Y", t), time=_time.strftime("%H:%M", t),
         original_caption=post.caption or "",
         category="", source_link="")
+
+
+def _post_topic_media_type(post) -> str:
+    """The content type the Topic engine sees for this post (3.10.1).
+
+    Mirrors the send path (processor._process_topics): an album item is
+    routed as type "album" (not the first item's type), and media-less posts
+    (text/link) are "other".
+    """
+    if post.kind == "album":
+        return "album"
+    mt = post.media_type or ""
+    return "other" if mt in ("", "none") else mt
+
+
+def _post_preview_dt(post) -> tuple[str, str]:
+    import time as _time
+    t = _time.localtime(post.ts)
+    return _time.strftime("%d.%m.%Y", t), _time.strftime("%H:%M", t)

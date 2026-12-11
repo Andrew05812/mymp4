@@ -47,7 +47,7 @@ def _validate(payload: dict) -> str | None:
 
 
 _RULE_COLS = ["allow_video", "allow_video_note", "allow_animation", "allow_photo",
-              "allow_document", "allow_album", "min_duration", "max_duration",
+              "allow_document", "allow_album", "allow_text", "min_duration", "max_duration",
               "min_size", "max_size", "min_resolution", "max_resolution",
               "include_keywords", "exclude_keywords", "keyword_mode",
               "caption_mode", "caption_template", "inherit_rules"]

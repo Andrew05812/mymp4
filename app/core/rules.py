@@ -15,11 +15,12 @@ TYPE_VIDEO_NOTE = "video_note"
 TYPE_ANIMATION = "animation"
 TYPE_PHOTO = "photo"
 TYPE_DOCUMENT = "document"
+TYPE_ALBUM = "album"
 TYPE_OTHER = "other"
 
 # Every content type the policy can allow/deny (used by Topics preview matrix).
 ALL_TYPES = (TYPE_VIDEO, TYPE_VIDEO_NOTE, TYPE_ANIMATION, TYPE_PHOTO,
-             TYPE_DOCUMENT, TYPE_OTHER)
+             TYPE_DOCUMENT, TYPE_ALBUM, TYPE_OTHER)
 
 # Caption modes
 CAP_KEEP = "keep"
@@ -47,6 +48,9 @@ class RuleConfig:
     allow_photo: bool = False
     allow_document: bool = False
     allow_album: bool = True
+    # Plain text / link posts (no media). Conservative default: OFF, matching
+    # the photo/document defaults — text is only routed when explicitly allowed.
+    allow_text: bool = False
     min_duration: int | None = None
     max_duration: int | None = None
     min_size: int | None = None
@@ -150,6 +154,14 @@ def _row_partial(row) -> dict:
         if v is not None:
             out[c] = bool(v)
     out["allow_album"] = bool(row["allow_album"]) if row["allow_album"] is not None else True
+    # allow_text is nullable: unset (None) == default False (conservative).
+    # Guarded access: the column only exists from v11 onward.
+    try:
+        allow_text = row["allow_text"]
+    except (IndexError, KeyError):
+        allow_text = None
+    if allow_text is not None:
+        out["allow_text"] = bool(allow_text)
     for c in _NUM_COLS:
         v = row[c]
         if v is not None:
@@ -181,13 +193,13 @@ class RuleResolver:
 
     def global_config(self) -> RuleConfig:
         base = RuleConfig()
-        for k in _TYPE_COLS + _NUM_COLS + ("allow_album",):
+        for k in _TYPE_COLS + _NUM_COLS + ("allow_album", "allow_text"):
             v = self.conn.execute(
                 "SELECT value FROM settings WHERE key=?", (self._GLOBAL_PREFIX + k,)).fetchone()
             if v and v["value"] not in ("", "None"):
                 try:
                     val = v["value"]
-                    if k in _TYPE_COLS or k == "allow_album":
+                    if k in _TYPE_COLS or k in ("allow_album", "allow_text"):
                         setattr(base, k, val == "1")
                     else:
                         setattr(base, k, int(val) if val != "null" else None)
@@ -250,7 +262,7 @@ class RuleResolver:
         self._save("category_settings", "category_id", category_id, data)
 
     def _save(self, table: str, pk: str, pk_val: int, data: dict) -> None:
-        cols = _TYPE_COLS + _NUM_COLS + ("allow_album", "include_keywords",
+        cols = _TYPE_COLS + _NUM_COLS + ("allow_album", "allow_text", "include_keywords",
                                          "exclude_keywords", "keyword_mode",
                                          "caption_mode", "caption_template",
                                          "inherit_rules")
@@ -260,7 +272,7 @@ class RuleResolver:
         values = []
         for c in present:
             v = data[c]
-            if c in _TYPE_COLS or c == "allow_album":
+            if c in _TYPE_COLS or c in ("allow_album", "allow_text"):
                 v = 1 if v else 0
             values.append(v)
         col_sql = ",".join(present)
@@ -279,7 +291,8 @@ def evaluate(cfg: RuleConfig, media_type: str, meta: dict,
     allow = {
         TYPE_VIDEO: cfg.allow_video, TYPE_VIDEO_NOTE: cfg.allow_video_note,
         TYPE_ANIMATION: cfg.allow_animation, TYPE_PHOTO: cfg.allow_photo,
-        TYPE_DOCUMENT: cfg.allow_document,
+        TYPE_DOCUMENT: cfg.allow_document, TYPE_ALBUM: cfg.allow_album,
+        TYPE_OTHER: cfg.allow_text,
     }.get(media_type, False)
     if not allow:
         return False, f"тип «{media_type}» не разрешён"
