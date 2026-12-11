@@ -87,6 +87,12 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
         cats = database.list_categories()
         assigns = database.all_assignments()
         archived = database.archived_set()
+        # 3.10.1 closeout: surface the live Telegram connectivity to the Mini
+        # App (the frontend's connection pill already consumes `telegram`;
+        # without this field it always showed «онлайн», hiding degraded mode).
+        _tg_conn = tg_client.is_connected()
+        if hasattr(_tg_conn, "__await__"):
+            _tg_conn = await _tg_conn
         try:
             src_rows = database.all_sources()
         except AttributeError:
@@ -115,6 +121,7 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                           "archived": cid in archived,
                           "account_id": meta.get("account_id"), "live": False})
         return {"categories": cats, "sources": items,
+                "telegram": bool(_tg_conn),
                 # 3.7.5 §9: FFmpeg is a documented prerequisite for video frames.
                 # Surfaced here so the Mini App can show a visible warning when
                 # it's missing (frame thumbnails unavailable; everything else works).

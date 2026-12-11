@@ -15,15 +15,16 @@ import hmac
 import logging
 import os
 import signal
-import sqlite3
 import threading
 
 import uvicorn
+from telethon import errors as _tel_errors
 from telethon import events
 
 import config
 from app.api import build_app
-from app.core import forward, rules as _rules, sources
+from app.core import forward, sources
+from app.core import rules as _rules
 from app.core.account_manager import AccountManager
 from app.core.accounts import AccountStore
 from app.core.auth import TelegramAuth
@@ -56,6 +57,15 @@ QUEUE_LEASE_SECONDS = config.float_env("QUEUE_LEASE_SECONDS", 600.0)
 QUEUE_POLL_INTERVAL = config.float_env("QUEUE_POLL_INTERVAL", 3.0)
 NOTIFY_ENABLED = (os.getenv("NOTIFY_ENABLED", "1").strip().lower() in ("1", "true", "yes", ""))
 NOTIFY_INTERVAL = config.float_env("NOTIFY_INTERVAL", 900.0)
+# 3.10.1 closeout (reliability): bounded first Telegram connect. On timeout the
+# API starts in degraded mode (telegram_connected=false, delivery paused) and
+# keeps reconnecting in the background instead of holding the whole product
+# hostage while a DC route is degraded (observed 2026-12-12: DC2 unreachable
+# 20+ min, direct WS and the CF fallback both timing out — the port stayed
+# closed and the Mini App was fully down with the proxy).
+TG_CONNECT_TIMEOUT = config.float_env("TG_CONNECT_TIMEOUT", 60.0)
+# Delay between whole-connect attempts when a connect() attempt itself fails.
+TG_RECONNECT_DELAY = config.float_env("TG_RECONNECT_DELAY", 10.0)
 
 client = config.make_telegram_client()
 
@@ -284,6 +294,19 @@ async def queue_worker() -> None:
             if work_queue.is_paused():
                 await asyncio.sleep(QUEUE_POLL_INTERVAL)
                 continue
+            # 3.10.1 closeout (reliability): never claim delivery tasks while
+            # the primary client is disconnected (degraded startup or a
+            # reconnect window): every send would just fail into retry_wait.
+            # The queue is durable — work resumes automatically on reconnect.
+            try:
+                _conn = client.is_connected()
+                if hasattr(_conn, "__await__"):  # async fakes / variants
+                    _conn = await _conn
+                if not _conn:
+                    await asyncio.sleep(QUEUE_POLL_INTERVAL)
+                    continue
+            except Exception:
+                pass
             tasks = work_queue.claim(worker_id="worker1", limit=QUEUE_MAX_PARALLEL)
             if not tasks:
                 await asyncio.sleep(QUEUE_POLL_INTERVAL)
@@ -314,33 +337,86 @@ async def queue_worker() -> None:
 
 
 async def main() -> None:
+    # 3.10.1 closeout (reliability): the initial Telegram connect no longer
+    # blocks the whole product. It runs in its own task; after
+    # TG_CONNECT_TIMEOUT the API starts in DEGRADED mode (telegram_connected
+    # = false, queue worker gated off) and Telegram is kept reconnecting in
+    # the background until it is back. Session-level failures stay fatal as
+    # before (unauthorized session, permanent connect failure, runtime
+    # disconnect) and exit for a fresh systemd start.
     log.info("Connecting Telethon through local Flowseal MTProto proxy...")
-    await client.connect()
-    if not await client.is_user_authorized():
-        await client.disconnect()
-        raise RuntimeError("Telegram session not authorized; run 'python login_qr.py' once.")
-    me = await client.get_me()
-    log.info("Telegram user session authorized (user_id=%s)", me.id)
-
-    # Multi-account runtime: register the main client as the primary account's
-    # live client, then connect any additional active accounts. Failures on a
-    # secondary account are isolated (recorded as 'error') and never stop the
-    # primary pipeline.
-    account_manager.set_primary_client(client)
+    connect_task = asyncio.create_task(client.connect(), name="tg-video-connect")
     try:
-        await account_manager.start_all()
-    except Exception:
-        log.exception("secondary account startup failed (primary continues)")
+        await asyncio.wait_for(asyncio.shield(connect_task),
+                               timeout=TG_CONNECT_TIMEOUT)
+    except TimeoutError:
+        log.warning("initial Telegram connect timed out after %ss — starting in "
+                    "degraded mode (API up, delivery paused, auto-reconnect)",
+                    TG_CONNECT_TIMEOUT)
+        event_log.record(Ev.TELEGRAM_ERROR, detail=(
+            f"startup: connect timeout after {TG_CONNECT_TIMEOUT:.0f}s; degraded mode"))
+    except Exception as e:
+        log.warning("initial Telegram connect failed (%s: %s) — starting in "
+                    "degraded mode (auto-reconnect)", type(e).__name__, e)
+        event_log.record(Ev.TELEGRAM_ERROR, detail=(
+            f"startup: connect failed: {type(e).__name__}; degraded mode"))
 
     recovered = work_queue.recover()
     event_log.record(Ev.QUEUE_RECOVERED,
                   detail=f"processing={recovered['processing']} retry={recovered['retry_wait']}")
     event_log.record(Ev.SVC_START, detail=f"pid={os.getpid()}")
 
+    async def _telegram_lifecycle() -> None:
+        nonlocal connect_task
+        # (1) initial connect — Telethon retries internally per attempt, so it
+        #     may take long in a degraded network; the API is already serving
+        #     by then. If an attempt itself fails, retry the whole connect
+        #     (never exit: a degraded route is not a session failure).
+        while True:
+            try:
+                await connect_task
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                # Session-level failures (invalid/revoked session) are fatal —
+                # they will never self-heal and need an operator re-login;
+                # exiting gives systemd a clean restart + a visible failure.
+                if isinstance(e, (_tel_errors.AuthKeyError,
+                                  _tel_errors.UnauthorizedError,
+                                  _tel_errors.SessionPasswordNeededError)):
+                    log.error("Telegram session invalid (%s: %s) — exiting for "
+                              "manual re-login (login_qr.py)", type(e).__name__, e)
+                    raise
+                log.warning("Telegram connect attempt failed (%s: %s) — "
+                            "retrying in %ss",
+                            type(e).__name__, e, TG_RECONNECT_DELAY)
+                await asyncio.sleep(TG_RECONNECT_DELAY)
+                connect_task = asyncio.create_task(client.connect(),
+                                                    name="tg-video-connect")
+        if not await client.is_user_authorized():
+            await client.disconnect()
+            raise RuntimeError(
+                "Telegram session not authorized; run 'python login_qr.py' once.")
+        me = await client.get_me()
+        log.info("Telegram user session authorized (user_id=%s)", me.id)
+        event_log.record(Ev.TELEGRAM_CONNECTED, detail=f"user_id={me.id}")
+        # Multi-account runtime: register the main client as the primary
+        # account's live client, then connect any additional active accounts.
+        # Failures on a secondary account are isolated (recorded as 'error')
+        # and never stop the primary pipeline.
+        account_manager.set_primary_client(client)
+        try:
+            await account_manager.start_all()
+        except Exception:
+            log.exception("secondary account startup failed (primary continues)")
+        # (2) live updates until disconnect.
+        await client.run_until_disconnected()
+
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT,
                                            log_level="info", access_log=False))
     server_task = asyncio.create_task(server.serve(), name="tg-video-api")
-    telegram_task = asyncio.create_task(client.run_until_disconnected(),
+    telegram_task = asyncio.create_task(_telegram_lifecycle(),
                                         name="tg-video-telegram")
     worker_task = asyncio.create_task(queue_worker(), name="tg-video-worker")
     monitor_task = None
@@ -428,10 +504,10 @@ async def main() -> None:
         except Exception:
             log.exception("flushing pending albums at shutdown failed")
         server.should_exit = True
-        for task in (server_task, telegram_task, worker_task, monitor_task):
+        for task in (server_task, telegram_task, worker_task, monitor_task, connect_task):
             if task is not None and not task.done():
                 task.cancel()
-        await asyncio.gather(server_task, telegram_task, worker_task,
+        await asyncio.gather(server_task, telegram_task, worker_task, connect_task,
                              return_exceptions=True)
         if monitor_task is not None:
             await asyncio.gather(monitor_task, return_exceptions=True)

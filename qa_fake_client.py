@@ -61,6 +61,13 @@ class StartupFakeClient:
         self._sent: list = []
         self._auto_disconnect_after = float(
             os.environ.get("QA_FAKE_TELEGRAM_DISCONNECT_AFTER", "0") or 0)
+        # 3.10.1 closeout (degraded-startup test): the first N connect() calls
+        # fail with a network error (simulating a degraded DC route); the next
+        # one succeeds after CONNECT_DELAY seconds.
+        self._connect_fails = int(
+            os.environ.get("QA_FAKE_TELEGRAM_CONNECT_FAILS", "0") or 0)
+        self._connect_delay = float(
+            os.environ.get("QA_FAKE_TELEGRAM_CONNECT_DELAY", "0") or 0)
         _FAKE_INSTANCES.append(self)
 
     # -- lifecycle ---------------------------------------------------------
@@ -74,6 +81,11 @@ class StartupFakeClient:
         self._handlers.append((filter, handler))
 
     async def connect(self):
+        if self._connect_delay > 0:
+            await asyncio.sleep(self._connect_delay)
+        if self._connect_fails > 0:
+            self._connect_fails -= 1
+            raise ConnectionError("simulated network outage (QA)")
         self._connected = True
         if self._auto_disconnect_after > 0:
             # Simulate a later Telegram disconnect (a real scenario); triggers
