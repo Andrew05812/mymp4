@@ -1,6 +1,10 @@
 """Operational API endpoints: event history, queue, pause, rules, monitoring,
 settings, import/export, quick-add, backup info and admin audit."""
+import asyncio
 import functools
+import hashlib
+import hmac
+import logging
 import time
 from pathlib import Path
 
@@ -9,6 +13,48 @@ from pydantic import BaseModel, Field
 
 from app.core import importexport
 from app.core import rules as rulesmod
+
+log = logging.getLogger(__name__)
+
+# Background single-video frame tasks (post_id -> Task), 2026-12-11.
+_frame_tasks: "dict[int, asyncio.Task]" = {}
+
+
+def _sniff_media_type(path) -> "str | None":
+    """Content type from the file's magic bytes (2026-12-11). Telegram
+    'animations' are H.264 MP4 (the old map claimed image/png) and documents
+    are arbitrary -- sniffing keeps Content-Type honest for <video>/<img> and
+    for browsers deciding how to play a streamed file."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(16)
+    except OSError:
+        return None
+    if head[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[4:8] == b"ftyp":
+        return "video/mp4"
+    if head[:4] == b"\x1aE\xdf\xa3":
+        return "video/webm"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[:4] == b"%PDF":
+        return "application/pdf"
+    return None
+
+
+def _fallback_media_type(media_type: str) -> str:
+    """Map-only content type when magic bytes are inconclusive."""
+    if media_type in ("video", "video_note", "animation"):
+        # Animations are H.264 MP4 on Telegram -- never image/png (old bug).
+        return "video/mp4"
+    if media_type == "photo":
+        return "image/jpeg"
+    return "application/octet-stream"
 
 
 def _worker_health(queue) -> dict:
@@ -78,7 +124,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                  source_cache=None, refresher=None,
                  post_store=None, access=None, account_store=None,
                  account_manager=None,
-                 frame_dir=None, auth_required=False, target_chat=None):
+                 frame_dir=None, auth_required=False, target_chat=None,
+                 media_ticket_key=None):
     """Register management routes on an existing FastAPI app."""
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
@@ -90,6 +137,56 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             uid = _parse_uid(x_init_data)
             if not access.is_access_granted(uid):
                 raise HTTPException(status_code=403, detail="access expired or not granted")
+
+    # -- media streaming tickets (2026-12-11) --------------------------------
+    # A native <video src> cannot send the X-Init-Data header, so the media
+    # route also accepts a short-lived ticket bound to one (post, pos) with an
+    # expiry. Tickets are issued ONLY to fully authorized callers (auth_dep on
+    # the issue endpoint) and are derived from a server-side key (domain-
+    # separated HMAC of the bot token -- no new secret to manage). A leaked
+    # URL stops working after the TTL and unlocks nothing else.
+    _TICKET_TTL = 900
+
+    def _ticket_sig(post_id: int, pos: int, exp: int) -> "str | None":
+        if media_ticket_key is None:
+            return None
+        msg = f"tg-video-media-ticket-v1:{post_id}:{pos}:{exp}".encode("utf-8")
+        return hmac.new(media_ticket_key, msg, hashlib.sha256).hexdigest()[:32]
+
+    def _ticket_ok(post_id: int, pos: int, exp: int, ticket: str) -> bool:
+        if media_ticket_key is None or not ticket or exp <= 0:
+            return False
+        if exp < time.time():
+            return False
+        want = _ticket_sig(post_id, pos, exp)
+        return bool(want) and hmac.compare_digest(want, ticket)
+
+    # -- background frame generation (2026-12-11) -----------------------------
+    # The first successful download of a single video's bytes also produces
+    # its card frame asynchronously, so the list shows a real preview on
+    # subsequent loads. Best-effort: missing ffmpeg or a corrupt file only
+    # logs a warning (the video itself is already served).
+    def _schedule_frame_generation(post_id: int, video_path) -> None:
+        if post_store is None or frame_dir is None:
+            return
+        existing = _frame_tasks.get(post_id)
+        if existing is not None and not existing.done():
+            return
+
+        async def _gen() -> None:
+            try:
+                from app.core import frames
+                res = await asyncio.to_thread(frames.regenerate_frame,
+                                              str(video_path),
+                                              out_dir=str(frame_dir),
+                                              post_id=post_id)
+                post_store.set_frame(post_id, str(res.path), source="auto")
+                log.info("frame generated for post %s at %.1fs",
+                         post_id, res.at_seconds)
+            except Exception as e:
+                log.warning("frame generation failed post=%s: %s", post_id, e)
+
+        _frame_tasks[post_id] = asyncio.create_task(_gen())
 
     def locked(fn):
         # functools.wraps keeps fn's real signature so FastAPI still resolves
@@ -939,7 +1036,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             return {"ok": True}
 
         @app.post("/api/posts/{post_id}/regenerate-frame", dependencies=[Depends(auth_dep)])
-        def regen_frame(post_id: int):
+        async def regen_frame(post_id: int):
             p = post_store.get(post_id)
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
@@ -948,15 +1045,44 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                     detail="frame regeneration is for single videos only")
             from app.core import frames
             try:
-                # Real generation needs the video file; in the local fixture we
-                # accept an injected frame generator so the flow is testable.
+                # Real generation needs the video file. In the local fixture we
+                # accept an injected frame generator so the flow is testable; in
+                # production the video is downloaded through the (2026-12-11
+                # fixed) message-based cache and the frame is extracted with
+                # ffmpeg at a sampled timestamp.
                 gen = globals().get("_frame_gen_for_test")
                 if gen is not None:
                     res = gen(str(p.origin_msg_id), p.id, frame_dir or "./data/frames")
                 else:
-                    raise frames.FrameError("video file not available in this context")
-                post_store.set_frame(post_id, res.path, source="manual")
-                return {"ok": True, "frame": res.path, "at_seconds": res.at_seconds}
+                    if tg_client is None or frame_dir is None:
+                        raise frames.FrameError("frame generation unavailable")
+                    item = next((it for it in p.items if it["pos"] == 1), None)
+                    if item is None or not item.get("file_id"):
+                        raise frames.FrameError("no downloadable video for this post")
+                    from app.core import media_cache
+                    cache_dir = Path(frame_dir).parent / "media-cache"
+                    try:
+                        vpath = await media_cache.get_or_download(
+                            tg_client, item["file_id"], cache_dir,
+                            key=f"{post_id}-1", media_type=item["media_type"],
+                            origin_chat=p.origin_chat,
+                            origin_msg_id=item.get("origin_msg_id") or p.origin_msg_id)
+                    except media_cache.SourceGone:
+                        raise frames.FrameError(
+                            "source video was deleted in Telegram") from None
+                    except media_cache.DownloadFailed as e:
+                        raise frames.FrameError(
+                            f"video download failed: {e}") from None
+                    if vpath is None:
+                        raise frames.FrameError(
+                            "video file not available in this context")
+                    res = await asyncio.to_thread(frames.regenerate_frame,
+                                                  str(vpath),
+                                                  out_dir=str(frame_dir),
+                                                  post_id=p.id)
+                post_store.set_frame(post_id, str(res.path), source="manual")
+                return {"ok": True, "frame": str(res.path),
+                        "at_seconds": res.at_seconds}
             except frames.FrameError as e:
                 # Previous frame (if any) is preserved; report a clear error.
                 raise HTTPException(status_code=502, detail=f"frame: {e}") from None
@@ -974,14 +1100,46 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             return FileResponse(str(f), media_type="image/jpeg",
                                 headers=_media_headers())
 
-        # Real media for a captured post's item, by its Telegram file_id (3.7.1).
-        # Serves the ACTUAL asset (photo/document/animation) so the Mini App
-        # shows a real thumbnail, not a decorative icon. Downloaded on demand
-        # and cached to disk. Videos use their generated frame when present.
-        # Fails cleanly (404/503) when the client cannot download (e.g. the
-        # isolated E2E transport) — the UI then falls back to the type icon.
-        @app.get("/api/posts/{post_id}/media", dependencies=[Depends(auth_dep)])
-        async def post_media(post_id: int, pos: int = Query(1, ge=1, le=10)):
+        # Short-lived streaming ticket for a post item (2026-12-11). A native
+        # <video src> cannot send X-Init-Data, so an authorized caller asks for
+        # a ticket bound to this (post, pos) with a 15-minute TTL; the media
+        # route then serves the bytes with HTTP Range support (206) for native
+        # progressive playback. The media itself never becomes public.
+        @app.post("/api/posts/{post_id}/media-ticket", dependencies=[Depends(auth_dep)])
+        async def media_ticket(post_id: int, pos: int = Query(1, ge=1, le=10)):
+            if media_ticket_key is None:
+                raise HTTPException(status_code=503, detail="media tickets unavailable")
+            if post_store is None:
+                raise HTTPException(status_code=503, detail="posts unavailable")
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            item = next((it for it in p.items if it["pos"] == pos), None)
+            if item is None:
+                raise HTTPException(status_code=404, detail="item not found")
+            exp = int(time.time()) + _TICKET_TTL
+            return {"exp": exp, "ticket": _ticket_sig(post_id, pos, exp)}
+
+        # Real media for a captured post's item (3.7.1, fixed 2026-12-11).
+        # Serves the ACTUAL asset (photo/video/document/animation) so the Mini
+        # App shows a real thumbnail and a playable video. Downloaded on demand
+        # THROUGH THE SOURCE MESSAGE (bare file_ids silently no-op in Telethon)
+        # and cached to disk atomically. Videos use their generated frame when
+        # present. Honest failures: 410 when the source message was deleted,
+        # 502 when the bytes cannot be fetched now, 404 for degenerate items.
+        @app.get("/api/posts/{post_id}/media")
+        async def post_media(post_id: int, pos: int = Query(1, ge=1, le=10),
+                             exp: int = Query(0), ticket: str = Query(""),
+                             x_init_data: str = Header(default="",
+                                                       alias="X-Init-Data")):
+            # Auth: valid initData runs the FULL gate (signature + freshness +
+            # allow-list + grant — exactly auth_dep); a valid short-lived
+            # ticket (issued to an authorized caller) is accepted instead so a
+            # native <video src> can stream. Neither -> 401, never public.
+            if not (exp and ticket and _ticket_ok(post_id, pos, exp, ticket)):
+                if not x_init_data:
+                    raise HTTPException(status_code=401, detail="missing init data")
+                auth_dep(x_init_data)  # raises 401/403 with the precise reason
             if post_store is None or tg_client is None:
                 raise HTTPException(status_code=503, detail="media unavailable")
             p = post_store.get(post_id)
@@ -1008,14 +1166,28 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             cache_dir = _P(frame_dir).parent / "media-cache" if frame_dir else None
             if cache_dir is None:
                 raise HTTPException(status_code=503, detail="media cache unavailable")
-            path = await media_cache.get_or_download(tg_client, file_id, cache_dir,
-                                                     key=f"{post_id}-{pos}",
-                                                     media_type=item["media_type"])
+            try:
+                path = await media_cache.get_or_download(
+                    tg_client, file_id, cache_dir,
+                    key=f"{post_id}-{pos}", media_type=item["media_type"],
+                    origin_chat=p.origin_chat,
+                    origin_msg_id=item.get("origin_msg_id") or p.origin_msg_id)
+            except media_cache.SourceGone as e:
+                log.warning("media 410 post=%s pos=%s: %s", post_id, pos, e)
+                raise HTTPException(status_code=410,
+                                    detail="media source deleted") from None
+            except media_cache.DownloadFailed as e:
+                log.warning("media 502 post=%s pos=%s: %s", post_id, pos, e)
+                raise HTTPException(status_code=502,
+                                    detail="media download failed") from None
             if path is None:
                 raise HTTPException(status_code=404, detail="media not downloadable")
-            mt = ("video/mp4" if item["media_type"] in ("video", "video_note")
-                  else "image/png" if item["media_type"] == "animation"
-                  else "application/octet-stream")
+            # First successful full download of a single video: generate its
+            # card frame in the background (best-effort; failures are logged).
+            if (p.kind == "video" and p.grouped_id is None and pos == 1
+                    and not p.frame_path and frame_dir is not None):
+                _schedule_frame_generation(post_id, path)
+            mt = _sniff_media_type(path) or _fallback_media_type(item["media_type"])
             return _FR(str(path), media_type=mt, headers=_media_headers())
 
         # Forward a captured post's original message(s) to a destination

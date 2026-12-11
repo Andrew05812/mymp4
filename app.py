@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import hmac
 import logging
 import os
 import signal
@@ -80,6 +82,12 @@ ENFORCE_OWNER = (not AUTH_MULTI_USER) or (not AUTH_REQUIRED)
 auth = TelegramAuth(_bot_tokens, OWNER_ID, INIT_DATA_MAX_AGE, enforce_owner=ENFORCE_OWNER)
 FRAME_DIR = config.DATA_DIR / "frames"
 FRAME_DIR.mkdir(parents=True, exist_ok=True)
+# 2026-12-11: short-lived media-streaming tickets for native <video> playback
+# (the media endpoint accepts them in place of X-Init-Data, which a <video>
+# element cannot send). Domain-separated HMAC of the bot token: no new secret
+# to manage; tickets are bound to one (post, pos) and expire after 15 minutes.
+MEDIA_TICKET_KEY = hmac.new(_bot.encode("utf-8"),
+                            b"tg-video:media-ticket-v1", hashlib.sha256).digest()
 
 db_conn = ThreadLocalConnection(config.DATA_DIR / "data.db", timeout=30)
 db_lock = threading.RLock()
@@ -142,7 +150,8 @@ app = build_app(database=db, auth=auth, tg_client=client,
                 rule_resolver=rule_resolver, db_lock=db_lock,
                 post_store=post_store, access=access,
                 account_store=account_store, account_manager=account_manager, frame_dir=FRAME_DIR,
-                auth_required=AUTH_REQUIRED, target_chat=TARGET_CHAT)
+                auth_required=AUTH_REQUIRED, target_chat=TARGET_CHAT,
+                media_ticket_key=MEDIA_TICKET_KEY)
 
 
 class TelegramSink:

@@ -45,22 +45,30 @@
   function mediaUrl(postId, pos) {
     return '/api/posts/' + encodeURIComponent(postId) + '/media?pos=' + (pos || 1);
   }
-  function _showMediaIcon(imgEl) {
+  function _showMediaIcon(imgEl, gone) {
     imgEl.style.display = 'none';
     var ph = imgEl.parentElement && imgEl.parentElement.querySelector('.ph');
-    if (ph) { ph.style.display = 'flex'; ph.classList.add('unavailable'); }
+    if (ph) {
+      ph.style.display = 'flex'; ph.classList.add('unavailable');
+      // 2026-12-11: honest state — 410 means the source message was deleted
+      // in Telegram ("удалено"), anything else is a load failure ("недоступно").
+      if (gone) ph.classList.add('gone');
+    }
   }
   function loadMedia(postId, pos, imgEl) {
     var key = postId + ':' + (pos || 1);
     var e = _mediaCache.get(key);
     if (e) {
       e.imgs.push(imgEl);
-      if (e.settled) { if (e.ok) { imgEl.src = e.url; imgEl.style.display = 'block'; } else { _showMediaIcon(imgEl); } }
+      if (e.settled) { if (e.ok) { imgEl.src = e.url; imgEl.style.display = 'block'; } else { _showMediaIcon(imgEl, e.gone); } }
       return e.promise;
     }
-    e = { url: null, ok: false, settled: false, imgs: [imgEl] };
+    e = { url: null, ok: false, settled: false, gone: false, imgs: [imgEl] };
     e.promise = fetch(mediaUrl(postId, pos), { headers: { 'X-Init-Data': initData() } })
-      .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.blob(); })
+      .then(function (r) {
+        if (!r.ok) { var err = new Error('http ' + r.status); err.status = r.status; throw err; }
+        return r.blob();
+      })
       .then(function (b) {
         e.url = URL.createObjectURL(b); e.ok = true; e.settled = true;
         e.imgs.forEach(function (el) {
@@ -69,7 +77,11 @@
           if (ph) ph.style.display = 'none';
         });
       })
-      .catch(function () { e.ok = false; e.settled = true; e.imgs.forEach(_showMediaIcon); });
+      .catch(function (err) {
+        e.ok = false; e.settled = true;
+        e.gone = !!(err && err.status === 410);
+        e.imgs.forEach(function (el) { _showMediaIcon(el, e.gone); });
+      });
     _mediaCache.set(key, e);
     _trimMediaCache();
     return e.promise;
@@ -96,21 +108,84 @@
     _mediaCache.forEach(function (e) { if (e.url) { try { URL.revokeObjectURL(e.url); } catch (x) { /* noop */ } } });
     _mediaCache.clear();
   }
-  // <img>/<video> placeholder for private media: the icon shows until the
-  // authorized fetch fills in a Blob URL (or stays if it fails / is absent).
-  // Video items render a real <video controls> player: a video/mp4 Blob cannot
-  // render inside <img>, so before 3.9.1 video previews downloaded the full
-  // asset and displayed nothing (only the type icon fallback was visible).
+  // <img> placeholder for private media: the icon shows until the authorized
+  // fetch fills in a Blob URL (or stays if it fails / is absent).
+  // 2026-12-11: video cards NEVER auto-fetch the full file (a Blob download of
+  // an 88 MB video in the card list is impractical on mobile WebView). A
+  // single video with a generated frame renders that frame as an <img> (the
+  // media endpoint serves the frame JPEG for pos=1); without a frame the card
+  // shows only the type icon. Actual playback happens in the preview, where a
+  // native <video> streams the bytes progressively via a short-lived ticket.
   function mediaImg(post, pos, icon, mtype) {
     var i = esc(icon || '▪️');
     var kind = mtype || (pos === 1 ? post.kind : '') || '';
     var attrs = ' class="mreal" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '" ';
-    var el = kind.indexOf('video') === 0
-      ? '<video' + attrs + 'controls playsinline preload="metadata" style="display:none"></video>'
-      : '<img' + attrs + 'alt="' + i + '" style="display:none">';
-    return '<div class="mwrap">' + el +
+    if (kind.indexOf('video') === 0) {
+      if (pos === 1 && post.frame_path) {
+        return '<div class="mwrap"><img' + attrs + 'alt="' + i + '" style="display:none">' +
+          '<div class="ph" style="display:flex">' + i + '</div></div>';
+      }
+      return '<div class="mwrap"><div class="ph" style="display:flex">' + i + '</div></div>';
+    }
+    return '<div class="mwrap"><img' + attrs + 'alt="' + i + '" style="display:none">' +
       '<div class="ph" style="display:flex">' + i + '</div>' +
       '</div>';
+  }
+
+  // -- 2026-12-11 native video streaming (ticket URL) -------------------------
+  // <video src> cannot send X-Init-Data, so the preview asks the API for a
+  // short-lived ticket bound to (post,pos) and points <video> at the media
+  // endpoint with it. The server answers with real bytes + HTTP Range (206),
+  // so Telegram WebView / Android Chrome streams progressively and plays with
+  // sound -- no full-file Blob wait. Honest states: a status line while the
+  // server prepares/buffers, an explicit retry on failure -- never a silent
+  // "недоступно" and never a fake success.
+  function videoPlayerHtml(post, pos) {
+    return '<div class="mwrap vwrap">' +
+      '<video class="vplayer" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '" ' +
+      'controls playsinline preload="metadata"></video>' +
+      '<div class="vstate" style="display:none"></div>' +
+      '</div>';
+  }
+  function _vstate(v, text, retry) {
+    var box = v.parentElement && v.parentElement.querySelector('.vstate');
+    if (!box) return;
+    if (!text) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = 'flex';
+    box.innerHTML = '';
+    var span = document.createElement('span');
+    span.textContent = text;
+    box.appendChild(span);
+    if (retry) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Повторить';
+      btn.onclick = function (ev) { ev.stopPropagation(); mountVideoPlayer(v); };
+      box.appendChild(btn);
+    }
+  }
+  function mountVideoPlayer(v) {
+    var postId = Number(v.getAttribute('data-post'));
+    var pos = Number(v.getAttribute('data-pos') || 1);
+    _vstate(v, 'Загрузка видео…', false);
+    api('/api/posts/' + postId + '/media-ticket?pos=' + pos, 'POST')
+      .then(function (t) {
+        if (!t || !t.ticket) throw new Error('нет тикета');
+        v.src = mediaUrl(postId, pos) + '&exp=' + encodeURIComponent(t.exp) +
+                '&ticket=' + encodeURIComponent(t.ticket);
+        v.load();
+      })
+      .catch(function (e) { _vstate(v, 'Не удалось загрузить видео', true); });
+  }
+  function mountVideoPlayers(container) {
+    if (!container) return;
+    container.querySelectorAll('video.vplayer[data-post]').forEach(function (v) {
+      v.onwaiting = function () { if (v.readyState < 3) _vstate(v, 'Загрузка видео…', false); };
+      v.onplaying = function () { _vstate(v, '', false); };
+      v.oncanplay = function () { _vstate(v, '', false); };
+      v.onerror = function () { _vstate(v, 'Не удалось загрузить видео', true); };
+      mountVideoPlayer(v);
+    });
   }
   function initData() {
     // The app's global `tg` (ui-logic/index.html) holds the signed init data —
@@ -301,13 +376,23 @@
       var media;
       if (d.kind === 'album' && d.items && d.items.length > 1) {
         // A real album: show every item's actual asset (or its icon if absent).
+        // Video items get a native streaming player (2026-12-11), photos and
+        // documents keep the authorized Blob fetch.
         media = '<div class="album">' + d.items.map(function (it) {
           var icon = kindIcon(it.media_type);
-          var inner = it.file_id ? mediaImg(d, it.pos, icon, it.media_type) : '<div class="ph">' + icon + '</div>';
+          var inner;
+          if (!it.file_id) inner = '<div class="ph">' + icon + '</div>';
+          else if ((it.media_type || '').indexOf('video') === 0) inner = videoPlayerHtml(d, it.pos);
+          else inner = mediaImg(d, it.pos, icon, it.media_type);
           return '<div class="acell">' + inner + '</div>';
         }).join('') + '</div>';
-      } else if (d.items && d.items.length && (d.items[0].file_id || (d.kind === 'video' && d.frame_url))) {
-        // Single photo / video-with-frame / document: real asset, icon fallback.
+      } else if (d.kind === 'video' && d.items && d.items.length && d.items[0].file_id) {
+        // Single video: a native <video> streaming player (ticket URL + HTTP
+        // Range). Plays with sound in Telegram WebView / mobile browsers and
+        // does NOT wait for the whole file (2026-12-11 fix).
+        media = videoPlayerHtml(d, 1);
+      } else if (d.items && d.items.length && d.items[0].file_id) {
+        // Single photo / document: real asset, icon fallback.
         media = mediaImg(d, 1, ki.icon, (d.items[0] && d.items[0].media_type) || d.kind);
       } else if (d.kind === 'document') {
         var it0 = (d.items && d.items[0]) || {};
@@ -335,6 +420,7 @@
         '</div>';
       byId('previewModal').classList.add('open');
       hydrateMedia(sheet);
+      mountVideoPlayers(sheet);
       sheet.querySelector('[data-close]').onclick = closePreview;
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };
@@ -347,7 +433,14 @@
     if (n < 1048576) return (n / 1024).toFixed(1) + ' КБ';
     if (n < 1073741824) return (n / 1048576).toFixed(1) + ' МБ';
     return (n / 1073741824).toFixed(2) + ' ГБ'; }
-  function closePreview() { byId('previewModal').classList.remove('open'); }
+  function closePreview() {
+    // Stop any streaming video when the preview closes (2026-12-11): audio
+    // must never keep playing from a hidden sheet.
+    try {
+      byId('previewModal').querySelectorAll('video.vplayer').forEach(function (v) { v.pause(); });
+    } catch (e) { /* noop */ }
+    byId('previewModal').classList.remove('open');
+  }
 
   // -- editor ----------------------------------------------------------------
   function openEditor(postId) {

@@ -66,11 +66,23 @@ class _MsgMedia:
         self.size = 2048
 
 
-def _color_for(file_id: str):
-    """A stable, distinct RGB color derived from a file_id (so each album item
-    renders its own real asset in the screenshots)."""
+def _stable_id_key(ref) -> str:
+    """Stable string key for a download reference.
+
+    Since 2026-12-11 the production media pipeline passes the SOURCE MESSAGE
+    object to download_media (Telethon resolves bare bot-file-id strings to
+    None), so anything with an `.id` -- messages included -- must be handled.
+    """
+    if isinstance(ref, str):
+        return ref
+    return str(getattr(ref, "id", ref) or "")
+
+
+def _color_for(file_id):
+    """A stable, distinct RGB color derived from a file reference (so each album
+    item renders its own real asset in the screenshots)."""
     import hashlib
-    h = hashlib.sha1((file_id or "").encode("utf-8")).digest()
+    h = hashlib.sha1(_stable_id_key(file_id).encode("utf-8")).digest()
     return (h[0], h[1], h[2])
 
 
@@ -198,18 +210,22 @@ class FakeClient:
         self._sends.append(("forward", list(msgs), None))
         return list(msgs)
 
-    async def download_media(self, file_id, file=None, **kw):
-        """Write a REAL, valid PNG (distinct color per file_id) to `file`.
+    async def download_media(self, target, file=None, **kw):
+        """Write a REAL, valid PNG (distinct color per source) to `file`.
 
-        This lets the E2E exercise the genuine media pipeline (file_id ->
+        This lets the E2E exercise the genuine media pipeline (source ->
         download -> disk cache -> HTTP serve -> browser render) with actual
         renderable bytes, and lets a test assert the cache avoids re-download.
+
+        `target` is the source Message object in the production pipeline since
+        2026-12-11 (a bare file_id string is still accepted for legacy tests).
         """
+        key = _stable_id_key(target)
         self._downloads = getattr(self, "_downloads", {})
-        self._downloads[file_id] = self._downloads.get(file_id, 0) + 1
+        self._downloads[key] = self._downloads.get(key, 0) + 1
         if file:
             with open(file, "wb") as fh:
-                fh.write(_make_png(160, 100, _color_for(file_id)))
+                fh.write(_make_png(160, 100, _color_for(target)))
         return file
 
     async def get_entity(self, ref):
