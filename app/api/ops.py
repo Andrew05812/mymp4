@@ -102,6 +102,14 @@ def _media_headers() -> dict:
     return {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"}
 
 
+def _thumb_headers() -> dict:
+    """Headers for card thumbnails (3.11.0): small, content-addressed JPEGs
+    fetched via authorized JS. Short private cache is safe -- the URL alone is
+    useless without initData, and re-fetching a 20 KB thumb is cheap."""
+    return {"Cache-Control": "private, max-age=3600",
+            "Referrer-Policy": "no-referrer"}
+
+
 def _safe_under(base: "Path", candidate: "Path") -> "Path | None":
     """Return `candidate` only if it resolves to a real file strictly inside
     `base`. Guards the public frame/media endpoints against `../` traversal
@@ -1201,8 +1209,80 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if (p.kind == "video" and p.grouped_id is None and pos == 1
                     and not p.frame_path and frame_dir is not None):
                 _schedule_frame_generation(post_id, path)
+            # 3.11.0: mark the served file as recently used for LRU eviction.
+            media_cache.touch(path)
             mt = _sniff_media_type(path) or _fallback_media_type(item["media_type"])
             return _FR(str(path), media_type=mt, headers=_media_headers())
+
+        # -- 3.11.0: small JPEG thumbnail for list cards -----------------------
+        # The 2026-12-12 freeze root cause: list cards fetched FULL-SIZE
+        # assets as Blobs (a single cached video is 617 MB). Cards must only
+        # ever fetch a small thumbnail. Photos get an on-demand resized JPEG;
+        # single videos reuse the generated frame; everything else (videos
+        # without a frame, documents, animations) answers 404 and the card
+        # keeps its type icon -- the full file is NEVER downloaded for a card.
+        @app.get("/api/posts/{post_id}/thumb")
+        async def post_thumb(post_id: int, pos: int = Query(1, ge=1, le=10),
+                             x_init_data: str = Header(default="",
+                                                       alias="X-Init-Data")):
+            # Full initData gate only: <img> cards are fetched by JS with the
+            # X-Init-Data header, so no ticket variant is needed here.
+            if not x_init_data:
+                raise HTTPException(status_code=401, detail="missing init data")
+            auth_dep(x_init_data)  # raises 401/403 with the precise reason
+            if post_store is None or tg_client is None:
+                raise HTTPException(status_code=503, detail="media unavailable")
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            item = next((it for it in p.items if it["pos"] == pos), None)
+            if item is None:
+                raise HTTPException(status_code=404, detail="item not found")
+            # Video card: the generated frame IS the thumbnail (no download).
+            if p.kind == "video" and pos == 1 and p.frame_path and frame_dir is not None:
+                from fastapi.responses import FileResponse as _FRt
+                fp = _safe_under(frame_dir, Path(p.frame_path))
+                if fp is not None:
+                    return _FRt(str(fp), media_type="image/jpeg",
+                                headers=_thumb_headers())
+                raise HTTPException(status_code=404, detail="no frame available")
+            mtype = item.get("media_type") or ""
+            if not mtype.startswith("photo"):
+                # Videos without a frame, documents, animations: icon in the
+                # card, never a full download for a thumbnail.
+                raise HTTPException(status_code=404, detail="no thumbnail for this item")
+            file_id = item.get("file_id")
+            if not file_id:
+                raise HTTPException(status_code=404, detail="no real media for this item")
+            if frame_dir is None:
+                raise HTTPException(status_code=503, detail="media cache unavailable")
+            cache_dir = Path(frame_dir).parent / "media-cache"
+            thumbs_dir = Path(frame_dir).parent / "thumbs"
+            from app.core import media_cache, thumbnails
+            try:
+                path = await media_cache.get_or_download(
+                    tg_client, file_id, cache_dir,
+                    key=f"{post_id}-{pos}", media_type=mtype,
+                    origin_chat=p.origin_chat,
+                    origin_msg_id=item.get("origin_msg_id") or p.origin_msg_id)
+            except media_cache.SourceGone as e:
+                log.warning("thumb 410 post=%s pos=%s: %s", post_id, pos, e)
+                raise HTTPException(status_code=410,
+                                    detail="media source deleted") from None
+            except media_cache.DownloadFailed as e:
+                log.warning("thumb 502 post=%s pos=%s: %s", post_id, pos, e)
+                raise HTTPException(status_code=502,
+                                    detail="media download failed") from None
+            if path is None:
+                raise HTTPException(status_code=404, detail="media not downloadable")
+            media_cache.touch(path)
+            thumb = await asyncio.to_thread(
+                thumbnails.make_thumb, path, f"{post_id}-{pos}", thumbs_dir)
+            if thumb is None:
+                raise HTTPException(status_code=422, detail="thumbnail unavailable")
+            from fastapi.responses import FileResponse as _FRt2
+            return _FRt2(str(thumb), media_type="image/jpeg",
+                         headers=_thumb_headers())
 
         # Forward a captured post's original message(s) to a destination
         # channel (3.7.0 content management: "send selected to a channel").

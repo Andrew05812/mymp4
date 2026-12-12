@@ -31,6 +31,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import time
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -133,8 +134,10 @@ async def get_or_download(client, file_id: str, cache_dir, *, key: str,
         return None
     ext = _EXT.get(media_type, ".bin")
     path = cache_dir / f"{_safe_name(key)}{ext}"
-    # Fast path: already cached (no lock needed).
+    # Fast path: already cached (no lock needed). Touch mtime so LRU eviction
+    # reflects real usage (3.11.0).
     if path.is_file() and path.stat().st_size > 0:
+        touch(path)
         return path
     async with _lock_for(key):
         # Re-check under the lock: another coroutine may have just filled it.
@@ -173,4 +176,90 @@ async def get_or_download(client, file_id: str, cache_dir, *, key: str,
             _cleanup(part)
             log.warning("media cache write failed key=%s: %s", key, e)
             raise DownloadFailed(f"cache write failed: {e}") from e
+        # 3.11.0: keep the cache bounded -- evict least-recently-used files
+        # when the directory grows past the cap (best-effort, never fatal).
+        enforce_size_limit(cache_dir)
         return path
+
+
+# -- 3.11.0 bounded cache ------------------------------------------------------
+# Production evidence (2026-12-12): data/media-cache held 1.2 GB including a
+# single 617 MB video, with no eviction anywhere. The cache is a *cache*:
+# every file is re-downloadable from Telegram, so evicting the least recently
+# used entries is always safe. .part files (an in-flight download) and files
+# touched within the last few minutes are never evicted.
+
+DEFAULT_MAX_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB
+_MIN_AGE_SECONDS = 600  # protect files written/served in the last 10 minutes
+
+
+def max_bytes() -> int:
+    """Cap for a single cache directory (env ``MEDIA_CACHE_MAX_MB``)."""
+    raw = os.environ.get("MEDIA_CACHE_MAX_MB", "")
+    try:
+        mb = int(raw)
+        if mb > 0:
+            return mb * 1024 * 1024
+    except ValueError:
+        pass
+    return DEFAULT_MAX_BYTES
+
+
+def touch(path) -> None:
+    """Mark a served cache file as most-recently-used (mtime = now)."""
+    try:
+        os.utime(path, None)
+    except OSError:
+        pass
+
+
+def enforce_size_limit(cache_dir, limit: int | None = None) -> int:
+    """Evict least-recently-modified files until the directory fits `limit`.
+
+    Returns the number of bytes freed. Never touches ``.part`` files and never
+    evicts a file modified within the last ``_MIN_AGE_SECONDS`` (a download may
+    still be in flight or the file is being served right now). Safe to call
+    after every write; failures are logged, never raised -- cache management
+    must not break a media request.
+    """
+    try:
+        cache_dir = Path(cache_dir)
+        limit = max_bytes() if limit is None else limit
+        if limit <= 0 or not cache_dir.is_dir():
+            return 0
+        now = time.time()
+        entries: list[tuple[float, int, Path]] = []
+        total = 0
+        for p in cache_dir.iterdir():
+            if not p.is_file() or p.name.endswith(".part"):
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            total += st.st_size
+            entries.append((st.st_mtime, st.st_size, p))
+        if total <= limit:
+            return 0
+        entries.sort()  # oldest mtime first == least recently used
+        freed = 0
+        for mtime, size, p in entries:
+            if total <= limit:
+                break
+            if now - mtime < _MIN_AGE_SECONDS:
+                continue  # too recent to evict safely
+            try:
+                p.unlink()
+            except OSError as e:
+                log.warning("cache evict failed %s: %s", p.name, e)
+                continue
+            total -= size
+            freed += size
+            log.info("cache evicted %s (%d bytes) to stay under cap",
+                     p.name, size)
+        if freed:
+            log.info("cache eviction freed %d bytes", freed)
+        return freed
+    except Exception as e:  # never let cache management break a request
+        log.warning("cache size enforcement failed: %s", e)
+        return 0

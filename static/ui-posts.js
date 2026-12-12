@@ -24,14 +24,37 @@
   function kindInfo(k) { return { icon: KIND_ICON[k] || '▪️', label: KIND_LABEL[k] || k || '—' }; }
 
   // -- api helper (matches the app's global) ---------------------------------
-  function api(url, method, body) {
+  // 3.11.0: optional opts { signal, timeoutMs }. A caller-supplied signal lets
+  // a newer request cancel an outdated in-flight one; every request gets a
+  // timeout by default so a stuck connection can never wedge the UI (the
+  // 2026-12-12 freeze was aggravated by requests with no timeout at all).
+  var _API_TIMEOUT_MS = 25000;
+  function api(url, method, body, opts) {
+    opts = opts || {};
+    var timeoutMs = opts.timeoutMs || _API_TIMEOUT_MS;
+    var ctrl = null, timer = null, timedOut = false;
+    if (typeof AbortController !== 'undefined') {
+      ctrl = new AbortController();
+      timer = setTimeout(function () { timedOut = true; ctrl.abort(); }, timeoutMs);
+      if (opts.signal) {
+        if (opts.signal.aborted) ctrl.abort();
+        else opts.signal.addEventListener('abort', function () { ctrl.abort(); });
+      }
+    }
     return fetch(url, { method: method || 'GET',
       headers: { 'Content-Type': 'application/json', 'X-Init-Data': initData() },
-      body: body == null ? undefined : JSON.stringify(body) }).then(function (r) {
+      body: body == null ? undefined : JSON.stringify(body),
+      signal: ctrl ? ctrl.signal : opts.signal }).then(function (r) {
+      if (timer) clearTimeout(timer);
       return r.json().then(function (j) {
         if (!r.ok) throw new Error((j && j.detail) || ('HTTP ' + r.status));
         return j;
       });
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      if (err && err.name === 'AbortError' && timedOut)
+        throw new Error('timeout');
+      throw err;
     });
   }
   // -- 3.7.5 private media: authorized fetch -> per-document Blob URL --------
@@ -55,6 +78,16 @@
       if (gone) ph.classList.add('gone');
     }
   }
+  function _abortableFetch(url, timeoutMs) {
+    // 3.11.0: every media fetch is now bounded in time and cancellable.
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs) : null;
+    var done = function () { if (timer) clearTimeout(timer); };
+    return fetch(url, { headers: { 'X-Init-Data': initData() },
+      signal: ctrl ? ctrl.signal : undefined })
+      .then(function (r) { done(); return r; }, function (err) { done(); throw err; });
+  }
+  var _LOAD_TIMEOUT_MS = 20000;
   function loadMedia(postId, pos, imgEl) {
     var key = postId + ':' + (pos || 1);
     var e = _mediaCache.get(key);
@@ -64,7 +97,7 @@
       return e.promise;
     }
     e = { url: null, ok: false, settled: false, gone: false, imgs: [imgEl] };
-    e.promise = fetch(mediaUrl(postId, pos), { headers: { 'X-Init-Data': initData() } })
+    e.promise = _abortableFetch(mediaUrl(postId, pos), _LOAD_TIMEOUT_MS)
       .then(function (r) {
         if (!r.ok) { var err = new Error('http ' + r.status); err.status = r.status; throw err; }
         return r.blob();
@@ -96,17 +129,71 @@
       _mediaCache.delete(k);
     }
   }
+  // -- 3.11.0: card thumbnails (small JPEGs, never full-size assets) ---------
+  // List cards must NEVER fetch full-size media: that was the freeze root
+  // cause (a card list pulled hundreds of MB of Blobs, one cached video is
+  // 617 MB). data-thumb="1" elements fetch the compact /thumb endpoint
+  // instead. Own bounded cache; per-request timeout + abort; 410 marks the
+  // source as deleted; any failure just keeps the card icon (never fatal).
+  var _thumbCache = new Map();  // "post:pos" -> { url, ok, settled, gone }
+  var _THUMB_MAX = 300;
+  var _THUMB_TIMEOUT_MS = 15000;
+  function thumbUrl(postId, pos) {
+    return '/api/posts/' + encodeURIComponent(postId) + '/thumb?pos=' + (pos || 1);
+  }
+  function loadThumb(postId, pos, imgEl) {
+    var key = postId + ':' + (pos || 1);
+    var e = _thumbCache.get(key);
+    if (e) {
+      if (e.settled) { if (e.ok) { imgEl.src = e.url; imgEl.style.display = 'block'; } else { _showMediaIcon(imgEl, e.gone); } }
+      return;
+    }
+    e = { url: null, ok: false, settled: false, gone: false };
+    _thumbCache.set(key, e);
+    _trimThumbCache();
+    _abortableFetch(thumbUrl(postId, pos), _THUMB_TIMEOUT_MS)
+      .then(function (r) {
+        if (!r.ok) { var err = new Error('http ' + r.status); err.status = r.status; throw err; }
+        return r.blob();
+      })
+      .then(function (b) {
+        e.url = URL.createObjectURL(b); e.ok = true; e.settled = true;
+        imgEl.src = e.url; imgEl.style.display = 'block';
+        var ph = imgEl.parentElement && imgEl.parentElement.querySelector('.ph');
+        if (ph) ph.style.display = 'none';
+      })
+      .catch(function (err) {
+        e.settled = true;
+        e.gone = !!(err && err.status === 410);
+        _showMediaIcon(imgEl, e.gone);
+      });
+  }
+  function _trimThumbCache() {
+    if (_thumbCache.size <= _THUMB_MAX) return;
+    var it = _thumbCache.keys();
+    while (_thumbCache.size > _THUMB_MAX) {
+      var k = it.next().value; if (k === undefined) break;
+      var old = _thumbCache.get(k);
+      if (old && old.url) { try { URL.revokeObjectURL(old.url); } catch (x) { /* noop */ } }
+      _thumbCache.delete(k);
+    }
+  }
   // Call after setting innerHTML that contains .mreal[data-post] media elements.
+  // data-thumb="1" -> compact thumbnail endpoint; otherwise -> full media.
   function hydrateMedia(container) {
     if (!container) return;
     container.querySelectorAll('.mreal[data-post]').forEach(function (el) {
-      loadMedia(Number(el.getAttribute('data-post')),
-                Number(el.getAttribute('data-pos') || 1), el);
+      var post = Number(el.getAttribute('data-post'));
+      var pos = Number(el.getAttribute('data-pos') || 1);
+      if (el.getAttribute('data-thumb') === '1') loadThumb(post, pos, el);
+      else loadMedia(post, pos, el);
     });
   }
   function revokeMedia() {
     _mediaCache.forEach(function (e) { if (e.url) { try { URL.revokeObjectURL(e.url); } catch (x) { /* noop */ } } });
     _mediaCache.clear();
+    _thumbCache.forEach(function (e) { if (e.url) { try { URL.revokeObjectURL(e.url); } catch (x) { /* noop */ } } });
+    _thumbCache.clear();
   }
   // <img> placeholder for private media: the icon shows until the authorized
   // fetch fills in a Blob URL (or stays if it fails / is absent).
@@ -116,15 +203,23 @@
   // media endpoint serves the frame JPEG for pos=1); without a frame the card
   // shows only the type icon. Actual playback happens in the preview, where a
   // native <video> streams the bytes progressively via a short-lived ticket.
-  function mediaImg(post, pos, icon, mtype) {
+  // listMode=true (cards in lists): emits data-thumb="1" so hydrateMedia
+  // fetches the compact thumbnail endpoint, never the full-size asset. In
+  // listMode, documents/animations render icon-only -- their full files must
+  // never be pulled for a card (preview still shows them on demand).
+  function mediaImg(post, pos, icon, mtype, listMode) {
     var i = esc(icon || '▪️');
     var kind = mtype || (pos === 1 ? post.kind : '') || '';
-    var attrs = ' class="mreal" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '" ';
+    var attrs = ' class="mreal" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '" ' +
+      (listMode ? 'data-thumb="1" ' : '');
     if (kind.indexOf('video') === 0) {
       if (pos === 1 && post.frame_path) {
         return '<div class="mwrap"><img' + attrs + 'alt="' + i + '" style="display:none">' +
           '<div class="ph" style="display:flex">' + i + '</div></div>';
       }
+      return '<div class="mwrap"><div class="ph" style="display:flex">' + i + '</div></div>';
+    }
+    if (listMode && (kind.indexOf('document') === 0 || kind.indexOf('animation') === 0)) {
       return '<div class="mwrap"><div class="ph" style="display:flex">' + i + '</div></div>';
     }
     return '<div class="mwrap"><img' + attrs + 'alt="' + i + '" style="display:none">' +
@@ -222,7 +317,7 @@
     // Prefer a REAL asset (photo/document/animation thumbnail, or the video
     // frame). Fall back to the content-type icon only when there is no real
     // media to show.
-    if (p.items && p.items.length && p.items[0].file_id) return mediaImg(p, 1, kindInfo(p.kind).icon, p.items[0].media_type);
+    if (p.items && p.items.length && p.items[0].file_id) return mediaImg(p, 1, kindInfo(p.kind).icon, p.items[0].media_type, true);
     var ki = kindInfo(p.kind); return ki.icon;
   }
   function postTitle(p) {
@@ -304,8 +399,18 @@
     byId('allMore').addEventListener('click', function () { loadAllPostsData(allPostsState.offset, true); });
     loadAllPostsData(0, false);
   }
+  // 3.11.0: request lifecycle. The old code dropped every request that
+  // arrived while one was in flight (`if (loading) return;`) -- a fast search
+  // silently lost queries and the list never reflected the newest text. Now
+  // each request gets a sequence number and its own AbortController: a newer
+  // request cancels the outdated in-flight one, and stale responses are
+  // ignored instead of overwriting fresher results (same pattern as load()).
+  var _allSeq = 0;
+  var _allCtrl = null;
   function loadAllPostsData(offset, append) {
-    if (allPostsState.loading) return;
+    if (_allCtrl) { try { _allCtrl.abort(); } catch (x) { /* noop */ } }
+    _allCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var seq = ++_allSeq;
     allPostsState.loading = true;
     var list = byId('allList');
     var params = 'limit=' + ALL_PAGE + '&offset=' + offset;
@@ -313,23 +418,27 @@
     if (allPostsState.kind) params += '&kind=' + encodeURIComponent(allPostsState.kind);
     if (allPostsState.q) params += '&q=' + encodeURIComponent(allPostsState.q);
     if (!append) list.innerHTML = '<div style="padding:16px;color:var(--hint)">Загрузка…</div>';
-    api('/api/posts?' + params).then(function (j) {
-      var rows = j.posts || [];
-      allPostsState.total = j.count || 0;
-      allPostsState.offset = offset + rows.length;
-      state.allPosts = append ? state.allPosts.concat(rows) : rows;
-      if (append) {
-        rows.forEach(function (p) { var c = el(postCardHtml(p)); wirePostCard(c, p); list.appendChild(c); });
-        hydrateMedia(list);
-      } else { renderPostsInto(list, state.allPosts); }
-      byId('allMeta').textContent = allPostsState.total + ' пост(ов) · показано ' + state.allPosts.length;
-      byId('allMore').style.display = state.allPosts.length < allPostsState.total ? 'inline-block' : 'none';
-      updateForwardBar();
-      allPostsState.loading = false;
-    }).catch(function (e) {
-      allPostsState.loading = false;
-      list.innerHTML = '<div style="padding:16px;color:var(--hint)">' + esc(e.message) + '</div>';
-    });
+    api('/api/posts?' + params, 'GET', null, { signal: _allCtrl ? _allCtrl.signal : undefined })
+      .then(function (j) {
+        if (seq !== _allSeq) return;  // a newer request superseded this one
+        allPostsState.loading = false;
+        var rows = j.posts || [];
+        allPostsState.total = j.count || 0;
+        allPostsState.offset = offset + rows.length;
+        state.allPosts = append ? state.allPosts.concat(rows) : rows;
+        if (append) {
+          rows.forEach(function (p) { var c = el(postCardHtml(p)); wirePostCard(c, p); list.appendChild(c); });
+          hydrateMedia(list);
+        } else { renderPostsInto(list, state.allPosts); }
+        byId('allMeta').textContent = allPostsState.total + ' пост(ов) · показано ' + state.allPosts.length;
+        byId('allMore').style.display = state.allPosts.length < allPostsState.total ? 'inline-block' : 'none';
+        updateForwardBar();
+      }).catch(function (e) {
+        if (seq !== _allSeq) return;  // stale/cancelled -- a newer request owns the UI
+        allPostsState.loading = false;
+        if (e && (e.name === 'AbortError' || /aborted/i.test(String(e.message)))) return;
+        list.innerHTML = '<div style="padding:16px;color:var(--hint)">' + esc(e.message) + '</div>';
+      });
   }
   function allPostsTabActive() { var el = byId('ops-posts'); return !!(el && !el.hidden); }
 
