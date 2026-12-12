@@ -2,7 +2,7 @@
 # funnel-public-monitor — READ-ONLY публичная доступность Tailscale Funnel
 # mysw.taildbba3c.ts.net (production-вход mymp4 Mini App).
 #
-# Запускается каждые 15 минут (systemd timer funnel-monitor.timer) c mysw.
+# Запускается каждые 30 минут (systemd timer funnel-monitor.timer, *:15/:45) c mysw.
 # Точка-нотификатор на VPS mysw-gw — вне зоны mymp4.
 #
 # Метод (мастер-документ §6, «ловушка проверки Funnel»):
@@ -24,18 +24,17 @@
 # История: checks.log (каждый запуск, обрезка до 2000 строк) + per-IP счётчики
 # last_ok/ok/fail в state.json.
 #
-# Self-heal (инцидент 12.12.2026, tailscale/tailscale#21114: после reconnect
-# control-plane Funnel-регистрация на стороне Tailscale теряется, симптом —
-# TCP connect OK + TLS hang, все локальные статусы «up», лечится
-# переключением Funnel): при 2 подряд DOWN выполняется ОДНОКРАТНО (cooldown 1ч)
-# `tailscale funnel off/on` (только Funnel-конфиг — зона tg-video; tailscaled
-# НЕ перезапускается таймером, общий Tailscale не трогается). Result пишется в
-# checks.log; повторного self-heal раньше cooldown'а нет.
+# Self-heal УДАЛЁН 12.12.2026 по решению владельца (условие №4: ТОЛЬКО read-only).
+# Историческая справка: в v2 (tg-video 9590747) при 2 подряд DOWN выполнялось
+# `tailscale funnel off/on` (cooldown 1ч) как обход tailscale/tailscale#21114
+# (потеря Funnel-регистрации после reconnect control-plane). Механизм полностью
+# удалён из кода; срабатываний до удаления не было (0 в checks.log).
 #
 # УВЕДОМЛЕНИЯ (если NOTIFY_CMD задан): только на смене состояния
 # OK->DOWN / DNSFAIL (CRIT), DOWN->OK (OK, после ПОЛНОЙ проверки включая media).
-# ИЗМЕНЕНИЙ PRODUCTION НЕТ: только DoH, curl-GET'ы наружу и (по cooldown)
-# toggle Funnel. Секреты из .env не выводятся нигде.
+# ИЗМЕНЕНИЙ PRODUCTION НЕТ: только DoH-запросы и curl-проверки наружу; ни
+# funnel off/on/reset, ни рестартов tailscaled, ни правок Tailscale/Worker.
+# Секреты из .env не выводятся нигде.
 
 set -u
 
@@ -45,14 +44,11 @@ DOH2="https://8.8.8.8/resolve"
 MAXTIME=20
 ASSET="/static/ui-ui.css"
 MEDIA_MAXTIME=60
-SELFHEAL_THRESHOLD=2      # подряд FAIL_ALL, после которого пробуем toggle
-SELFHEAL_COOLDOWN=3600    # сек
 MON_DIR="$HOME/.funnel-monitor"
 STATE_FILE="$MON_DIR/state.json"
 LOG_FILE="$MON_DIR/checks.log"
 CFG_FILE="$MON_DIR/config"
 LOCK_FILE="$MON_DIR/.lock"
-HEAL_FILE="$MON_DIR/last_heal"
 HOST_SHORT=$(hostname -s)
 
 mkdir -p "$MON_DIR"
@@ -272,30 +268,7 @@ except Exception:
     return 1
 }
 
-# --- 4. Self-heal: toggle Funnel (только Funnel-конфиг, cooldown) -------------
-try_self_heal() {
-    local heal_ts heal_last
-    heal_ts=$(date +%s)
-    heal_last=$(cat "$HEAL_FILE" 2>/dev/null || echo 0)
-    if [ $((heal_ts - heal_last)) -lt $SELFHEAL_COOLDOWN ]; then
-        echo "$(TS) SELF-HEAL-SKIP cooldown (${SELFHEAL_COOLDOWN}s)" >> "$LOG_FILE"
-        return
-    fi
-    if sudo -n tailscale funnel off >/dev/null 2>&1; then
-        sleep 6
-        if sudo -n tailscale funnel on >/dev/null 2>&1; then
-            echo "$heal_ts" > "$HEAL_FILE"
-            echo "$(TS) SELF-HEAL-DONE: funnel off/on (по #21114); подтверждение — следующий цикл" >> "$LOG_FILE"
-        else
-            echo "$heal_ts" > "$HEAL_FILE"
-            echo "$(TS) SELF-HEAL-FAIL: funnel on не выполнен (funnel off выполнен! — Funnel выключен)" >> "$LOG_FILE"
-        fi
-    else
-        echo "$(TS) SELF-HEAL-FAIL: funnel off не выполнен (sudo -n)" >> "$LOG_FILE"
-    fi
-}
-
-# --- 5. Основной цикл ---------------------------------------------------------
+# --- 4. Основной цикл ---------------------------------------------------------
 (
 flock -n 9 || exit 0
 start=$(date +%s)
@@ -379,19 +352,6 @@ except Exception: print("?")' 2>/dev/null)";;
 esac
 echo "$now host=$HOST_SHORT result=$result last=$last_state$downtime_note$ip_lines" >> "$LOG_FILE"
 
-# --- self-heal: только при полном DOWN, порог подряд, cooldown -----------------
-if [ "$new_state" = "DOWN" ]; then
-    down_count_file="$MON_DIR/down_count"
-    dc=$(cat "$down_count_file" 2>/dev/null || echo 0)
-    dc=$((dc + 1))
-    echo "$dc" > "$down_count_file"
-    if [ "$dc" -ge "$SELFHEAL_THRESHOLD" ]; then
-        try_self_heal
-    fi
-else
-    rm -f "$MON_DIR/down_count"
-fi
-
 # --- смена состояния -> уведомление -------------------------------------------
 media_ok=1
 case $media_line in *"media: FAIL"*) media_ok=0;; esac
@@ -401,7 +361,7 @@ if [ "$last_state" != "$new_state" ]; then
         # DOWN -> OK: подтверждение полной проверкой (включая media)
         if [ $media_ok -eq 1 ]; then
             msg="✅ FUNNEL PUBLIC RECOVERED ($HOST_SHORT): $DOMAIN снова полностью публично доступен. Подтверждено полной проверкой: HTTPS+TLS на ВСЕХ A-IP, SPA, asset, media 206/Range.$ip_lines
-Автоматических действий сверх policy не выполнялось."
+Автоматических действий не выполнялось (read-only)."
             set_state "OK" "$now (host $HOST_SHORT)"
             notify "OK" "$msg"
         else
@@ -410,7 +370,7 @@ if [ "$last_state" != "$new_state" ]; then
         fi
     elif [ "$new_state" = "DOWN" ] || [ "$new_state" = "DNSFAIL" ]; then
         msg="⚠️ FUNNEL PUBLIC $new_state ($HOST_SHORT): публичный путь $DOMAIN ($result).$ip_lines
-DNS: DoH A=($edge_ips) AAAA=($edge_aaaa). Проверяется доступность; self-heal policy: toggle Funnel при 2+ DOWN (cooldown 1ч)."
+DNS: DoH A=($edge_ips) AAAA=($edge_aaaa). Проверяется доступность; автоматических действий не выполняется (read-only)."
         set_state "$new_state" "$now (host $HOST_SHORT)"
         notify "CRIT" "$msg"
     else
