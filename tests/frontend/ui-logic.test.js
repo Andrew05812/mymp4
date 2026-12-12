@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { defaultState, filterAndSort, counts, toggleSelected, selectMany, explainError, pruneSelection } = require('../../static/ui-logic.js');
+const { defaultState, filterAndSort, counts, toggleSelected, selectMany, explainError, pruneSelection, parsePostDeepLink } = require('../../static/ui-logic.js');
 
 const SRC = [
   { id: -1001, title: 'Alpha News', kind: 'channel', category_id: 1 },
@@ -164,4 +164,35 @@ test("pruneSelection drops ids that left the list", () => {
   assert.deepEqual([...sel].sort((a, b) => a - b), [-3, -2, -1]);
   assert.equal(pruneSelection(new Set(), SRC).size, 0);
   assert.deepEqual([...pruneSelection(sel, [])], []);
+});
+
+// -- 3.11.1 deep link: open one post by its Telegram number -------------------
+
+test("parsePostDeepLink: hash forms", () => {
+  assert.equal(parsePostDeepLink({ hash: "#post-58837" }), 58837);
+  assert.equal(parsePostDeepLink({ hash: "#58837" }), 58837);
+  assert.equal(parsePostDeepLink({ hash: "#post-1" }), 1);
+});
+
+test("parsePostDeepLink: startapp param forms", () => {
+  assert.equal(parsePostDeepLink({ startParam: "post-58837" }), 58837);
+  assert.equal(parsePostDeepLink({ startParam: "58837" }), 58837);
+  assert.equal(parsePostDeepLink({ search: "?tgWebAppStartParam=post-58837" }), 58837);
+  assert.equal(parsePostDeepLink({ search: "?tgWebAppStartParam=58837&foo=1" }), 58837);
+});
+
+test("parsePostDeepLink: hash wins over startParam when both present", () => {
+  assert.equal(parsePostDeepLink({ hash: "#post-111", startParam: "222" }), 111);
+});
+
+test("parsePostDeepLink: rejects junk, non-numerics and empties", () => {
+  assert.equal(parsePostDeepLink({}), null);
+  assert.equal(parsePostDeepLink({ hash: "" }), null);
+  assert.equal(parsePostDeepLink({ hash: "#post-abc" }), null);
+  assert.equal(parsePostDeepLink({ hash: "#post-" }), null);
+  assert.equal(parsePostDeepLink({ startParam: "post-" }), null);
+  assert.equal(parsePostDeepLink({ startParam: "open_post_58837" }), null);
+  assert.equal(parsePostDeepLink({ search: "?tgWebAppStartParam=hello" }), null);
+  assert.equal(parsePostDeepLink({ hash: "#post-0" }), null);
+  assert.equal(parsePostDeepLink(null), null);
 });

@@ -107,10 +107,33 @@ function visibleSourceIds(sources, f, cats, mode) {
   return filterAndSort(inMode, f, cats || []).map((s) => s.id);
 }
 
+// 3.11.1: deep link to a single post by its Telegram number (e.g. №58837).
+// Accepts a URL hash ("#post-58837" or "#58837") or a Telegram Mini App
+// startapp param ("post-58837" / "58837", also via ?tgWebAppStartParam=).
+// Returns the positive integer or null. Pure so it is unit-testable without
+// a DOM; ui-posts.js consumes it after the auth gate passes.
+function parsePostDeepLink(opts) {
+  opts = opts || {};
+  var m = String(opts.hash || '').match(/^#(?:post-)?(\d{1,12})$/);
+  if (!m) m = String(opts.startParam || '').match(/^(?:post-)?(\d{1,12})$/);
+  if (!m && opts.search) {
+    var q = String(opts.search).match(/[?&]tgWebAppStartParam=([^&]+)/);
+    if (q) {
+      var sp;
+      try { sp = decodeURIComponent(q[1]); } catch (e) { sp = q[1]; }
+      m = String(sp).match(/^(?:post-)?(\d{1,12})$/);
+    }
+  }
+  if (!m) return null;
+  var n = Number(m[1]);
+  return (isFinite(n) && n > 0) ? n : null;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     defaultState, filterAndSort, sortSources, toggleSelected, selectMany, counts,
     sourceMatchesFilters, sourceMatchesQuery, splitByMode, clearSelection, filterAndSortInMode, visibleSourceIds, explainError, pruneSelection,
+    parsePostDeepLink,
   };
 }
 

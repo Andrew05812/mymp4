@@ -886,7 +886,7 @@
     var pwd = byId('authPwd').value;
     var btn = byId('authSubmit'); if (btn) btn.disabled = true;
     api('/api/auth/verify', 'POST', { password: pwd }).then(function (r) {
-      if (r.ok) { byId('authScreen').classList.remove('show'); byId('authPwd').value = ''; toast('Доступ выдан'); }
+      if (r.ok) { byId('authScreen').classList.remove('show'); byId('authPwd').value = ''; toast('Доступ выдан'); handleDeepLink(); }
       else if (r.status === 'locked') { showAuthScreen(true, r.lockout_remaining); }
       else if (r.status === 'not_authorized') { byId('noticeMsg').textContent = r.message || 'Ваш Telegram не в списке доступа.'; _showAuthForm('noticeForm'); }
       else { byId('authErr').textContent = 'Неверный пароль (' + r.remaining + ' попыток)'; }
@@ -903,6 +903,7 @@
         byId('authScreen').classList.remove('show');
         byId('bootPwd').value = ''; byId('bootPwd2').value = '';
         toast('Пароль установлен, доступ выдан');
+        handleDeepLink();
       });
     }).catch(function (e) { byId('bootErr').textContent = e.message; if (btn) btn.disabled = false; });
   }
@@ -944,6 +945,39 @@
     var tab = byId('tab-posts');
     if (tab) tab.click();
     openPreview(Number(postId));
+  }
+
+  // -- deep link (3.11.1) ------------------------------------------------------
+  // Open one post directly by its Telegram number (e.g. №58837) after the auth
+  // gate, without paging through the catalog. Sources: URL hash "#post-58837"
+  // / "#58837", or a Telegram startapp param ("post-58837" / "58837").
+  // Resolution reuses the existing numeric q-search, which also matches
+  // origin_msg_id (posts store). Post data is never modified.
+  var _deepLinkDone = false;
+  function handleDeepLink() {
+    if (_deepLinkDone) return;
+    var num = null;
+    try {
+      var sp = (window.tg && window.tg.initDataUnsafe && window.tg.initDataUnsafe.start_param) || '';
+      num = (typeof parsePostDeepLink === 'function')
+        ? parsePostDeepLink({ hash: location.hash, search: location.search, startParam: sp })
+        : null;
+    } catch (e) { num = null; }
+    if (!num) return;
+    _deepLinkDone = true;
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    api('/api/posts?q=' + num + '&limit=50').then(function (r) {
+      var posts = (r && r.posts) || [];
+      var p = null, i;
+      for (i = 0; i < posts.length; i++) {
+        if (posts[i].origin_msg_id === num) { p = posts[i]; break; }
+      }
+      if (!p) for (i = 0; i < posts.length; i++) {
+        if (posts[i].id === num) { p = posts[i]; break; }
+      }
+      if (p) openPost(p.id);
+      else toast('Публикация №' + num + ' не найдена', 'error');
+    }).catch(function (e) { toast('Не удалось открыть публикацию: ' + e.message, 'error'); });
   }
 
   // -- public API ------------------------------------------------------------
@@ -999,8 +1033,9 @@
     if (byId('bootPwd2')) byId('bootPwd2').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitBootstrap(); });
     // wire the source "посты" button into cards as they render
     watchSourceList();
-    // run the auth gate once, then allow the app to proceed
-    checkAuth();
+    // run the auth gate once, then allow the app to proceed; a deep link
+    // (#post-<number> or startapp) is honoured only after auth passes (3.11.1)
+    checkAuth().then(function (ok) { if (ok) handleDeepLink(); });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
