@@ -4,7 +4,11 @@ Telegram userbot and Mini App for monitoring channels and group chats and
 forwarding videos to Telegram forum topics. FastAPI backend + a modern
 Telegram Mini App control panel.
 
-**Public Mini App:** https://tg-video-proxy.andrey05812andrey05812.workers.dev/
+**Public Mini App:** https://mysw.taildbba3c.ts.net/ (Tailscale Funnel → FastAPI loopback)
+**Fallback (Plan A, 12.12.2026):** https://84.54.56.81:8443/ (VPS nginx, тот же Funnel) — для egress,
+где edge Funnel (185.40.234.0/24) недоступен (телефоны на mobile-интернете). Кнопки в боте gmk12bot:
+«🚀 Открыть Mini App» (Funnel) и «🌐 Открыть (RU)» (VPS :8443). Worker B (workers.dev) — сломан
+с 10.12 (HTTP 525, CF-side), в качестве входа не используется; подробности — gmktec-infra (Plan A).
 
 Source code lives on GitHub. Secrets, the Telegram user session, and the
 runtime SQLite database stay on the GMKtec mini PC only.

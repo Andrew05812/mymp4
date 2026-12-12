@@ -81,19 +81,29 @@ journalctl -u tg-video.service -f
 
 ## Public Mini App URL
 
-The app binds only to loopback. The public path is:
+The app binds only to loopback. The public paths (12.12.2026, Plan A):
 
 ```
-Telegram Mini App
-  → Cloudflare Worker: https://tg-video-proxy.andrey05812andrey05812.workers.dev/
-  → Tailscale Funnel:  https://mysw.taildbba3c.ts.net/
-  → FastAPI loopback:  127.0.0.1:8080
+Primary (Telegram WebView, all devices with Funnel-edge reachability):
+  Telegram Mini App
+    → Tailscale Funnel:  https://mysw.taildbba3c.ts.net/
+    → FastAPI loopback:  127.0.0.1:8080
+
+Fallback (egress where the Funnel edge 185.40.234.0/24:443 is blocked/slow,
+  e.g. mobile-carrier networks):
+  Telegram Mini App (button «🌐 Открыть (RU)»)
+    → VPS mysw-gw nginx:  https://84.54.56.81:8443/   (LE IP certificate)
+    → tailnet https 100.116.158.118:443 (SNI, proxy_ssl_verify on, depth 4)
+    → Tailscale Funnel → FastAPI loopback: 127.0.0.1:8080
 ```
 
-The Cloudflare Worker proxies to the existing Tailscale Funnel, which serves
-the loopback API. OpenAPI/docs are disabled, so only the intended endpoints
-are exposed. Do not edit `cloudflared.service`, the Worker, or the Funnel
-unless the public-access task explicitly requires it.
+The Cloudflare Worker `tg-video-proxy…workers.dev` has been globally broken
+since 10.12.2026 (HTTP 525, Cloudflare-side) and is NOT an entry point.
+OpenAPI/docs are disabled, so only the intended endpoints are exposed.
+Both entries are the same application on the same machine; the VPS hop adds
+no state. VPS-side changes live in gmktec-infra (Plan A, `ssh-system/portal/
+mymp4-fallback.conf`). Do not edit `cloudflared.service`, the Worker, or the
+Funnel unless the public-access task explicitly requires it.
 
 ## Updating
 
