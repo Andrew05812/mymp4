@@ -1,11 +1,11 @@
 # Regression Report — 3.10.1
 
-Дата: 2026-12-11. Матрица: полный regression после кодовых изменений
-(17 файлов, +277/−93, 16 новых тестов).
+Дата: 2026-12-11; closeout 2026-12-12. Матрица: полный regression после кодовых изменений
+(+ closeout: FR-01 nav, Telethon-1.45 compat, degraded startup).
 
 | Слой | Команда | Результат |
 |---|---|---|
-| Unit + integration (Windows) | `.venv/Scripts/python.exe -m pytest -q -p no:warnings` | **387 passed, 1 skipped** (269s) |
+| Unit + integration (Windows) | `.venv/Scripts/python.exe -m pytest -q -p no:warnings` | **418 passed, 1 skipped** (closeout 2026-12-12) |
 | Linux (Docker) | `docker run -v C:/Users/Andre/projects/mymp4:/app mp4linux-base:latest … pytest -q` | **exit 0** (authoritative) |
 | Lint | `.venv/Scripts/python.exe -m ruff check app/` | **All checks passed** |
 | Frontend | `node --test tests/frontend/` | **19/19 pass** |
@@ -49,3 +49,11 @@
 3.10.0: 371 passed / 1 skipped (Windows), Linux exit 0. 3.10.1: +16 тестов,
 0 регрессий, 0 изменённых assert-значений базового поведения (legacy path
 byte-for-byte сохранён — `test_legacy_mode_ignores_topics` проходит).
+
+## Closeout 2026-12-12 (387 → 418)
+
+| Тест | Что доказывает |
+|---|---|
+| `tests/test_3101.py` (+5, итого 21) | delivery_unknown observability (2), `/api/events` enrichment `post_id`/`queue_task_id` (FR-01 nav), plural-only `get_messages` compat (`_get_single_message`), raw-TL forward с/без topic (`reply_to=InputMessageID`/`None`) |
+| `tests/test_startup_degraded.py` (2) | **degraded startup**: (a) быстрые connect-сбои → API healthy при `telegram_connected=false`, auto-recovery на `true`, лог «degraded mode»; (b) медленный connect → bounded wait expires → degraded → connect доходит |
+| `tests/e2e/e2e_392_navigation.py` (+2) | FR-01: строка очереди отдаёт `post_id`; event истории обогащён `post_id` (кнопка «Открыть пост») |

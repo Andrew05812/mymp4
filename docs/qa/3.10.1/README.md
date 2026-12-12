@@ -31,7 +31,7 @@ Patch-релиз корректности FR-08 (Topics) + безопасная 
 
 ## Ключевые результаты (сводка)
 
-- Regression: **387 passed / 1 skipped** (Windows) · **exit 0** (Linux Docker) · ruff `app/` clean · frontend **19/19** · E2E 390/391/392/393 **ALL PASS** · visual QA **387 checks / 0 failed / 167 shots / 0 console**.
+- Regression (closeout 2026-12-12): **418 passed / 1 skipped** (Windows) · **exit 0** (Linux Docker) · ruff clean · frontend **19/19** · E2E 390/391/392/393 **ALL PASS** · visual QA **387 checks / 0 failed / 167 shots / 0 console**.
 - Real-TG (безопасный режим): доставка в **forum topic** (`reply_to=9`, msg id 18), **группу** (msg 11), **канал** (msg 11) + **целый альбом (media group) в forum topic** (`reply_to=7`) — server-assigned ID = подтверждение приёма Telegram.
 - Production: active, NRestarts=0, schema 11, `legacy` mode без изменений, данные растут (posts 349→359), FK-нарушение устранено, `data.db` → 600.
-- Известный лимит: read-back через Bot API отложен (Worker A заблокирован Cloudflare 1010 с обоих egress — инфраструктурный, не дефект mymp4).
+- Read-back через Bot API — **выполнен 2026-12-12** (root-cause «CF-1010» = UA-ban; корректный UA `mysw-telegram-bot/1.0`): text/photo/video original подтверждены `getUpdates`, альбом — по `media_group_id`.

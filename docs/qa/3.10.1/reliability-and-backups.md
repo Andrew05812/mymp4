@@ -51,7 +51,11 @@ audit-only запись, оба O(1)). Конкурентная модель (30
 
 ## Ограничения
 
-- Worker A (Bot API proxy) — CF-1010 с обоих egress на момент проверки
-  (инфраструктурно; read-back отложен).
+- Worker A (Bot API proxy): «CF-1010» снят 2026-12-12 (UA-ban; UA `mysw-telegram-bot/1.0`).
+  `getWebAppInfo` всё ещё 404 — whitelist методов воркера (GMKtec DevOps); read-back
+  через `getUpdates` работает.
+- **DC2-уязвимость общего Flowseal-контура** (внешняя, GMKtec DevOps): при длительном
+  окне недоступности DC mymp4 с 2026-12-12 поднимается в degraded mode (API жив,
+  доставка паузой в durable queue) — инцидент и фикс: final-report.md §Reliability.
 - Real-user открытие Mini App из физического Telegram-клиента — за пользователем
   (все компоненты цепочки верифицированы, см. miniapp-access-diagnostics.md).
