@@ -63,7 +63,7 @@ Root cause: menu button → нестабильный Worker B (CF edge TLS-hang 
 
 ## Regression (полный список — [regression-report.md](regression-report.md))
 
-Windows **418 passed / 1 skipped** (closeout: +FR-01 nav E2E, +2 degraded-startup,
+Windows **423 passed / 2 skipped** (closeout: +FR-01 nav E2E, +2 degraded-startup,
 +Telethon-1.45 compat tests) · Linux Docker **exit 0** · ruff clean ·
 frontend **19/19** · E2E 390/391/392/393 **ALL PASS** · visual QA **387/0/167/0**.
 

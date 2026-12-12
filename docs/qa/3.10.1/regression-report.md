@@ -5,7 +5,7 @@
 
 | Слой | Команда | Результат |
 |---|---|---|
-| Unit + integration (Windows) | `.venv/Scripts/python.exe -m pytest -q -p no:warnings` | **418 passed, 1 skipped** (closeout 2026-12-12) |
+| Unit + integration (Windows) | `.venv/Scripts/python.exe -m pytest -q -p no:warnings` | **423 passed, 2 skipped** (closeout 2026-12-12, полный прогон после 605ea30) |
 | Linux (Docker) | `docker run -v C:/Users/Andre/projects/mymp4:/app mp4linux-base:latest … pytest -q` | **exit 0** (authoritative) |
 | Lint | `.venv/Scripts/python.exe -m ruff check app/` | **All checks passed** |
 | Frontend | `node --test tests/frontend/` | **19/19 pass** |
@@ -50,10 +50,11 @@
 0 регрессий, 0 изменённых assert-значений базового поведения (legacy path
 byte-for-byte сохранён — `test_legacy_mode_ignores_topics` проходит).
 
-## Closeout 2026-12-12 (387 → 418)
+## Closeout 2026-12-12 (387 → 423)
 
 | Тест | Что доказывает |
 |---|---|
 | `tests/test_3101.py` (+5, итого 21) | delivery_unknown observability (2), `/api/events` enrichment `post_id`/`queue_task_id` (FR-01 nav), plural-only `get_messages` compat (`_get_single_message`), raw-TL forward с/без topic (`reply_to=InputMessageID`/`None`) |
+| `tests/test_telegram_resilience_20261212.py` (6, `605ea30`) | resilience-сьют на реальном entrypoint: degraded-старт с честным `telegram_connected=false`, восстановление в том же процессе (HTTP не рестартовался), transient drop в середине runs, SIGTERM во время outage |
 | `tests/test_startup_degraded.py` (2) | **degraded startup**: (a) быстрые connect-сбои → API healthy при `telegram_connected=false`, auto-recovery на `true`, лог «degraded mode»; (b) медленный connect → bounded wait expires → degraded → connect доходит |
 | `tests/e2e/e2e_392_navigation.py` (+2) | FR-01: строка очереди отдаёт `post_id`; event истории обогащён `post_id` (кнопка «Открыть пост») |
