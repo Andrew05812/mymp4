@@ -1367,7 +1367,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                              "total=%.0fms first_byte=%.0fms",
                              post_id, pos, end - start + 1,
                              (time.perf_counter() - t0) * 1000,
-                             (first["t"] or time.perf_counter() - t0) * 1000)
+                             ((first["t"] or time.perf_counter()) - t0) * 1000)
 
             return _Stream(_gen(), status_code=status, headers=headers)
 
