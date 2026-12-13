@@ -178,6 +178,17 @@
       _thumbCache.delete(k);
     }
   }
+  // 3.13.0 T6.2: drop one cached card thumbnail (the blob is revoked, so the
+  // next loadThumb fetches the NEW asset — used after frame regeneration,
+  // where the cached JPEG is the OLD frame).
+  function invalidateThumb(postId, pos) {
+    var key = postId + ':' + (pos || 1);
+    var e = _thumbCache.get(key);
+    if (e) {
+      if (e.url) { try { URL.revokeObjectURL(e.url); } catch (x) { /* noop */ } }
+      _thumbCache.delete(key);
+    }
+  }
   // Call after setting innerHTML that contains .mreal[data-post] media elements.
   // data-thumb="1" -> compact thumbnail endpoint; otherwise -> full media.
   function hydrateMedia(container) {
@@ -551,7 +562,7 @@
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };
       var back = sheet.querySelector('[data-act="back"]'); if (back) back.onclick = function () { closePreview(); navigateToSource(d.source && d.source.channel_id); };
-      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () { fr.disabled = true; fr.textContent = 'Генерация…'; api('/api/posts/' + d.id + '/regenerate-frame', 'POST').then(function (r) { toast('Кадр обновлён'); openPreview(d.id); }).catch(function (e) { toast(e.message, 'error'); fr.disabled = false; fr.textContent = 'Новый кадр'; }); };
+      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () { fr.disabled = true; fr.textContent = 'Генерация…'; api('/api/posts/' + d.id + '/regenerate-frame', 'POST').then(function (r) { invalidateThumb(d.id, 1); toast('Кадр обновлён'); openPreview(d.id); }).catch(function (e) { toast(e.message, 'error'); fr.disabled = false; fr.textContent = 'Новый кадр'; }); };
     }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });
   }
   function kindIcon(k) { return KIND_ICON[k] || '▪️'; }
@@ -707,6 +718,32 @@
         og.appendChild(o);
       });
       dest.appendChild(og);
+      // 3.13.0 T8.2 (FR-08/FR-09): compatibility check with the SAME
+      // evaluate() the send path uses — every selected post is routed
+      // server-side; a Topic that would reject any of the selected posts is
+      // disabled in the dropdown with the honest reason.
+      var ids = Array.from(state.selected);
+      Promise.all(ids.map(function (pid) {
+        return api('/api/topics/route-preview', 'POST', { post_id: pid })
+          .catch(function () { return null; });
+      })).then(function (results) {
+        var rejected = {}; // topic_id -> "reason (post #id)"
+        results.forEach(function (r) {
+          if (!r || !Array.isArray(r.route)) return;
+          r.route.forEach(function (x) {
+            if (x.reason && !rejected[x.topic_id]) {
+              rejected[x.topic_id] = x.reason + ' (пост #' + r.post_id + ')';
+            }
+          });
+        });
+        Object.keys(rejected).forEach(function (tid) {
+          var opt = dest.querySelector('option[value="tp:' + tid + '"]');
+          if (opt) {
+            opt.disabled = true;
+            opt.textContent += ' — ' + rejected[tid];
+          }
+        });
+      });
     }).catch(function () { /* Topics tab optional; channels stay */ });
     byId('fwdCancel').onclick = closeForward;
     // 3.13.0 FR-09.3: warn BEFORE sending if the selected posts were already

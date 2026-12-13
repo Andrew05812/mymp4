@@ -1221,6 +1221,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     pass
             return {"ok": True}
 
+        # 3.13.0 T6.3: per-post in-flight guard for MANUAL regeneration — a
+        # second POST while the first is running gets a 409 (ffmpeg on the
+        # same post is serial; the background first-access generation is a
+        # separate path with its own _frame_tasks guard). A 10-minute TTL
+        # ensures a crashed task can never wedge the button forever.
+        _regen_inflight: dict[int, float] = {}
+
         @app.post("/api/posts/{post_id}/regenerate-frame", dependencies=[Depends(auth_dep)])
         async def regen_frame(post_id: int):
             p = post_store.get(post_id)
@@ -1229,6 +1236,20 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if p.kind != "video" or p.grouped_id is not None:
                 raise HTTPException(status_code=409,
                                     detail="frame regeneration is for single videos only")
+            now = time.time()
+            for _k in [k for k, t0 in _regen_inflight.items() if now - t0 > 600]:
+                _regen_inflight.pop(_k, None)
+            if post_id in _regen_inflight:
+                raise HTTPException(
+                    status_code=409,
+                    detail="frame regeneration already in progress")
+            _regen_inflight[post_id] = now
+            try:
+                return await _regen_frame_body(post_id, p)
+            finally:
+                _regen_inflight.pop(post_id, None)
+
+        async def _regen_frame_body(post_id: int, p):
             from app.core import frames
             try:
                 # Real generation needs the video file. In the local fixture we

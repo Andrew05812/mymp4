@@ -111,7 +111,7 @@ def env(tmp_path):
                     frame_dir=tmp_path / "frames", auth_required=False)
     yield {"db": db, "conn": conn, "queue": queue, "posts": post_store,
            "access": access, "accounts": account_store, "tg": tg,
-           "events": el, "client": TestClient(app)}
+           "events": el, "app": app, "client": TestClient(app)}
     conn.close()
 
 
@@ -773,3 +773,67 @@ def test_media_source_gone_is_410_even_with_fallback(env, tmp_path):
     p = _photo_post(env, 8004, account_id=a2)
     r = env["client2"].get(f"/api/posts/{p.id}/media?pos=1", headers=H())
     assert r.status_code == 410
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T6.3: manual frame regeneration is serial per post (409 on overlap).
+# ---------------------------------------------------------------------------
+
+def test_regen_frame_parallel_guard(env, monkeypatch):
+    """The first POST starts the (slow) regeneration; a second concurrent
+    POST gets 409; after the first finishes the button works again."""
+    import concurrent.futures
+    import threading
+    from app.core import frames as framesmod
+    from fastapi.testclient import TestClient
+    posts = env["posts"]
+
+    class Media:
+        id = "AQADvideo"
+        size = 42
+
+    class M:
+        video = Media()
+        photo = None
+        gif = False
+        video_note = None
+        document = None
+        animation = None
+        text = ""
+    p = posts.capture_single(source_id=100, origin_chat=-1000,
+                             origin_msg_id=9001, message=M())
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_regen(video_path, *, out_dir, post_id, **kw):
+        started.set()
+        release.wait(5)
+        import pathlib
+        out = pathlib.Path(out_dir) / (str(post_id) + ".jpg")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"NEWFRAME"
+                        + bytes([0xFF, 0xD9]))
+
+        class R:
+            path = out
+            at_seconds = 1.0
+        return R
+
+    monkeypatch.setattr(framesmod, "regenerate_frame", slow_regen)
+
+    env["app"].user_middleware  # noqa - just to prove the app is there
+    c = env["client"]
+    cb = TestClient(env["app"])
+    url = f"/api/posts/{p.id}/regenerate-frame"
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+        f = ex.submit(c.post, url, headers=H())
+        assert started.wait(5), "the first regeneration never started"
+        second = cb.post(url, headers=H())
+        assert second.status_code == 409
+        release.set()
+        first = f.result(20)
+    assert first.status_code == 200
+    # after completion a fresh regeneration is allowed again
+    third = c.post(url, headers=H())
+    assert third.status_code == 200
