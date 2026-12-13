@@ -836,6 +836,11 @@
             }
             acts += '<button type="button" class="btn" data-act="remove" style="background:var(--dest);color:#fff">Удалить</button>';
           }
+          // 3.13.0 T5.1 (FR-11): per-account source import — merges this
+          // account's dialogs into the unified catalog (dedup by channel id).
+          if (connected) {
+            acts += '<button type="button" class="btn plain" data-act="import">Импорт источников</button>';
+          }
           var node = el(
             '<div class="account" data-acc="' + a.id + '">' +
             '  <div class="aic">' + esc(ini) + '</div>' +
@@ -855,6 +860,13 @@
           if (dbtn) dbtn.onclick = function () { api('/api/accounts/' + a.id + '/disconnect', 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
           var rm = node.querySelector('[data-act="remove"]');
           if (rm) rm.onclick = function () { if (confirm('Удалить аккаунт и переназначить его источники на основной?')) api('/api/accounts/' + a.id + '/remove', 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
+          var ib = node.querySelector('[data-act="import"]');
+          if (ib) ib.onclick = function () { ib.disabled = true; ib.textContent = 'Импорт…';
+            api('/api/accounts/' + a.id + '/refresh', 'POST').then(function (r) {
+              toast('Импорт источников: всего ' + r.total + ', новых ' + r.added, 'ok');
+              loadAccounts();
+            }).catch(function (e) { toast(e.message, 'error'); });
+            ib.disabled = false; ib.textContent = 'Импорт источников'; };
           box.appendChild(node);
         });
       })

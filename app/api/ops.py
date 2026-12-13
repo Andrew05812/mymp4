@@ -201,7 +201,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     # the generator fetches the full file ITSELF through the same bounded
     # media-cache (LRU) when no path is passed. Best-effort: missing ffmpeg or
     # a corrupt file only logs a warning (the video itself is already served).
-    def _schedule_frame_generation(post_id: int, video_path=None) -> None:
+    def _schedule_frame_generation(post_id: int, video_path=None, client=None) -> None:
         if post_store is None or frame_dir is None:
             return
         existing = _frame_tasks.get(post_id)
@@ -219,8 +219,24 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     it0 = p.items[0]
                     if not it0.get("file_id"):
                         return
+                    # T5.2: download through the account that can see the
+                    # source (post.account_id -> source_accounts -> primary),
+                    # never blindly the primary.
+                    _c = client
+                    if _c is None:
+                        _cand = getattr(p, "account_id", None) or 1
+                        if _cand != 1 and account_manager is not None and account_store is not None:
+                            try:
+                                if account_store.get(_cand) is not None:
+                                    _c = account_manager.client_for(_cand)
+                                else:
+                                    _c = tg_client
+                            except Exception:
+                                _c = tg_client
+                        elif _cand == 1:
+                            _c = tg_client
                     path = await media_cache.get_or_download(
-                        tg_client, it0["file_id"],
+                        _c, it0["file_id"],
                         Path(frame_dir).parent / "media-cache",
                         key=f"{post_id}-1", media_type=it0["media_type"],
                         origin_chat=p.origin_chat,
@@ -1230,10 +1246,22 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     if item is None or not item.get("file_id"):
                         raise frames.FrameError("no downloadable video for this post")
                     from app.core import media_cache
+                    # T5.2: resolve through the account that can see the source.
+                    from app.core import media_cache as _mc_regen
+                    try:
+                        _client, _m, _tried = await _resolve_media(
+                            p, item.get("origin_msg_id") or p.origin_msg_id)
+                    except _mc_regen.SourceGone:
+                        raise frames.FrameError(
+                            "source video was deleted in Telegram") from None
+                    if _client is None:
+                        reasons = "; ".join(f"account {a}: {r}" for a, r in _tried)
+                        raise frames.FrameError(
+                            f"video not resolvable via any account ({reasons})")
                     cache_dir = Path(frame_dir).parent / "media-cache"
                     try:
                         vpath = await media_cache.get_or_download(
-                            tg_client, item["file_id"], cache_dir,
+                            _client, item["file_id"], cache_dir,
                             key=f"{post_id}-1", media_type=item["media_type"],
                             origin_chat=p.origin_chat,
                             origin_msg_id=item.get("origin_msg_id") or p.origin_msg_id)
@@ -1307,27 +1335,111 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         #    generated in the background after the first access.
         # Honest failures: 410 source deleted, 502 fetch failed, 416 bad
         # range, 404 degenerate item, 401/403 on auth.
+        #
+        # 3.13.0 T5.2 (FR-11): the media is resolved ACCOUNT-AWARE. Candidate
+        # order: the post's capture-time account (post.account_id), then every
+        # account that sees the source channel (source_accounts, first_seen),
+        # then the primary (id=1). Each candidate re-resolves the message
+        # through its OWN client/session — a file_reference is NEVER carried
+        # between sessions. The first candidate that can resolve wins; when
+        # all fail the error is honest (per-account reasons in the 502
+        # detail/log). A post with no secondary data resolves through the
+        # primary exactly as in 3.12.0 (regression-tested).
+
+        def _media_candidates(post) -> list[int]:
+            cands: list[int] = []
+            acc = getattr(post, "account_id", None)
+            if acc:
+                cands.append(int(acc))
+            try:
+                for r in database.conn.execute(
+                        "SELECT account_id FROM source_accounts "
+                        "WHERE channel_id=? ORDER BY first_seen",
+                        (post.origin_chat,)).fetchall():
+                    cands.append(int(r["account_id"]))
+            except Exception:
+                pass
+            cands.append(1)  # the primary account — always last resort
+            out: list[int] = []
+            for c in cands:
+                if c not in out:
+                    out.append(c)
+            return out
+
+        # The resolved Message is session-bound (its file_reference belongs to
+        # the client that fetched it), so the cache is keyed PER ACCOUNT:
+        # (origin_chat, origin_msg_id, account_id) -> (ts, msg).
         _msg_resolve_cache: dict[tuple, tuple[float, object]] = {}
 
-        async def _resolved_message(origin_chat: int, origin_msg_id: int):
-            """Resolve (cache briefly) the source Message. Range-seeking
-            players fire several requests per video; caching the Message for
-            5 min avoids one get_messages RPC per 2 MB range. A stale
-            file_reference mid-transfer is still recovered by Telethon via
-            msg_data (same path as full downloads)."""
+        async def _resolve_message_for(account_id: int, origin_chat: int,
+                                       origin_msg_id: int):
+            """Resolve the source Message through the given account's client.
+
+            Range-seeking players fire several requests per video; caching
+            the Message for 5 min avoids one get_messages RPC per 2 MB range.
+            A stale file_reference mid-transfer is still recovered by
+            Telethon via msg_data (same path as full downloads)."""
             from app.core import media_cache
-            key = (origin_chat, origin_msg_id)
+            key = (origin_chat, origin_msg_id, account_id)
             now = time.time()
             hit = _msg_resolve_cache.get(key)
             if hit is not None and now - hit[0] < 300:
                 return hit[1]
-            msg = await media_cache._resolve_message(tg_client, origin_chat,
+            if account_id == 1:
+                client = tg_client
+            else:
+                client = account_manager.client_for(account_id)
+            msg = await media_cache._resolve_message(client, origin_chat,
                                                      origin_msg_id)
             if msg is not None:
-                if len(_msg_resolve_cache) > 256:
+                if len(_msg_resolve_cache) > 512:
                     _msg_resolve_cache.clear()
                 _msg_resolve_cache[key] = (now, msg)
             return msg
+
+        async def _resolve_media(post, origin_msg_id: int):
+            """Account-aware resolution (T5.2). Returns (client, msg, tried).
+
+            `tried` = [(account_id, reason)] for every candidate that failed
+            — the honest 502 detail. SourceGone propagates (410: the message
+            is gone server-side, so it is gone for every account)."""
+            from app.core import media_cache
+            tried: list[tuple[int, str]] = []
+            for cand in _media_candidates(post):
+                if cand == 1:
+                    if tg_client is None:
+                        tried.append((cand, "primary unavailable"))
+                        continue
+                else:
+                    if account_manager is None or account_store is None:
+                        tried.append((cand, "accounts unavailable"))
+                        continue
+                    if account_store.get(cand) is None:
+                        tried.append((cand, "removed"))
+                        continue
+                    try:
+                        account_manager.client_for(cand)
+                    except RuntimeError as e:
+                        tried.append((cand, str(e)))
+                        continue
+                try:
+                    msg = await _resolve_message_for(cand, post.origin_chat,
+                                                     origin_msg_id)
+                except media_cache.SourceGone:
+                    raise
+                except media_cache.DownloadFailed as e:
+                    cause = e.__cause__ or e
+                    tried.append((cand, f"resolve failed ({type(cause).__name__})"))
+                    continue
+                except Exception as e:
+                    tried.append((cand, type(e).__name__))
+                    continue
+                if msg is not None:
+                    client = (tg_client if cand == 1
+                              else account_manager.client_for(cand))
+                    return client, msg, tried
+                tried.append((cand, "unresolvable"))
+            return None, None, tried
 
         @app.get("/api/posts/{post_id}/media")
         async def post_media(request: Request, post_id: int,
@@ -1358,27 +1470,32 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
             from app.core import media_cache, media_stream
 
-            # Resolve the source message THROUGH THE SOURCE MESSAGE (bare
-            # file_ids silently no-op in Telethon) -- typed failures.
+            # T5.2: resolve the source message ACCOUNT-AWARE (capture-time
+            # account -> accounts seeing the channel -> primary). The msg is
+            # bound to the client that resolved it; the same client serves
+            # the bytes below (no file_reference transfer between sessions).
             try:
-                msg = await _resolved_message(
-                    p.origin_chat,
-                    item.get("origin_msg_id") or p.origin_msg_id)
+                client, msg, tried = await _resolve_media(
+                    p, item.get("origin_msg_id") or p.origin_msg_id)
             except media_cache.SourceGone as e:
                 log.warning("media 410 post=%s pos=%s: %s", post_id, pos, e)
                 raise HTTPException(status_code=410,
                                     detail="media source deleted") from None
-            except media_cache.DownloadFailed as e:
-                log.warning("media 502 post=%s pos=%s: %s", post_id, pos, e)
-                raise HTTPException(status_code=502,
-                                    detail="media download failed") from None
+            if msg is None:
+                reasons = "; ".join(f"account {a}: {r}" for a, r in tried)
+                log.warning("media 502 post=%s pos=%s: no account can resolve "
+                            "(%s)", post_id, pos, reasons)
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"media not resolvable via any account ({reasons})")
 
             # First access to a single video (any path) generates its card
             # frame in the background -- keeps the 3.11.x list-card behaviour
-            # without ever blocking playback.
+            # without ever blocking playback. The frame self-fetch uses the
+            # SAME (already resolved) account client.
             if (p.kind == "video" and p.grouped_id is None and pos == 1
                     and not p.frame_path and frame_dir is not None):
-                _schedule_frame_generation(post_id)
+                _schedule_frame_generation(post_id, client=client)
 
             _dc, size = media_stream._file_info(msg)
             streamable = (str(item["media_type"])
@@ -1393,7 +1510,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     raise HTTPException(status_code=503, detail="media cache unavailable")
                 try:
                     path = await media_cache.get_or_download(
-                        tg_client, file_id, cache_dir,
+                        client, file_id, cache_dir,
                         key=f"{post_id}-{pos}", media_type=item["media_type"],
                         origin_chat=p.origin_chat,
                         origin_msg_id=item.get("origin_msg_id") or p.origin_msg_id)
@@ -1446,7 +1563,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             async def _gen():
                 try:
                     async for chunk in media_stream.telegram_range_stream(
-                            tg_client, msg, start=start, end=end,
+                            client, msg, start=start, end=end,
                             file_size=int(size),
                             log_id=f"post={post_id} pos={pos} size={size}"):
                         if first["t"] is None:
@@ -1530,9 +1647,25 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             cache_dir = Path(frame_dir).parent / "media-cache"
             thumbs_dir = Path(frame_dir).parent / "thumbs"
             from app.core import media_cache, thumbnails
+            # T5.2: the photo is downloaded through the account that can see
+            # the source (same candidate order as /media).
+            try:
+                _client, _m, _tried = await _resolve_media(
+                    p, item.get("origin_msg_id") or p.origin_msg_id)
+            except media_cache.SourceGone as e:
+                log.warning("thumb 410 post=%s pos=%s: %s", post_id, pos, e)
+                raise HTTPException(status_code=410,
+                                    detail="media source deleted") from None
+            if _client is None:
+                reasons = "; ".join(f"account {a}: {r}" for a, r in _tried)
+                log.warning("thumb 502 post=%s pos=%s: no account can resolve "
+                            "(%s)", post_id, pos, reasons)
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"media not resolvable via any account ({reasons})")
             try:
                 path = await media_cache.get_or_download(
-                    tg_client, file_id, cache_dir,
+                    _client, file_id, cache_dir,
                     key=f"{post_id}-{pos}", media_type=mtype,
                     origin_chat=p.origin_chat,
                     origin_msg_id=item.get("origin_msg_id") or p.origin_msg_id)
@@ -1598,18 +1731,51 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                 f"{prev['delivered_msg_id'] if prev['delivered_msg_id'] is not None else 'n/a'}); "
                                 "send allow_duplicate=true to forward anyway"))
             if payload.mode == "custom":
+                # T5.2: resolve the source through the account that can see it
+                # (primary-only posts -> tg_client, exactly the 3.12.0 path).
+                from app.core import media_cache as _mc_cust
+                _c, _m, _t = None, None, []
+                try:
+                    _c, _m, _t = await _resolve_media(p, p.origin_msg_id)
+                except _mc_cust.SourceGone:
+                    raise HTTPException(status_code=410,
+                                        detail="source message deleted") from None
+                if _c is None:
+                    reasons = "; ".join(f"account {a}: {r}" for a, r in _t)
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"source not resolvable via any account ({reasons})")
                 return await _forward_custom(p, payload.dest_channel, database,
                                              source_cache, tg_client, queue,
-                                             reply_to=reply_to)
+                                             reply_to=reply_to,
+                                             src_client=_c, frame_dir=frame_dir)
             # Forward the ORIGINAL Telegram message(s) to the destination
             # channel, preserving media, captions and authorship. This is the
             # faithful "переслать" and is the only way to move a photo
             # album without the 10-message-per-forward Telegram limit issue.
             try:
                 dest_peer = await tg_client.get_entity(payload.dest_channel)
-                # Resolve the source channel peer and the message.
-                src_peer = await tg_client.get_entity(p.origin_chat)
-                forwarded = await _forward_original(tg_client, dest_peer,
+                # T5.2: the ORIGINAL forward runs through the account that
+                # can see the source message (capture-time account ->
+                # accounts seeing the channel -> primary), so the faithful
+                # forward works for posts captured by secondary accounts too.
+                # Primary-only posts resolve through tg_client exactly as
+                # before.
+                from app.core import media_cache as _mc_fwd
+                _fclient, _fmsg, _ftried = None, None, []
+                try:
+                    _fclient, _fmsg, _ftried = await _resolve_media(
+                        p, p.origin_msg_id)
+                except _mc_fwd.SourceGone:
+                    raise HTTPException(status_code=410,
+                                        detail="source message deleted") from None
+                if _fclient is None:
+                    reasons = "; ".join(f"account {a}: {r}" for a, r in _ftried)
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"source not resolvable via any account ({reasons})")
+                src_peer = await _fclient.get_entity(p.origin_chat)
+                forwarded = await _forward_original(_fclient, dest_peer,
                                                     src_peer, p.origin_msg_id,
                                                     reply_to)
             except HTTPException:
@@ -1749,6 +1915,42 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=404, detail="account not found")
             return await account_manager.disconnect(account_id)
 
+        @app.post("/api/accounts/{account_id}/refresh", dependencies=[Depends(auth_dep)])
+        async def account_refresh_sources(account_id: int):
+            """3.13.0 T5.1 (FR-11): per-account source import.
+
+            Enumerates THIS account's dialogs (its own client, not the
+            primary's) and merges them into the unified catalog: a channel
+            already in the catalog keeps its row (dedup by channel_id), a new
+            one is created owned by this account, and every (channel, account)
+            pair is recorded in source_accounts (the media resolver's
+            candidate order). Paused/disconnected accounts -> 502 with the
+            honest reason.
+            """
+            if account_manager is None or db_lock is None:
+                raise HTTPException(status_code=503, detail="accounts unavailable")
+            if account_store.get(account_id) is None:
+                raise HTTPException(status_code=404, detail="account not found")
+            try:
+                client = account_manager.client_for(account_id)
+            except RuntimeError as e:
+                raise HTTPException(status_code=502, detail=str(e))
+            from app.core import sources as sources_mod
+            try:
+                items = await sources_mod.enumerate_sources(client)
+            except Exception as e:
+                # No secrets in the reason: class name only.
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"source enumeration failed: {e.__class__.__name__}")
+            with db_lock:
+                res = database.import_sources([s.id for s in items],
+                                              account_id=account_id)
+            database.audit("sources.import", target=str(account_id),
+                           detail=f"added={res['added']} existing={res['existing']}")
+            return {"ok": True, "account_id": account_id, "total": len(items),
+                    "added": res["added"], "existing": res["existing"]}
+
 
 def _source_meta(database, source_id: int, source_cache=None) -> dict:
     """Best-effort (title, username) for a source id from the in-memory cache,
@@ -1843,7 +2045,8 @@ def _delivery_error_kind(exc: BaseException) -> str:
 
 
 async def _forward_custom(post, dest_channel, database, source_cache, client, queue,
-                    reply_to: int | None = None):
+                    reply_to: int | None = None, src_client=None,
+                    frame_dir=None):
     """Send a captured post to a destination (chat or forum topic) WITH the
     user's (post) description.
 
@@ -1851,6 +2054,14 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
     description requires re-sending the media. The caption is computed with the
     SAME renderer as the in-app preview (`post_render.render_post_caption` +
     `_caption_vars`), so what the user previewed is exactly what is sent.
+
+    3.13.0 T5.2: `src_client` is the account that can SEE the source message
+    (account-aware resolution; for primary-only posts it is `client` itself).
+    When src_client IS the destination client (the 3.12.0 primary path) the
+    media is sent DIRECTLY from the resolved Message (byte-for-byte unchanged);
+    when the source was seen by a SECONDARY account the media is downloaded
+    locally by THAT account and re-uploaded by `client` — a file_reference is
+    never carried between sessions (FR-11).
     """
     from app.core import post_render
     from app.core.posts import KIND_ALBUM, KIND_LINK, KIND_TEXT
@@ -1862,6 +2073,20 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
 
     src = _source_meta(database, post.source_id, source_cache)
     caption = post_render.render_post_caption(post, vars_=_caption_vars(post, src)).text
+    src_client = src_client or client
+    via_secondary = src_client is not client
+
+    async def _local_media(file_id: str, pos: int):
+        """Secondary-account media: download locally through its own session;
+        the path is re-uploaded by `client` (never a file_ref transfer)."""
+        from app.core import media_cache
+        it = next((x for x in post.items if int(x["pos"]) == pos), None)
+        return await media_cache.get_or_download(
+            src_client, file_id, Path(frame_dir).parent / "media-cache",
+            key=f"fwd-{post.id}-{pos}",
+            media_type=(it or {}).get("media_type") or "photo",
+            origin_chat=post.origin_chat,
+            origin_msg_id=(it or {}).get("origin_msg_id") or post.origin_msg_id)
 
     delivered = None
     try:
@@ -1869,24 +2094,49 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
             ids = [it["origin_msg_id"] for it in post.items]
             if not ids:
                 raise HTTPException(status_code=400, detail="album has no media items")
-            msgs = await client.get_messages(post.origin_chat, ids=ids)
-            media = [m.media for m in (msgs or []) if m is not None and m.media is not None]
-            # Enforce Telegram's media-group cap (defensive; albums are ≤10).
-            media = media[:10]
-            if not media:
-                raise HTTPException(status_code=404, detail="album media no longer available")
-            delivered = await client.send_file(dest_peer, media, caption=caption,
-                                               reply_to=reply_to)
+            if via_secondary:
+                local = []
+                for it in post.items:
+                    if not it.get("file_id"):
+                        continue
+                    pth = await _local_media(it["file_id"], int(it["pos"]))
+                    if pth is not None:
+                        local.append(str(pth))
+                # Enforce Telegram's media-group cap (defensive; albums are ≤10).
+                local = local[:10]
+                if not local:
+                    raise HTTPException(status_code=404, detail="album media no longer available")
+                delivered = await client.send_file(dest_peer, local, caption=caption,
+                                                   reply_to=reply_to)
+            else:
+                msgs = await client.get_messages(post.origin_chat, ids=ids)
+                media = [m.media for m in (msgs or []) if m is not None and m.media is not None]
+                # Enforce Telegram's media-group cap (defensive; albums are ≤10).
+                media = media[:10]
+                if not media:
+                    raise HTTPException(status_code=404, detail="album media no longer available")
+                delivered = await client.send_file(dest_peer, media, caption=caption,
+                                                   reply_to=reply_to)
         elif post.kind in (KIND_TEXT, KIND_LINK):
             delivered = await client.send_message(dest_peer,
                                                   caption or (post.caption or ""),
                                                   reply_to=reply_to)
         else:
-            msg = await _get_single_message(client, post.origin_chat, post.origin_msg_id)
-            if msg is None or msg.media is None:
-                raise HTTPException(status_code=404, detail="original media no longer exists")
-            delivered = await client.send_file(dest_peer, msg.media, caption=caption,
-                                               reply_to=reply_to)
+            if via_secondary:
+                it0 = next((it for it in post.items if it["pos"] == 1), None)
+                if it0 is None or not it0.get("file_id"):
+                    raise HTTPException(status_code=404, detail="original media no longer exists")
+                pth = await _local_media(it0["file_id"], 1)
+                if pth is None:
+                    raise HTTPException(status_code=404, detail="original media no longer exists")
+                delivered = await client.send_file(dest_peer, str(pth), caption=caption,
+                                                   reply_to=reply_to)
+            else:
+                msg = await _get_single_message(client, post.origin_chat, post.origin_msg_id)
+                if msg is None or msg.media is None:
+                    raise HTTPException(status_code=404, detail="original media no longer exists")
+                delivered = await client.send_file(dest_peer, msg.media, caption=caption,
+                                                   reply_to=reply_to)
     except HTTPException:
         raise
     except Exception as e:

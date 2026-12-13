@@ -141,7 +141,7 @@ class AccountManager:
 
     # -- lifecycle ---------------------------------------------------------
     async def _connect_and_authorize(self, account_id: int) -> bool:
-        row = self.store.get(account_id)
+        row = self.store.get_full(account_id)
         if row is None:
             return False
         rt = self._runtime(account_id)
@@ -266,7 +266,7 @@ class AccountManager:
         async with self._lock:
             # Ensure we have a client to log in with.
             if rt.client is None or not await rt.client.is_connected():
-                row = self.store.get(account_id)
+                row = self.store.get_full(account_id)
                 session_name = (row.get("session_path") if row else None) or f"account_{account_id}"
                 rt.client = self.client_factory(session_name)
                 await rt.client.connect()

@@ -95,15 +95,28 @@ class AccountStore:
         return self.set_status(account_id, "active")
 
     def get(self, account_id: int) -> dict | None:
+        """Public account row — NEVER includes session_path (3.13.0 T5.4):
+        API responses must not leak internal file paths."""
+        r = self.conn.execute(
+            "SELECT id, username, user_id, status, created_at, last_seen, is_primary "
+            "FROM accounts WHERE id=?", (account_id,)).fetchone()
+        return dict(r) if r else None
+
+    def get_full(self, account_id: int) -> dict | None:
+        """Internal (account_manager only): the full row including
+        session_path — never returned by an API endpoint."""
         r = self.conn.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone()
         return dict(r) if r else None
 
     def list(self, *, include_disabled: bool = True) -> list[dict]:
         if include_disabled:
-            rows = self.conn.execute("SELECT * FROM accounts ORDER BY id").fetchall()
+            rows = self.conn.execute(
+                "SELECT id, username, user_id, status, created_at, last_seen, is_primary "
+                "FROM accounts ORDER BY id").fetchall()
         else:
             rows = self.conn.execute(
-                "SELECT * FROM accounts WHERE status='active' ORDER BY id").fetchall()
+                "SELECT id, username, user_id, status, created_at, last_seen, is_primary "
+                "FROM accounts WHERE status='active' ORDER BY id").fetchall()
         out = []
         for r in rows:
             d = dict(r)
@@ -131,8 +144,13 @@ class AccountStore:
           - history (events) and delivered content are NOT deleted;
           - sources owned by the account are re-assigned to
             `reassign_sources_to` (default: primary) so they are not orphaned;
-          - active queue tasks keep their (now detached) reference and are not
-            force-deleted here.
+          - 3.13.0 T5.3: the account's queue tasks are re-assigned to the
+            same target — left detached they would fail with "account N is
+            not connected" instead of being delivered by the receiving
+            account;
+          - posts keep their capture-time account_id (provenance); the
+            account-aware media resolver (T5.2) skips removed accounts and
+            falls back to the other candidates.
         Returns a summary dict so the UI can show what happened.
         """
         if account_id == DEFAULT_ACCOUNT_ID:
@@ -141,9 +159,14 @@ class AccountStore:
         n_sources = self.source_count(account_id)
         self.conn.execute(
             "UPDATE sources SET account_id=? WHERE account_id=?", (target, account_id))
+        n_tasks = self.conn.execute(
+            "SELECT COUNT(*) FROM queue WHERE account_id=?", (account_id,)).fetchone()[0]
+        self.conn.execute(
+            "UPDATE queue SET account_id=? WHERE account_id=?", (target, account_id))
         self.conn.execute("DELETE FROM accounts WHERE id=?", (account_id,))
         self.conn.commit()
-        return {"ok": True, "reassigned_sources": n_sources, "reassigned_to": target}
+        return {"ok": True, "reassigned_sources": n_sources,
+                "reassigned_tasks": int(n_tasks), "reassigned_to": target}
 
     # -- unified source listing --------------------------------------------
     def sources_for_account(self, account_id: int, *, limit: int = 200) -> list[dict]:

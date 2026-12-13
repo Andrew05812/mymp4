@@ -97,7 +97,10 @@ CREATE TABLE IF NOT EXISTS categories (
 );
 CREATE TABLE IF NOT EXISTS sources (
     channel_id INTEGER PRIMARY KEY,
-    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE
+    -- 3.13.0: nullable — "imported (FR-11 per-account import), not
+    -- categorized yet"; assigned sources keep a non-NULL category_id.
+    category_id INTEGER REFERENCES categories(id) ON DELETE CASCADE,
+    account_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS sent (
     chat_id INTEGER NOT NULL,
@@ -303,6 +306,26 @@ class Database:
                 # 3) forwarded — manual-forward ledger (FR-09.3): duplicate
                 #    protection + delivery history for manual forwards.
                 conn.executescript(schema_v5.FORWARDED_SQL)
+                # 4) sources.category_id becomes NULLABLE (SQLite cannot
+                #    ALTER COLUMN constraints, so the table is rebuilt — a
+                #    non-breaking relaxation: every existing row keeps its
+                #    value, only NULL ("imported, not categorized yet") is
+                #    now possible. FR-11: a per-account import must be able
+                #    to create a source row BEFORE the operator picks its
+                #    category; the old NOT NULL forced an assign-first
+                #    order the import flow cannot satisfy.
+                _src_cols = conn.execute("PRAGMA table_info(sources)").fetchall()
+                if any(r[1] == "category_id" and r[3] == 1 for r in _src_cols):
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS sources_v13_new ("
+                        " channel_id INTEGER PRIMARY KEY,"
+                        " category_id INTEGER REFERENCES categories(id) ON DELETE CASCADE,"
+                        " account_id INTEGER)")
+                    conn.execute(
+                        "INSERT INTO sources_v13_new(channel_id, category_id, account_id) "
+                        "SELECT channel_id, category_id, account_id FROM sources")
+                    conn.execute("DROP TABLE sources")
+                    conn.execute("ALTER TABLE sources_v13_new RENAME TO sources")
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','13') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
@@ -540,8 +563,11 @@ class Database:
         return int(row["category_id"]) if row else None
 
     def all_assignments(self) -> dict[int, int]:
+        # 3.13.0: category_id is nullable (imported, not categorized yet) —
+        # unassigned sources are simply absent from the assignment map.
         rows = self.conn.execute("SELECT channel_id, category_id FROM sources").fetchall()
-        return {int(r["channel_id"]): int(r["category_id"]) for r in rows}
+        return {int(r["channel_id"]): int(r["category_id"]) for r in rows
+                if r["category_id"] is not None}
 
     def all_sources(self) -> dict[int, dict]:
         """Every configured source with its category + owning account.
@@ -588,6 +614,38 @@ class Database:
                 (channel_id, category_id),
             )
         self.conn.commit()
+
+    def import_sources(self, channel_ids, *, account_id: int) -> dict:
+        """3.13.0 T5.1 (FR-11): per-account source import.
+
+        The unified catalog has ONE row per channel: a channel the catalog
+        already knows keeps its row (the first importer wins — no duplicates
+        through several accounts). A new channel gets a row owned by THIS
+        account (account_id). Every imported channel is also recorded in
+        source_accounts (channel, account) — the media resolver uses that
+        table as its candidate order, so a channel seen by several accounts
+        can be re-resolved through any of them.
+
+        Returns {"added": n_new, "existing": n_known}.
+        """
+        ids = [int(c) for c in channel_ids]
+        existing = {int(r["channel_id"]) for r in
+                    self.conn.execute("SELECT channel_id FROM sources")}
+        added = 0
+        now = time.time()
+        for cid in ids:
+            if cid not in existing:
+                cur = self.conn.execute(
+                    "INSERT INTO sources(channel_id, category_id, account_id) "
+                    "VALUES(?, NULL, ?) ON CONFLICT(channel_id) DO NOTHING",
+                    (cid, int(account_id)))
+                if cur.rowcount:
+                    added += 1
+            self.conn.execute(
+                "INSERT OR IGNORE INTO source_accounts(channel_id, account_id, first_seen) "
+                "VALUES (?,?,?)", (cid, int(account_id), now))
+        self.conn.commit()
+        return {"added": added, "existing": len(ids) - added}
 
     def bulk_unassign(self, channel_ids) -> None:
         if not channel_ids:

@@ -111,7 +111,7 @@ def env(tmp_path):
                     frame_dir=tmp_path / "frames", auth_required=False)
     yield {"db": db, "conn": conn, "queue": queue, "posts": post_store,
            "access": access, "accounts": account_store, "tg": tg,
-           "client": TestClient(app)}
+           "events": el, "client": TestClient(app)}
     conn.close()
 
 
@@ -529,3 +529,247 @@ def test_post_preview_uses_explicit_caption_and_reset(env):
     assert j2["rendered_caption"]["text"] == "orig\n(src)"
     assert j2["caption_explicit"] == 0
     assert j2["caption_original"] == "orig"
+
+
+# -- 3.13.0 T5 (FR-11): multi-account completeness ---------------------------
+
+class _EnumDialog:
+    def __init__(s, cid, name, username=None):
+        s.id = cid
+        s.name = name
+        s.is_user = False
+        s.is_group = False
+        s.is_channel = True
+        class _E:
+            pass
+        s.entity = _E()
+        s.entity.username = username
+        s.entity.participants_count = 1
+
+
+class _EnumClient:
+    """A minimal 'Telethon' client exposing iter_dialogs (source import)."""
+
+    def __init__(s, dialogs=(), fail=None):
+        s._dialogs = list(dialogs)
+        s.fail = fail
+        s.is_connected_v = True
+
+    def is_connected(self):
+        return True
+
+    async def iter_dialogs(s, limit=None):
+        if s.fail:
+            raise s.fail
+        for d in s._dialogs:
+            yield d
+
+
+class _FakeAccountManager:
+    def __init__(s, clients):
+        s.clients = dict(clients)
+        s.requests = []
+
+    def client_for(s, account_id):
+        s.requests.append(account_id)
+        c = s.clients.get(account_id)
+        if c is None:
+            raise RuntimeError(f"account {account_id} is not connected")
+        return c
+
+
+MANAGER = {}  # env-indexed manager registry for assertions
+
+
+def _env_with_manager(env, clients, tg_client=None, frame_dir=None):
+    """A second app over the SAME db/conn with a fake account manager (the
+    refresh/media endpoints read the manager from the register_ops closure,
+    so it must be bound at build_app time)."""
+    import threading
+    from app.api import build_app
+    from app.core import auth as authmod
+    mgr = _FakeAccountManager(clients)
+    app2 = build_app(
+        database=env["db"],
+        auth=authmod.TelegramAuth(bot_tokens=[BOT], owner_id=OWNER,
+                                  max_age_seconds=3600),
+        tg_client=tg_client if tg_client is not None else env["tg"],
+        events=env["events"], queue=env["queue"],
+        pause_store=None, rule_resolver=RuleResolver(env["conn"]),
+        source_cache=None, refresher=None, post_store=env["posts"],
+        access=env["access"], account_store=env["accounts"],
+        account_manager=mgr, frame_dir=frame_dir, auth_required=False,
+        db_lock=threading.RLock())
+    from fastapi.testclient import TestClient
+    env["client2"] = TestClient(app2)
+    env["mgr"] = mgr
+    return mgr
+
+
+def test_accounts_refresh_imports_sources(env):
+    """T5.1: POST /api/accounts/{id}/refresh merges the account's dialogs
+    into the unified catalog (new -> owned by the account; known -> deduped).
+    """
+    a2 = env["accounts"].add(username="u2", user_id=11)
+    d1 = _EnumDialog(501, "Ch One", "ch1")
+    d2 = _EnumDialog(502, "Ch Two", "ch2")
+    mgr = _env_with_manager(env, {a2: _EnumClient([d1, d2])})
+    r = env["client2"].post(f"/api/accounts/{a2}/refresh", headers=H())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] == 2 and body["added"] == 2 and body["existing"] == 0
+    assert mgr.requests == [a2]  # its own client, not the primary's
+    srcs = env["db"].all_sources()
+    assert srcs[501]["account_id"] == a2
+    assert srcs[502]["account_id"] == a2
+    # dedup: re-running imports nothing new
+    r2 = env["client2"].post(f"/api/accounts/{a2}/refresh", headers=H())
+    assert r2.status_code == 200
+    assert r2.json()["added"] == 0 and r2.json()["existing"] == 2
+
+
+def test_accounts_refresh_unconnected_is_502(env):
+    a2 = env["accounts"].add(username="u3", user_id=12)
+    _env_with_manager(env, {})  # no client for a2
+    r = env["client2"].post(f"/api/accounts/{a2}/refresh", headers=H())
+    assert r.status_code == 502
+    assert "not connected" in r.json()["detail"]
+
+
+def test_accounts_refresh_unknown_account_404(env):
+    _env_with_manager(env, {})
+    r = env["client2"].post("/api/accounts/999/refresh", headers=H())
+    assert r.status_code == 404
+
+
+def test_accounts_refresh_enumeration_error_502(env):
+    a2 = env["accounts"].add(username="u4", user_id=13)
+    _env_with_manager(env, {a2: _EnumClient(fail=OSError("boom"))})
+    r = env["client2"].post(f"/api/accounts/{a2}/refresh", headers=H())
+    assert r.status_code == 502
+    assert "enumeration failed" in r.json()["detail"]
+    assert "boom" not in r.text  # no exception text leaks
+
+
+# -- 3.13.0 T5.2: account-aware media resolution -----------------------------
+
+class _MediaClient:
+    """A fake account client that CAN (or cannot) see + download a message."""
+
+    def __init__(s, see=(), data=b"\xff\xd8\xff\xe0FAKEIMG2\xff\xd9",
+                 resolve_error=None, download_error=None):
+        s.sees = set(see)          # (chat, msg_id) it can resolve
+        s.data = data
+        s.resolve_error = resolve_error
+        s.download_error = download_error
+        s.downloads = []           # file_ids downloaded
+
+    def is_connected(self):
+        return True
+
+    async def get_messages(s, chat, ids=None, limit=None):
+        if s.resolve_error is not None:
+            raise s.resolve_error
+        for i in (ids or []):
+            if (chat, i) in s.sees:
+                class M:
+                    id = i
+                    media = None
+                    text = ""
+                return [M()]
+        return []
+
+    async def download_media(s, file_id, file=None, **kw):
+        if s.download_error is not None:
+            raise s.download_error
+        s.downloads.append(file_id)
+        if file:
+            with open(file, "wb") as fh:
+                fh.write(s.data)
+        return file
+
+
+def _photo_post(env, msg_id, *, account_id=None):
+    class Media:
+        id = "AQADmedia-fileid"
+        size = 42
+    class M:
+        photo = Media()
+        video = None; gif = False; video_note = None; document = None
+        animation = None; text = ""
+    return env["posts"].capture_single(source_id=100, origin_chat=-1000,
+                                       origin_msg_id=msg_id, message=M(),
+                                       account_id=account_id)
+
+
+def test_media_resolves_via_secondary_account(env, tmp_path):
+    """A post captured by account 2 whose PRIMARY cannot see the message is
+    served through account 2's client (its own resolution + download)."""
+    a2 = env["accounts"].add(username="u2", user_id=11)
+    primary = _MediaClient()  # sees nothing
+    secondary = _MediaClient(see=[(-1000, 8001)])
+    _env_with_manager(env, {a2: secondary}, tg_client=primary,
+                      frame_dir=tmp_path / "frames")
+    p = _photo_post(env, 8001, account_id=a2)
+    r = env["client2"].get(f"/api/posts/{p.id}/media?pos=1", headers=H())
+    assert r.status_code == 200, r.text
+    # the bytes were downloaded through the SECONDARY client (the target is
+    # the resolved Message object — the only reliable Telethon input)
+    assert len(secondary.downloads) == 1
+    assert primary.downloads == []
+    # every manager request was for the secondary (the primary is not a
+    # manager account; the capture account is tried first)
+    assert env["mgr"].requests and set(env["mgr"].requests) == {a2}
+
+
+def test_media_falls_back_to_primary(env, tmp_path):
+    """A post captured by an account that is NOT connected (removed/paused):
+    the resolver falls through to the primary, which serves the bytes — the
+    fallback is seamless for the client."""
+    a2 = env["accounts"].add(username="u2", user_id=11)
+    primary = _MediaClient(see=[(-1000, 8002)])
+    # the capture account lost access to the channel: Telethon raises when
+    # resolving the chat (NOT an empty result — that would mean the message
+    # is deleted server-side, i.e. gone for everyone, a 410).
+    broken = _MediaClient(resolve_error=PermissionError("no access to channel"))
+    _env_with_manager(env, {a2: broken}, tg_client=primary,
+                      frame_dir=tmp_path / "frames")
+    p = _photo_post(env, 8002, account_id=a2)
+    r = env["client2"].get(f"/api/posts/{p.id}/media?pos=1", headers=H())
+    assert r.status_code == 200, r.text
+    assert len(primary.downloads) == 1
+    assert broken.downloads == []
+    assert set(env["mgr"].requests) == {a2}  # tried the capture account first
+
+
+def test_media_502_with_reasons_when_no_account_can_resolve(env, tmp_path):
+    """All candidates fail -> an honest 502 naming every tried account and
+    why (operator-visible, no secrets)."""
+    a2 = env["accounts"].add(username="u2", user_id=11)
+    primary = _MediaClient(resolve_error=OSError("primary net down"))
+    secondary = _MediaClient(resolve_error=OSError("secondary net down"))
+    _env_with_manager(env, {a2: secondary}, tg_client=primary,
+                      frame_dir=tmp_path / "frames")
+    p = _photo_post(env, 8003, account_id=a2)
+    r = env["client2"].get(f"/api/posts/{p.id}/media?pos=1", headers=H())
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert f"account {a2}" in detail and "account 1" in detail
+    assert "OSError" in detail
+    assert "net down" not in detail  # no exception message leaks
+
+
+def test_media_source_gone_is_410_even_with_fallback(env, tmp_path):
+    """A message deleted in Telegram is gone for EVERY account: the first
+    candidate's SourceGone propagates as 410 (no point trying the rest)."""
+    a2 = env["accounts"].add(username="u2", user_id=11)
+
+    class GoneClient(_MediaClient):
+        async def get_messages(s, chat, ids=None, limit=None):
+            return []  # _resolve_message raises SourceGone on empty
+
+    _env_with_manager(env, {a2: GoneClient()}, tg_client=GoneClient(),
+                      frame_dir=tmp_path / "frames")
+    p = _photo_post(env, 8004, account_id=a2)
+    r = env["client2"].get(f"/api/posts/{p.id}/media?pos=1", headers=H())
+    assert r.status_code == 410
