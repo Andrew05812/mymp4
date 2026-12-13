@@ -2349,11 +2349,19 @@ def _caption_vars(post, src: dict) -> dict:
 
     from app.core import rules as _rules
     t = _time.localtime(post.ts)
+    # 3.13.0 fix: the {original_caption} variable must be the ORIGINAL text.
+    # For rule posts post.caption IS the original (edits are explicit-mode),
+    # but an explicit post's caption is the operator's TEMPLATE — feeding it
+    # back as original_caption rendered the placeholders recursively in the
+    # preview ("Пост {date}: {original_caption}" literally). caption_original
+    # is the capture-time text (backfilled for legacy rows) and is exactly
+    # what the send path uses (msg.text at capture time).
+    original = post.caption_original or post.caption or ""
     return _rules.caption_vars(
         source_title=src.get("title") or "",
         source_username=src.get("username") or "",
         date=_time.strftime("%d.%m.%Y", t), time=_time.strftime("%H:%M", t),
-        original_caption=post.caption or "",
+        original_caption=original,
         category="", source_link="")
 
 

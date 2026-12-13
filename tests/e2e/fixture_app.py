@@ -507,6 +507,14 @@ def seed_posts(post_store, conn) -> None:
     # source 1003 (a private group, no username): a document
     post_store.capture_single(source_id=1003, origin_chat=-1003, origin_msg_id=5020,
                               message=M(document=1, text="Друг с сайта"), account_id=1)
+    # 3.13.0 E2E: a post with an EXPLICIT operator caption (template mode) so
+    # the browser suite can verify preview==send rendering end-to-end.
+    p3130 = post_store.capture_single(
+        source_id=1001, origin_chat=-1001, origin_msg_id=7313,
+        message=M(photo=_VP(), text="оригинальный текст поста 3.13.0"), account_id=1)
+    post_store.set_caption(
+        p3130.id, caption="Пост {date}: {original_caption}",
+        mode="replace", template="Пост {date}: {original_caption}")
     conn.commit()
 
 
@@ -627,6 +635,8 @@ def make_app(workdir: Path, *, auth_required: bool = False,
                      enforce_owner=not auth_required),
                      tg_client=client, root_dir=ROOT, source_cache=cache,
                      refresher=fixture_refresher, avatar_cache=None, events=events, queue=queue,
+                     target_chat=-9001,
+
                      pause_store=pause_store, rule_resolver=rules,
                      db_lock=threading.RLock(),
                      post_store=post_store, access=access,

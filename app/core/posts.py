@@ -338,6 +338,10 @@ class PostStore:
         return self._row(source_id, origin_msg_id)
 
     def _hydrate(self, r, items=None) -> Post:
+        # 3.13.0: the v13 columns are guaranteed present (created by the
+        # migration on every connection), so the per-row `in r.keys()`
+        # membership checks are dead weight (sqlite3.Row.keys() is a fresh
+        # tuple call) — drop them.
         if items is None:
             items = list(self.conn.execute(
                 "SELECT pos, origin_msg_id, media_type, file_ref, file_id, file_name, file_size "
@@ -355,8 +359,8 @@ class PostStore:
             grouped_id=r["grouped_id"], kind=r["kind"], media_type=r["media_type"],
             caption=r["caption"], caption_mode=r["caption_mode"] or "keep",
             caption_template=r["caption_template"],
-            caption_explicit=int(r["caption_explicit"] or 0) if "caption_explicit" in r.keys() else 0,
-            caption_original=r["caption_original"] if "caption_original" in r.keys() else None,
+            caption_explicit=int(r["caption_explicit"] or 0),
+            caption_original=r["caption_original"],
             frame_path=r["frame_path"],
             frame_source=r["frame_source"] or "none", ts=r["ts"],
             deleted_at=r["deleted_at"], items=item_dicts,
