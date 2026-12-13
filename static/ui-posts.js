@@ -571,8 +571,9 @@
   // -- editor ----------------------------------------------------------------
   function openEditor(postId) {
     api('/api/posts/' + postId).then(function (d) {
+      var hasTpl = !!(d.caption_template && String(d.caption_template).trim());
       var original = d.rendered_caption.text;
-      var caption = d.caption || original;
+      var caption = hasTpl ? d.caption_template : (d.caption || original);
       var sheet = byId('editorSheet');
       sheet.innerHTML =
         '<div class="theader"><h3>Описание</h3><button type="button" class="x" data-close aria-label="Закрыть">✕</button></div>' +
@@ -582,6 +583,8 @@
         '  <button type="button" class="btn" data-mode="original">Оригинал</button>' +
         '  <button type="button" class="btn" data-mode="tpl">Маска</button>' +
         '</div>' +
+        '<p id="edTplHint" style="display:none;font-size:12px;color:var(--hint);margin:6px 0">' +
+        'Переменные: {source_title} {source_username} {date} {time} {category} {original_caption} {source_link}. Рендерится тем же механизмом, что и отправка.</p>' +
         '<div class="wlimit" id="edLimit"></div>' +
         '<div class="previewbox"><span>Предпросмотр (будет отправлено):</span><div class="pv" id="edPreview"></div></div>' +
         '<div class="pactions" style="margin-top:14px">' +
@@ -589,7 +592,7 @@
         '  <button type="button" class="btn plain" id="edCancel">Отмена</button>' +
         '</div>';
       byId('editorModal').classList.add('open');
-      var textarea = byId('edText'), mode = 'replace';
+      var textarea = byId('edText'), mode = hasTpl ? 'tpl' : 'replace';
       function compute() {
         var text = textarea.value;
         var rendered = applyTemplate(text, d);
@@ -602,12 +605,26 @@
       textarea.addEventListener('input', compute);
       function setMode(m) { mode = m;
         if (m === 'original') textarea.value = original;
+        var hint = byId('edTplHint');
+        if (hint) hint.style.display = (m === 'tpl') ? 'block' : 'none';
         compute();
         sheet.querySelectorAll('[data-mode]').forEach(function (b) { b.classList.toggle('plain', b.getAttribute('data-mode') !== mode); }); }
       sheet.querySelectorAll('[data-mode]').forEach(function (b) { b.onclick = function () { setMode(b.getAttribute('data-mode')); }; });
       byId('edSave').onclick = function () {
         var r = compute(); if (r.over) { toast('Текст длиннее 4096', 'error'); return; }
-        api('/api/posts/' + d.id + '/caption', 'PUT', { caption: textarea.value, mode: mode === 'tpl' ? 'replace' : (mode === 'original' ? 'keep' : 'replace') })
+        // 3.13.0 T1.5: send the TEMPLATE to the server in mask mode — the
+        // server renderer substitutes the variables at send time (the old
+        // code sent the mask as a literal caption and never sent the
+        // template, so "{{TITLE}}" was delivered verbatim to the channel).
+        var body;
+        if (mode === 'tpl') {
+          body = { caption: textarea.value, mode: 'replace', template: textarea.value };
+        } else if (mode === 'original') {
+          body = { caption: original, mode: 'keep', template: null };
+        } else {
+          body = { caption: textarea.value, mode: 'replace', template: null };
+        }
+        api('/api/posts/' + d.id + '/caption', 'PUT', body)
           .then(function () { toast('Сохранено'); closeEditor(); if (state.sourceId) refreshPosts(); })
           .catch(function (e) { toast(e.message, 'error'); });
       };
@@ -616,13 +633,36 @@
       setMode('replace');
     }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });
   }
-  // minimal template var substitution (subset of server-side vars) for live preview
+  // Template variable substitution IDENTICAL to the server renderer
+  // (rules.render_template: {var} placeholders, unknown vars -> ''). The
+  // live preview is advisory; what gets sent is rendered by the SAME server
+  // function (post_render.render_post_caption), so preview == send (FR-05.4).
+  // 3.13.0 T1.5: the old client used a private {{TITLE}} lexicon that the
+  // server never understood — a "mask" was saved as a literal string with
+  // {{TITLE}} intact and delivered that way. Now the mask uses the server's
+  // variables: {source_title} {source_username} {date} {time} {category}
+  // {original_caption} {source_link}.
   function applyTemplate(text, d) {
     var s = text || '';
-    var map = { '{{TITLE}}': (d.source && d.source.title) || '', '{{USERNAME}}': (d.source && d.source.username) || '',
-      '{{DATE}}': '', '{{TIME}}': '', '{{CATEGORY}}': '', '{{ORIG_CAPTION}}': d.caption || '' };
-    Object.keys(map).forEach(function (k) { s = s.split(k).join(map[k]); });
-    return s;
+    var ts = (d && d.ts) ? new Date(d.ts * 1000) : null;
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var date = (ts && !isNaN(ts.getTime())) ?
+      ts.getDate() + '.' + pad(ts.getMonth() + 1) + '.' + ts.getFullYear() : '';
+    var time = (ts && !isNaN(ts.getTime())) ?
+      pad(ts.getHours()) + ':' + pad(ts.getMinutes()) : '';
+    var src = (d && d.source) || {};
+    var map = {
+      source_title: src.title || '',
+      source_username: src.username || '',
+      date: date,
+      time: time,
+      category: (d && d.category_name) || '',
+      original_caption: (d && d.caption) || '',
+      source_link: src.username ? ('https://t.me/' + src.username) : ''
+    };
+    return s.replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g, function (m, k) {
+      return (k in map && map[k] != null) ? map[k] : '';
+    });
   }
   function closeEditor() { byId('editorModal').classList.remove('open'); }
 
@@ -1047,13 +1087,15 @@
   }
 
   // -- public API ------------------------------------------------------------
-  window.tgvPosts = {
-    openPosts: openPosts, refreshPosts: refreshPosts, openPreview: openPreview,
-    openPost: openPost,
-    openEditor: openEditor, navigateToSource: navigateToSource, loadAccounts: loadAccounts,
-    checkAuth: checkAuth, addAccount: addAccount, loadAllPosts: loadAllPosts,
-    loadAccess: loadAccess, accessAdd: accessAdd, setAccessTabVisible: setAccessTabVisible,
-  };
+  if (typeof window !== 'undefined') {
+    window.tgvPosts = {
+      openPosts: openPosts, refreshPosts: refreshPosts, openPreview: openPreview,
+      openPost: openPost,
+      openEditor: openEditor, navigateToSource: navigateToSource, loadAccounts: loadAccounts,
+      checkAuth: checkAuth, addAccount: addAccount, loadAllPosts: loadAllPosts,
+      loadAccess: loadAccess, accessAdd: accessAdd, setAccessTabVisible: setAccessTabVisible,
+    };
+  }
 
   // -- boot ------------------------------------------------------------------
   function boot() {
@@ -1102,6 +1144,12 @@
     // run the auth gate once, then allow the app to proceed; a deep link
     // (#post-<number> or startapp) is honoured only after auth passes (3.11.1)
     checkAuth().then(function (ok) { if (ok) handleDeepLink(); });
+  }
+  // Node tests (tests/ui-posts.test.mjs) import the pure helpers without a
+  // DOM — skip the bootstrap in that environment.
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { applyTemplate: applyTemplate };
+    return;
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();

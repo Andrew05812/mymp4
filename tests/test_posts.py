@@ -348,3 +348,45 @@ def test_album_late_item_name_enters_search_index(store):
                         messages=[m2])
     hits = store.list_for_source(1, q="uniquefile9")
     assert len(hits) == 1
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T1.5: the editor's "Маска" (mask) mode now saves caption +
+# mode=replace + template, and the server renderer substitutes the variables
+# at send time. (The old client sent the mask as a LITERAL caption and never
+# sent the template — "{{TITLE}}" was delivered verbatim to the channel.)
+# ---------------------------------------------------------------------------
+
+def test_editor_mask_flow_template_rendered_at_send(tmp_path):
+    import sqlite3
+
+    from app.core.db import Database
+    conn = sqlite3.connect(str(tmp_path / "m.db"))
+    Database(conn)
+    ps = _PS(conn)
+
+    class M:
+        def __init__(s):
+            s.video = None
+            s.gif = False
+            s.video_note = None
+            s.photo = 1
+            s.document = None
+            s.animation = None
+            s.text = "orig"
+
+    p = ps.capture_single(source_id=1, origin_chat=-1, origin_msg_id=1, message=M())
+    mask = "{source_title}: {original_caption} ({date})"
+    p = ps.set_caption(p.id, caption=mask, mode="replace", template=mask)
+    r = post_render.render_post_caption(p, vars_={
+        "source_title": "Ch", "source_username": "ch",
+        "date": "12.05.2026", "time": "10:30",
+        "original_caption": "orig", "category": "", "source_link": ""})
+    assert r.text == "Ch: orig (12.05.2026)"
+    # the stored caption is the mask; the rendered text is the delivery text
+    assert p.caption == mask
+
+    # replace WITHOUT a template stays literal (regression guard)
+    p2 = ps.set_caption(p.id, caption="plain", mode="replace", template=None)
+    assert post_render.render_post_caption(p2).text == "plain"
+    conn.close()
