@@ -86,7 +86,7 @@ class ThreadLocalConnection:
                     pass
             self._conns.clear()
 
-CURRENT_VERSION = 11
+CURRENT_VERSION = 12
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -263,10 +263,59 @@ class Database:
                     "INSERT INTO meta(key,value) VALUES('schema_version','11') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
+            if version < 12:
+                # 3.12.0 / search: normalized, searchable columns on posts.
+                # SQLite's lower()/LIKE case-folding is ASCII-only, so the
+                # values are produced in Python (Unicode str.lower +
+                # whitespace collapse) and backfilled here. Additive and
+                # idempotent; every write path (capture_single / capture_album
+                # / set_caption) fills both columns, so after the backfill the
+                # index can only be maintained by the application. Rollback:
+                # DROP both columns -- the v11 code searched raw captions and
+                # ignores them entirely (strict superset, no data loss).
+                self._ensure_column("posts", "caption_l", "TEXT")
+                self._ensure_column("posts", "file_names_l", "TEXT")
+                self._backfill_search_text(conn)
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','12') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+
+    # -- 3.12.0 search backfill --------------------------------------------
+    def _backfill_search_text(self, conn) -> None:
+        """Fill ``posts.caption_l`` / ``posts.file_names_l`` for existing rows.
+
+        Normalization runs in Python (Unicode-aware ``str.lower()``) -- the
+        SQLite builtin ``lower()`` is ASCII-only and would keep Cyrillic
+        uppercase captions unsearchable. Idempotent: rows that already have
+        both values are skipped, so a re-run (or a fresh DB) is a no-op."""
+        # Local import: posts.py imports this module (circular at module level).
+        from app.core.posts import _file_names_of, norm_search_text
+        rows = conn.execute(
+            "SELECT id, caption FROM posts "
+            "WHERE caption_l IS NULL OR file_names_l IS NULL").fetchall()
+        if not rows:
+            return
+        names: dict[int, list] = {}
+        step = 500
+        ids = [r["id"] for r in rows]
+        for i in range(0, len(ids), step):
+            chunk = ids[i:i + step]
+            marks = ",".join("?" * len(chunk))
+            for it in conn.execute(
+                    "SELECT post_id, file_name FROM post_items "
+                    f"WHERE post_id IN ({marks})", chunk).fetchall():
+                names.setdefault(it["post_id"], []).append(it["file_name"])
+        for r in rows:
+            conn.execute(
+                "UPDATE posts SET caption_l=?, file_names_l=? WHERE id=?",
+                (norm_search_text(r["caption"]),
+                 _file_names_of([{"file_name": n} for n in names.get(r["id"], [])]),
+                 r["id"]))
 
     # -- generic settings -------------------------------------------------
     def get_setting(self, key: str, default: str | None = None) -> str | None:

@@ -60,10 +60,14 @@ class _FakeEntity:
 
 
 class _MsgMedia:
-    """A minimal InputMedia stand-in (truthy, so album/single send paths work)."""
-    def __init__(self, id_="qa-media"):
+    """A minimal InputMedia stand-in (truthy, so album/single send paths work).
+
+    3.12.0: the size is what the streaming pipeline reads from the resolved
+    message (``media_stream._file_info`` fallback), so the E2E can drive true
+    Range streaming with the real player."""
+    def __init__(self, id_="qa-media", size=2048):
         self.id = id_
-        self.size = 2048
+        self.size = size
 
 
 def _stable_id_key(ref) -> str:
@@ -172,16 +176,27 @@ class FakeClient:
         class _Msg:
             def __init__(s):
                 s.id = msg_id
-                s.media = _MsgMedia()
+                s.input_chat = chat
+                s.media = self._media_for(msg_id)
                 s.text = ""
         return _Msg()
+
+    def _media_for(self, msg_id):
+        """Size of the file behind a fake message. With --video-file the video
+        messages carry the REAL video size (the player must get exactly those
+        bytes); everything else stays at the small placeholder size."""
+        video = getattr(self, "_video_bytes", None)
+        if video is not None:
+            return _MsgMedia(id_="qa-media", size=len(video))
+        return _MsgMedia(id_="qa-media", size=2048)
 
     async def get_messages(self, chat, ids=None, limit=None):
         ids = list(ids) if ids else []
         class _Msg:
             def __init__(s, mid):
                 s.id = mid
-                s.media = _MsgMedia()
+                s.input_chat = chat
+                s.media = self._media_for(mid)
                 s.text = ""
         return [_Msg(i) for i in ids]
 
@@ -248,6 +263,60 @@ class FakeClient:
             with open(file, "wb") as fh:
                 fh.write(payload)
         return file
+
+    def _doc_bytes(self, n: int) -> bytes:
+        """Deterministic document-ish payload of exactly n bytes."""
+        head = b"%PDF-1.4\n%fixture\n"
+        body = (b"0 1 2 3 " * ((n - len(head)) // 6 + 1))[: n - len(head)]
+        return head + body
+
+    def iter_download(self, msg, *, offset=0, limit=None, chunk_size=None,
+                      request_size=None, file_size=None, dc_id=None, **kw):
+        """Fake of Telethon's chunked download (3.12.0 true-streaming path).
+
+        Yields slices of the fixture media starting at ``offset`` -- mirroring
+        ``iter_download(offset=..., limit=...)`` -- so the production
+        streaming generator (and its Range accounting) is exercised end to
+        end. The E2E asserts via ``_stream_calls`` that ONLY the requested
+        slice was fetched (no full-file download).
+        """
+        media = getattr(msg, "media", None)
+        size = int(getattr(media, "size", 0) or 0)
+        if file_size:
+            size = int(file_size)
+        video = getattr(self, "_video_bytes", None)
+        payload = (video if video is not None and size == len(video)
+                   else self._doc_bytes(size or 2048))
+        chunk = int(chunk_size or 512 * 1024)
+        self._stream_calls = getattr(self, "_stream_calls", [])
+        self._stream_calls.append({"offset": int(offset), "limit": limit,
+                                   "chunk_size": chunk, "file_size": size})
+
+        class _It:
+            def __init__(s):
+                s._pos = 0
+                s.closed = False
+
+            def __aiter__(s):
+                return s
+
+            async def __anext__(s):
+                if s.closed:
+                    raise StopAsyncIteration
+                if limit is not None and s._pos >= int(limit):
+                    raise StopAsyncIteration
+                end = min(len(payload), offset + (s._pos + 1) * chunk)
+                if offset >= len(payload) or end <= offset:
+                    raise StopAsyncIteration
+                data = payload[offset:end]
+                s._pos += 1
+                return data
+
+            def close(s):
+                s.closed = True
+                self._stream_closed = getattr(self, "_stream_closed", 0) + 1
+
+        return _It()
 
     async def get_entity(self, ref):
         # A numeric channel/user id is a valid peer (e.g. a destination).
@@ -400,14 +469,36 @@ def seed_posts(post_store, conn) -> None:
             self.id = kw.get("id", 0)
 
     # source 1001 (ТехноОбзор, public @technoreview): video + photo + link + text
+    class _V:
+        id = "seed-video-5008"
+        size = 2048
+    class _VP:
+        id = "seed-photo-5010"
+        size = 2048
+    class _VD:
+        id = "seed-doc-5020"
+        size = 2048
+    class _AV:
+        id = "seed-album-video-6102"
+        size = 2048
+    class _AP:
+        id = "seed-album-photo-6101"
+        size = 2048
     post_store.capture_single(source_id=1001, origin_chat=-1001, origin_msg_id=5008,
-                              message=M(video=1, text="Новый обзор гаджета"), account_id=1)
+                              message=M(video=_V(), text="Новый обзор гаджета"), account_id=1)
     post_store.capture_single(source_id=1001, origin_chat=-1001, origin_msg_id=5010,
-                              message=M(photo=1, text="Скриншот продукта"), account_id=1)
+                              message=M(photo=_VP(), text="Скриншот продукта"), account_id=1)
     post_store.capture_single(source_id=1001, origin_chat=-1001, origin_msg_id=5011,
                               message=M(text="https://example.com/review"), account_id=1)
     post_store.capture_single(source_id=1001, origin_chat=-1001, origin_msg_id=5012,
                               message=M(text="Короткий текст без медиа"), account_id=1)
+    # 3.12.0: an album whose SECOND attachment is a video (the production
+    # #58837 shape: photo first, video second) so the E2E can verify
+    # multi-attachment streaming exactly like the user report.
+    album2 = [M(id=6101, photo=_AP(), text="Альбом с видео"),
+              M(id=6102, video=_AV())]
+    post_store.capture_album(source_id=1001, origin_chat=-1001, grouped_id="grp-1001",
+                             messages=album2, account_id=1)
     # source 1002 (КиноНаходки, @kinonahodki): an album of 3 photos
     album = [M(id=6001, photo=1, text="Кадр из фильма #1"),
              M(id=6002, photo=1), M(id=6003, photo=1)]
@@ -579,6 +670,22 @@ def make_app(workdir: Path, *, auth_required: bool = False,
         await post_capture.on_message(m, source_id=source_id,
                                       account_id=body.get("account_id"))
         return {"ok": True, "source_id": source_id, "msg_id": msg_id}
+
+    # QA-only (3.12.0): streaming diagnostics for the E2E -- how many Range
+    # slices the fake Telethon client was asked to fetch (offset/limit) and
+    # how many iterators were closed, plus the full-file download counters.
+    # This is the in-process proof that only the requested slice was fetched
+    # (no full download) and that abandoned streams release their iterator.
+    @app.get('/api/_qa/stream-stats', include_in_schema=False)
+    async def stream_stats():
+        return {
+            "stream_calls": list(getattr(client, "_stream_calls", [])),
+            "stream_closed": getattr(client, "_stream_closed", 0),
+            "downloads": dict(getattr(client, "_downloads", {})),
+            "video_bytes": (len(client._video_bytes)
+                            if getattr(client, "_video_bytes", None)
+                            else None),
+        }
 
     import telegram_mock
     from fastapi.responses import HTMLResponse

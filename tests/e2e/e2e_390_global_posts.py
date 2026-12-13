@@ -29,9 +29,22 @@ def seed_multi_source(workdir: Path) -> None:
         (9002, 1, -9002, 8001, None, "text", "text", "Обзор фильма", now - 3),
         (9002, 1, -9002, 8002, None, "video", "video", "Трейлер релиза", now - 4),
     ]
+    # 3.12.0: raw rows must carry the normalized search columns exactly as
+    # the app write-path would. Normalization is Python str.lower (Unicode):
+    # SQLite's lower() is ASCII-only and would leave Cyrillic uppercase
+    # unsearchable.
+    def _norm(t):
+        return " ".join(str(t).lower().split())
+
+    def _row(t):
+        s, a, c, m, g, k, mt, cap, ts = t
+        return (s, a, c, m, g, k, mt, cap, ts, _norm(cap), "")
+
     conn.executemany(
         "INSERT INTO posts (source_id,account_id,origin_chat,origin_msg_id,"
-        " grouped_id,kind,media_type,caption,ts) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+        " grouped_id,kind,media_type,caption,ts,caption_l,file_names_l) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        [_row(t) for t in rows])
     conn.commit(); conn.close()
 
 

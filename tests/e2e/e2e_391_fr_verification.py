@@ -40,7 +40,8 @@ async def main() -> int:
         by_kind = {}
         for p in posts:
             by_kind.setdefault(p["kind"], []).append(p)
-        album = next((p for p in posts if p.get("items") and len(p["items"]) > 1), None)
+        album = next((p for p in posts
+                      if p.get("items") and len(p["items"]) == 3), None)
         single_video = next((p for p in posts if p["kind"] == "video"), None)
         check("fixture seeded posts", len(posts) >= 5, f"got {len(posts)}")
         check("an album post exists", album is not None)

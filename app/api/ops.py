@@ -8,7 +8,7 @@ import logging
 import time
 from pathlib import Path
 
-from fastapi import Body, Depends, Header, HTTPException, Query
+from fastapi import Body, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.core import importexport
@@ -55,6 +55,31 @@ def _fallback_media_type(media_type: str) -> str:
     if media_type == "photo":
         return "image/jpeg"
     return "application/octet-stream"
+
+
+# 3.12.0: content type for streamed Telegram files, by stored file name
+# extension (Telegram file names carry the real container). Falls back to the
+# media-type map when the extension is unknown/absent.
+_EXT_MIME = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
+    ".webm": "video/webm", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo",
+    ".gif": "image/gif", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".png": "image/png", ".webp": "image/webp",
+    ".pdf": "application/pdf", ".zip": "application/zip",
+    ".doc": "application/msword",
+    ".docx": ("application/vnd.openxmlformats-officedocument"
+             ".wordprocessingml.document"),
+    ".mp3": "audio/mpeg", ".oga": "audio/ogg", ".wav": "audio/wav",
+}
+
+
+def _mime_for(item: dict) -> str:
+    import os
+    name = str(item.get("file_name") or "")
+    ext = os.path.splitext(name)[1].lower()
+    if ext in _EXT_MIME:
+        return _EXT_MIME[ext]
+    return _fallback_media_type(str(item.get("media_type") or ""))
 
 
 def _worker_health(queue) -> dict:
@@ -169,12 +194,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         want = _ticket_sig(post_id, pos, exp)
         return bool(want) and hmac.compare_digest(want, ticket)
 
-    # -- background frame generation (2026-12-11) -----------------------------
-    # The first successful download of a single video's bytes also produces
-    # its card frame asynchronously, so the list shows a real preview on
-    # subsequent loads. Best-effort: missing ffmpeg or a corrupt file only
-    # logs a warning (the video itself is already served).
-    def _schedule_frame_generation(post_id: int, video_path) -> None:
+    # -- background frame generation (2026-12-11, 3.12.0) ------------------
+    # The first access to a single video's bytes also produces its card frame
+    # asynchronously, so the list shows a real preview on subsequent loads.
+    # 3.12.0: media are streamed (no local full file on the request path), so
+    # the generator fetches the full file ITSELF through the same bounded
+    # media-cache (LRU) when no path is passed. Best-effort: missing ffmpeg or
+    # a corrupt file only logs a warning (the video itself is already served).
+    def _schedule_frame_generation(post_id: int, video_path=None) -> None:
         if post_store is None or frame_dir is None:
             return
         existing = _frame_tasks.get(post_id)
@@ -183,9 +210,27 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
         async def _gen() -> None:
             try:
-                from app.core import frames
+                from app.core import frames, media_cache
+                path = video_path
+                if path is None:
+                    p = post_store.get(post_id)
+                    if p is None or not p.items:
+                        return
+                    it0 = p.items[0]
+                    if not it0.get("file_id"):
+                        return
+                    path = await media_cache.get_or_download(
+                        tg_client, it0["file_id"],
+                        Path(frame_dir).parent / "media-cache",
+                        key=f"{post_id}-1", media_type=it0["media_type"],
+                        origin_chat=p.origin_chat,
+                        origin_msg_id=it0.get("origin_msg_id") or p.origin_msg_id)
+                    if path is None:
+                        log.warning("frame: post %s media not downloadable",
+                                    post_id)
+                        return
                 res = await asyncio.to_thread(frames.regenerate_frame,
-                                              str(video_path),
+                                              str(path),
                                               out_dir=str(frame_dir),
                                               post_id=post_id)
                 post_store.set_frame(post_id, str(res.path), source="auto")
@@ -1142,22 +1187,56 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             exp = int(time.time()) + _TICKET_TTL
             return {"exp": exp, "ticket": _ticket_sig(post_id, pos, exp)}
 
-        # Real media for a captured post's item (3.7.1, fixed 2026-12-11).
-        # Serves the ACTUAL asset (photo/video/document/animation) so the Mini
-        # App shows a real thumbnail and a playable video. Downloaded on demand
-        # THROUGH THE SOURCE MESSAGE (bare file_ids silently no-op in Telethon)
-        # and cached to disk atomically. Videos use their generated frame when
-        # present. Honest failures: 410 when the source message was deleted,
-        # 502 when the bytes cannot be fetched now, 404 for degenerate items.
+        # Real media for a captured post's item (3.7.1; 3.12.0 = true HTTP
+        # Range streaming of the ORIGINAL Telegram file for large media).
+        #
+        # 3.11.x answered EVERY request with a FULL download into the local
+        # media-cache before the first byte (measured: 6.29 MB cold video ->
+        # 40.6 s TTFB). 3.12.0 streams the requested Range straight from
+        # Telegram (Telethon iter_download, 512 KB chunks): no full file on
+        # disk, no full download, first byte after one GetFile chunk.
+        #  - video / animation / video_note / document  -> streaming (200/206);
+        #  - photo (and unknown-size media)             -> the 3.11.1 path
+        #    (bounded full download + FileResponse 206), byte-identical;
+        #  - the 3.11.x "serve the JPEG frame instead of the video" shortcut
+        #    is GONE: /media always returns real file bytes (frames are a
+        #    /thumb asset since 3.11.0); a single video's frame is still
+        #    generated in the background after the first access.
+        # Honest failures: 410 source deleted, 502 fetch failed, 416 bad
+        # range, 404 degenerate item, 401/403 on auth.
+        _msg_resolve_cache: dict[tuple, tuple[float, object]] = {}
+
+        async def _resolved_message(origin_chat: int, origin_msg_id: int):
+            """Resolve (cache briefly) the source Message. Range-seeking
+            players fire several requests per video; caching the Message for
+            5 min avoids one get_messages RPC per 2 MB range. A stale
+            file_reference mid-transfer is still recovered by Telethon via
+            msg_data (same path as full downloads)."""
+            from app.core import media_cache
+            key = (origin_chat, origin_msg_id)
+            now = time.time()
+            hit = _msg_resolve_cache.get(key)
+            if hit is not None and now - hit[0] < 300:
+                return hit[1]
+            msg = await media_cache._resolve_message(tg_client, origin_chat,
+                                                     origin_msg_id)
+            if msg is not None:
+                if len(_msg_resolve_cache) > 256:
+                    _msg_resolve_cache.clear()
+                _msg_resolve_cache[key] = (now, msg)
+            return msg
+
         @app.get("/api/posts/{post_id}/media")
-        async def post_media(post_id: int, pos: int = Query(1, ge=1, le=10),
+        async def post_media(request: Request, post_id: int,
+                             pos: int = Query(1, ge=1, le=10),
                              exp: int = Query(0), ticket: str = Query(""),
                              x_init_data: str = Header(default="",
                                                        alias="X-Init-Data")):
             # Auth: valid initData runs the FULL gate (signature + freshness +
             # allow-list + grant — exactly auth_dep); a valid short-lived
             # ticket (issued to an authorized caller) is accepted instead so a
-            # native <video src> can stream. Neither -> 401, never public.
+            # native <video src> can stream, including its repeat Range
+            # requests within the TTL. Neither -> 401, never public.
             if not (exp and ticket and _ticket_ok(post_id, pos, exp, ticket)):
                 if not x_init_data:
                     raise HTTPException(status_code=401, detail="missing init data")
@@ -1170,30 +1249,18 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             item = next((it for it in p.items if it["pos"] == pos), None)
             if item is None:
                 raise HTTPException(status_code=404, detail="item not found")
-            # Videos: prefer the generated frame (no full download needed).
-            if p.kind == "video" and p.frame_path and pos == 1:
-                from fastapi.responses import FileResponse as _FRv
-                fp = _safe_under(frame_dir, Path(p.frame_path))
-                if fp is not None:
-                    return _FRv(str(fp), media_type="image/jpeg",
-                                headers=_media_headers())
             file_id = item.get("file_id")
             if not file_id:
                 raise HTTPException(status_code=404, detail="no real media for this item")
-            from pathlib import Path as _P
 
-            from fastapi.responses import FileResponse as _FR
+            from app.core import media_cache, media_stream
 
-            from app.core import media_cache
-            cache_dir = _P(frame_dir).parent / "media-cache" if frame_dir else None
-            if cache_dir is None:
-                raise HTTPException(status_code=503, detail="media cache unavailable")
+            # Resolve the source message THROUGH THE SOURCE MESSAGE (bare
+            # file_ids silently no-op in Telethon) -- typed failures.
             try:
-                path = await media_cache.get_or_download(
-                    tg_client, file_id, cache_dir,
-                    key=f"{post_id}-{pos}", media_type=item["media_type"],
-                    origin_chat=p.origin_chat,
-                    origin_msg_id=item.get("origin_msg_id") or p.origin_msg_id)
+                msg = await _resolved_message(
+                    p.origin_chat,
+                    item.get("origin_msg_id") or p.origin_msg_id)
             except media_cache.SourceGone as e:
                 log.warning("media 410 post=%s pos=%s: %s", post_id, pos, e)
                 raise HTTPException(status_code=410,
@@ -1202,17 +1269,118 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 log.warning("media 502 post=%s pos=%s: %s", post_id, pos, e)
                 raise HTTPException(status_code=502,
                                     detail="media download failed") from None
-            if path is None:
-                raise HTTPException(status_code=404, detail="media not downloadable")
-            # First successful full download of a single video: generate its
-            # card frame in the background (best-effort; failures are logged).
+
+            # First access to a single video (any path) generates its card
+            # frame in the background -- keeps the 3.11.x list-card behaviour
+            # without ever blocking playback.
             if (p.kind == "video" and p.grouped_id is None and pos == 1
                     and not p.frame_path and frame_dir is not None):
-                _schedule_frame_generation(post_id, path)
-            # 3.11.0: mark the served file as recently used for LRU eviction.
-            media_cache.touch(path)
-            mt = _sniff_media_type(path) or _fallback_media_type(item["media_type"])
-            return _FR(str(path), media_type=mt, headers=_media_headers())
+                _schedule_frame_generation(post_id)
+
+            _dc, size = media_stream._file_info(msg)
+            streamable = (str(item["media_type"])
+                          in ("video", "video_note", "animation", "document"))
+
+            if not (streamable and size):
+                # Photo / unknown size: the 3.11.1 bounded full-download +
+                # FileResponse path (unchanged, byte-identical behaviour).
+                from fastapi.responses import FileResponse as _FR
+                cache_dir = Path(frame_dir).parent / "media-cache" if frame_dir else None
+                if cache_dir is None:
+                    raise HTTPException(status_code=503, detail="media cache unavailable")
+                try:
+                    path = await media_cache.get_or_download(
+                        tg_client, file_id, cache_dir,
+                        key=f"{post_id}-{pos}", media_type=item["media_type"],
+                        origin_chat=p.origin_chat,
+                        origin_msg_id=item.get("origin_msg_id") or p.origin_msg_id)
+                except media_cache.SourceGone as e:
+                    log.warning("media 410 post=%s pos=%s: %s", post_id, pos, e)
+                    raise HTTPException(status_code=410,
+                                        detail="media source deleted") from None
+                except media_cache.DownloadFailed as e:
+                    log.warning("media 502 post=%s pos=%s: %s", post_id, pos, e)
+                    raise HTTPException(status_code=502,
+                                        detail="media download failed") from None
+                if path is None:
+                    raise HTTPException(status_code=404, detail="media not downloadable")
+                media_cache.touch(path)
+                mt = _sniff_media_type(path) or _fallback_media_type(item["media_type"])
+                return _FR(str(path), media_type=mt, headers=_media_headers())
+
+            # ---- TRUE STREAMING of the original Telegram file -------------
+            from fastapi.responses import Response as _Resp
+            from fastapi.responses import StreamingResponse as _Stream
+
+            mime = _mime_for(item)
+            base_headers = {
+                **_media_headers(),
+                "Accept-Ranges": "bytes",
+                "Content-Type": mime,
+            }
+            try:
+                rng = media_stream.parse_range(request.headers.get("range"),
+                                               int(size))
+            except media_stream.RangeNotSatisfiable:
+                log.info("media 416 post=%s pos=%s range=%r size=%s",
+                         post_id, pos, request.headers.get("range"), size)
+                return _Resp(status_code=416, headers={
+                    **base_headers, "Content-Range": f"bytes */{size}"})
+            if rng is None:
+                status, start, end = 200, 0, int(size) - 1
+            else:
+                status, start, end = 206, rng[0], rng[1]
+            headers = dict(base_headers)
+            headers["Content-Length"] = str(end - start + 1)
+            if status == 206:
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+            if request.method == "HEAD":
+                return _Resp(status_code=status, headers=headers)
+
+            t0 = time.perf_counter()
+            first = {"t": None}
+
+            async def _gen():
+                try:
+                    async for chunk in media_stream.telegram_range_stream(
+                            tg_client, msg, start=start, end=end,
+                            file_size=int(size),
+                            log_id=f"post={post_id} pos={pos} size={size}"):
+                        if first["t"] is None:
+                            first["t"] = time.perf_counter()
+                            log.info(
+                                "media STREAM first byte post=%s pos=%s "
+                                "size=%d range=%d-%d after %.0fms",
+                                post_id, pos, size, start, end,
+                                (first["t"] - t0) * 1000)
+                        yield chunk
+                except media_cache.SourceGone as e:
+                    log.warning("media stream source gone post=%s pos=%s: %s",
+                                post_id, pos, e)
+                except Exception as e:
+                    # already sent; stop the body, log, let the player resume
+                    # with a fresh Range request.
+                    log.warning("media stream aborted post=%s pos=%s: %s: %s",
+                                post_id, pos, type(e).__name__, e)
+                else:
+                    log.info("media stream COMPLETE post=%s pos=%s bytes=%d "
+                             "total=%.0fms first_byte=%.0fms",
+                             post_id, pos, end - start + 1,
+                             (time.perf_counter() - t0) * 1000,
+                             (first["t"] or time.perf_counter() - t0) * 1000)
+
+            return _Stream(_gen(), status_code=status, headers=headers)
+
+        # HEAD variant (probing without the body): identical auth/accounting,
+        # zero Telegram fetch (the request never reaches the streaming body).
+        @app.head("/api/posts/{post_id}/media", include_in_schema=False)
+        async def post_media_head(request: Request, post_id: int,
+                                 pos: int = Query(1, ge=1, le=10),
+                                 exp: int = Query(0), ticket: str = Query(""),
+                                 x_init_data: str = Header(default="",
+                                                           alias="X-Init-Data")):
+            return await post_media(request, post_id, pos, exp, ticket,
+                                    x_init_data)
 
         # -- 3.11.0: small JPEG thumbnail for list cards -----------------------
         # The 2026-12-12 freeze root cause: list cards fetched FULL-SIZE

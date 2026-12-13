@@ -255,7 +255,7 @@
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = 'Повторить';
-      btn.onclick = function (ev) { ev.stopPropagation(); mountVideoPlayer(v); };
+      btn.onclick = function (ev) { ev.stopPropagation(); v.dataset.tRetry = ''; mountVideoPlayer(v); };
       box.appendChild(btn);
     }
   }
@@ -266,6 +266,8 @@
     api('/api/posts/' + postId + '/media-ticket?pos=' + pos, 'POST')
       .then(function (t) {
         if (!t || !t.ticket) throw new Error('нет тикета');
+        v.dataset.t = t.ticket;     // 3.12.0: track the live ticket + expiry
+        v.dataset.texp = t.exp;
         v.src = mediaUrl(postId, pos) + '&exp=' + encodeURIComponent(t.exp) +
                 '&ticket=' + encodeURIComponent(t.ticket);
         v.load();
@@ -278,7 +280,22 @@
       v.onwaiting = function () { if (v.readyState < 3) _vstate(v, 'Загрузка видео…', false); };
       v.onplaying = function () { _vstate(v, '', false); };
       v.oncanplay = function () { _vstate(v, '', false); };
-      v.onerror = function () { _vstate(v, 'Не удалось загрузить видео', true); };
+      v.onerror = function () {
+        // 3.12.0: the player keeps firing ordinary Range requests with the
+        // ticket from setSrc; if that ticket has expired (a sheet open for
+        // ~the 15-minute TTL) it is reissued EXACTLY ONCE automatically, then
+        // the honest error state with a manual «Повторить» remains.
+        if (v.dataset.t && v.dataset.texp &&
+            Date.now() / 1000 > Number(v.dataset.texp) - 10 &&
+            !v.dataset.tRetry) {
+          v.dataset.tRetry = '1';
+          v.removeAttribute('src');
+          v.load();
+          mountVideoPlayer(v);
+          return;
+        }
+        _vstate(v, 'Не удалось загрузить видео', true);
+      };
       mountVideoPlayer(v);
     });
   }

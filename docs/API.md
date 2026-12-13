@@ -130,9 +130,9 @@ itself, which additionally accepts a short-lived ticket (below).
 
 | Method & path | Purpose |
 |---|---|
-| GET `/api/posts` | Captured post list (kind, caption, item count) |
+| GET `/api/posts` | Captured post list (kind, caption, item count). 3.12.0: `?q=` is a FULL partial-match search (normalized Unicode case-insensitive text in caption AND attached file names, PARTIAL post number «1623»→№41623, deterministic relevance ranking; see DATABASE.md «Search index») |
 | GET `/api/posts/{id}` | One post: items (`pos`, `media_type`, `file_name`, `file_size`), rendered caption, source, original link |
-| GET `/api/posts/{id}/media?pos=N` | Actual asset bytes for item position N (1–10). Auth: `X-Init-Data` header OR query `exp`+`ticket`. HTTP `Range` → `206`. Content-type is sniffed from magic bytes (Telegram "animations" are `video/mp4`, never `image/png`). A video post with a generated frame serves the frame JPEG instead. |
+| GET `/api/posts/{id}/media?pos=N` | Actual asset bytes for item position N (1–10). Auth: `X-Init-Data` header OR query `exp`+`ticket`. **3.12.0:** video/animation/video-note/document items are STREAMED straight from the original Telegram file via Telethon `iter_download` — only the requested `Range` slice is fetched, nothing is written to the media-cache, and the iterator is closed when the client disconnects. Full `200` (no Range) / `206` (Range) / `416` (unsatisfiable, `Content-Range: bytes */size`), `HEAD` supported (no body, no fetch). Content-type from the stored `file_name` extension, fallback by media type. Photos keep the 3.11.x bounded full-download path (magic-byte sniffed). The old "serve the generated frame JPEG instead of the video" shortcut is removed — `/media` always returns real file bytes (frames are a `/thumb` asset); a single video's card frame is still generated in the background after first access. |
 | POST `/api/posts/{id}/media-ticket?pos=N` | Issue a streaming ticket `{ "exp": <unix>, "ticket": "<32-hex>" }`: HMAC-SHA256 over `post:pos:exp`, key derived from the bot token (domain-separated), TTL 900 s, valid for exactly one `(post, pos)` pair. `503` when the ticket feature is disabled (no key configured). |
 | POST `/api/posts/{id}/regenerate-frame` | Re-run ffmpeg frame extraction for a video post (`502` when the source was deleted at Telegram) |
 | POST `/api/posts/{id}/delete` | Remove a captured post |
@@ -149,3 +149,17 @@ invalid auth, or no access grant when the gate is on.
 then streams `GET /api/posts/{id}/media?pos=N&exp=…&ticket=…` with HTTP
 Range. Tickets expire, are bound to one item, and never make the media
 public.
+
+**3.12.0 streaming contract (why first byte is fast now):** 3.11.x answered
+every media request with a FULL `download_media` into the local media-cache
+before the first byte — measured in production: a 6.29 MB cold video took
+**40.6 s to first byte**. 3.12.0 pulls only the requested Range from
+Telegram in 512 KB GetFile chunks (the same `iter_download` machinery full
+downloads use, incl. file-reference refresh via `msg_data` and CDN handling),
+so the first byte arrives after one chunk (~sub-second) and a closed/switched
+player aborts the Telegram transfer (iterator closed) instead of leaking a
+full background download. Full videos therefore no longer accumulate in the
+media-cache; the bounded 3.11.0 LRU cache (photos, frames) is unchanged.
+Multi-range `Range` headers are answered with the FIRST range (media players
+send single ranges); a mid-stream network failure truncates the body and the
+player resumes with a fresh Range request.

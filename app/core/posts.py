@@ -79,6 +79,34 @@ def _is_link(text: str) -> bool:
     return bool(re.search(r"https?://", t)) and len(t) < 512
 
 
+def norm_search_text(text: str | None) -> str:
+    """Unicode-aware normalization for search fields (3.12.0).
+
+    SQLite's ``lower()``/``LIKE`` case-folding is ASCII-only, so a Cyrillic
+    uppercase query ("СКИДЫВАЕ") never matched a lowercase caption. We store
+    normalized columns instead: Python ``str.lower()`` (full Unicode) plus
+    whitespace collapsing, so "  Word  " and "word" behave the same. Empty
+    and NULL inputs normalize to "" (never None -- the columns must be
+    plain strings so LIKE never sees NULL).
+    """
+    if not text:
+        return ""
+    return " ".join(str(text).lower().split())
+
+
+def normalize_query(q: str) -> str:
+    """Normalize a user search query the same way the indexed columns are
+    stored (lowercase + collapsed whitespace). Returns "" when nothing is
+    left to search for (whitespace-only input -> "no search")."""
+    return norm_search_text(q)
+
+
+def _file_names_of(items: list[dict]) -> str:
+    """Normalized, space-joined file names of a post's items (search field)."""
+    parts = [norm_search_text(it.get("file_name")) for it in items]
+    return " ".join(p for p in parts if p)
+
+
 def extract_media(message: Any) -> tuple[str | None, str | None, int | None]:
     """Extract Telegram download metadata from a message's media.
 
@@ -160,18 +188,22 @@ class PostStore:
         kind, media = classify(message)
         caption = getattr(message, "text", None)
         ts = time.time()
+        # 3.12.0: store the searchable (normalized) fields WITH the row so
+        # every write path keeps the search index consistent (no triggers).
+        file_id, file_name, file_size = extract_media(message)
         self.conn.execute(
             """INSERT OR IGNORE INTO posts
                (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
-                kind, media_type, caption, caption_mode, frame_source, ts)
-               VALUES (?,?,?,?,?,?,?,?,'keep','none',?)
+                kind, media_type, caption, caption_mode, frame_source, ts,
+                caption_l, file_names_l)
+               VALUES (?,?,?,?,?,?,?,?,'keep','none',?,?,?)
                ON CONFLICT(source_id, origin_msg_id) DO NOTHING""",
             (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
-             kind, media, caption, ts),
+             kind, media, caption, ts,
+             norm_search_text(caption), norm_search_text(file_name)),
         )
         # Store the real media metadata as a single item so the Mini App can
         # show the actual asset (thumbnail / file), not a decorative icon.
-        file_id, file_name, file_size = extract_media(message)
         self.conn.execute(
             """INSERT OR IGNORE INTO post_items
                (post_id, pos, origin_msg_id, media_type, file_id, file_name, file_size)
@@ -200,13 +232,19 @@ class PostStore:
         anchor_msg_id = int(getattr(msgs[0], "id", 0))
         caption = next((getattr(m, "text", None) for m in msgs if getattr(m, "text", None)), None)
         ts = time.time()
+        # 3.12.0: searchable fields (normalized caption + all item file names)
+        # are written together with the row.
+        item_names = _file_names_of(
+            [{"file_name": extract_media(m)[1]} for m in msgs])
         # Use a single album post keyed on the anchor message id.
         self.conn.execute(
             """INSERT OR IGNORE INTO posts
                (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
-                kind, media_type, caption, caption_mode, frame_source, ts)
-               VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?)""",
-            (source_id, account_id, origin_chat, anchor_msg_id, grouped_id, caption, ts),
+                kind, media_type, caption, caption_mode, frame_source, ts,
+                caption_l, file_names_l)
+               VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?,?,?)""",
+            (source_id, account_id, origin_chat, anchor_msg_id, grouped_id,
+             caption, ts, norm_search_text(caption), item_names),
         )
         post_id = int(self.conn.execute(
             "SELECT id FROM posts WHERE source_id=? AND origin_msg_id=?",
@@ -284,8 +322,18 @@ class PostStore:
     def _where_posts(self, *, source_id: int | None, kind: str | None,
                      q: str | None, include_deleted: bool = False):
         """Shared WHERE builder for list + count so the two can never diverge
-        (this is the 3.8.0/§8.1 fix: the count must respect the same filters
-        -- including the text/numeric `q` -- as the page it counts)."""
+        (this is the 3.8.0/\u00a78.1 fix: the count must respect the same filters
+        -- including the text/numeric `q` -- as the page it counts).
+
+        3.12.0 search semantics (full partial matching with ranking):
+        - text: normalized columns (``caption_l``, ``file_names_l``) -- Unicode
+          case-insensitive, whitespace-tolerant, no ASCII-only LIKE limitation;
+        - number: exact ``origin_msg_id``/``id`` (top rank) AND substring
+          ("8837" finds post №58837) -- the old code only did exact equality;
+        - returns ``(where, args, search)``; ``search`` is None or a dict with
+          the normalized query + numeric form so the ORDER BY ranks the same
+          rows the WHERE matched (list and count stay consistent by
+          construction)."""
         where: list[str] = []
         args: list = []
         if not include_deleted:
@@ -294,34 +342,72 @@ class PostStore:
             where.append("p.source_id=?"); args.append(source_id)
         if kind:
             where.append("p.kind=?"); args.append(kind)
+        search = None
         if q:
-            # Numeric q also matches the original Telegram message id; a text
-            # q only searches the caption. The origin_msg_id placeholder is
-            # added (and its arg bound) only for the numeric case so the bound
-            # parameter count always matches the placeholders.
-            if q.lstrip("-").isdigit():
-                where.append("(p.caption LIKE ? OR p.origin_msg_id = ?)")
-                args.append(f"%{q}%"); args.append(int(q))
-            else:
-                where.append("p.caption LIKE ?"); args.append(f"%{q}%")
-        return where, args
+            qn = normalize_query(q)
+            if qn:
+                num = None
+                if qn.lstrip("-").isdigit():
+                    num = int(qn.lstrip("-"))
+                    where.append(
+                        "(p.caption_l LIKE ? OR p.file_names_l LIKE ?"
+                        " OR CAST(p.origin_msg_id AS TEXT) LIKE ?)")
+                    args += [f"%{qn}%", f"%{qn}%", f"%{num}%"]
+                else:
+                    where.append(
+                        "(p.caption_l LIKE ? OR p.file_names_l LIKE ?)")
+                    args += [f"%{qn}%", f"%{qn}%"]
+                search = {"qn": qn, "num": num}
+        return where, args, search
+
+    @staticmethod
+    def _search_order(search: dict | None) -> tuple[str, list]:
+        """Deterministic relevance ranking for a non-None search (3.12.0).
+
+        Tier 0 exact id  <  1 exact caption  <  2 caption prefix  <
+        3 caption substring  <  4 filename prefix  <  5 filename substring
+        <  6 number substring  (partial post number without a text match).
+        Ties are broken by (ts DESC, id DESC) -- stable and reproducible.
+        A plain text hit can never outrank an exact post number (tier order)."""
+        if not search:
+            return "p.ts DESC", []
+        parts: list[str] = []
+        bind: list = []
+        num = search.get("num")
+        qn = search["qn"]
+        if num is not None:
+            parts.append("WHEN p.origin_msg_id = ? OR p.id = ? THEN 0")
+            bind += [num, num]
+        parts.append("WHEN p.caption_l = ? THEN 1"); bind.append(qn)
+        parts.append("WHEN p.caption_l LIKE ? || '%' THEN 2"); bind.append(qn)
+        parts.append("WHEN p.caption_l LIKE ? THEN 3"); bind.append(f"%{qn}%")
+        parts.append("WHEN p.file_names_l LIKE ? || '%' THEN 4"); bind.append(qn)
+        parts.append("WHEN p.file_names_l LIKE ? THEN 5"); bind.append(f"%{qn}%")
+        if num is not None:
+            parts.append("WHEN CAST(p.origin_msg_id AS TEXT) LIKE ? THEN 6")
+            bind.append(f"%{num}%")
+        parts.append("ELSE 7 END, p.ts DESC, p.id DESC")
+        return "CASE " + " ".join(parts), bind
 
     def list_posts(self, *, source_id: int | None = None, kind: str | None = None,
                    q: str | None = None, limit: int = 100, offset: int = 0,
                    include_deleted: bool = False) -> list[Post]:
         """List posts; ``source_id=None`` -> the GLOBAL catalog (FR-09
-        'Previous Posts'). New-first (ts DESC)."""
-        where, args = self._where_posts(source_id=source_id, kind=kind, q=q,
-                                        include_deleted=include_deleted)
+        'Previous Posts'). New-first (ts DESC); with a search query the
+        deterministic relevance order (see ``_search_order``) is used."""
+        where, args, search = self._where_posts(
+            source_id=source_id, kind=kind, q=q, include_deleted=include_deleted)
+        order_sql, order_args = self._search_order(search)
         sql = ("SELECT p.* FROM posts p WHERE " + " AND ".join(where) +
-               " ORDER BY p.ts DESC LIMIT ? OFFSET ?")
-        args += [limit, offset]
+               " ORDER BY " + order_sql + " LIMIT ? OFFSET ?")
+        args += order_args + [limit, offset]
         rows = self.conn.execute(sql, args).fetchall()
         return self._hydrate_many(rows)
 
     def count_posts(self, *, source_id: int | None = None, kind: str | None = None,
                     q: str | None = None) -> int:
-        where, args = self._where_posts(source_id=source_id, kind=kind, q=q)
+        where, args, _search = self._where_posts(
+            source_id=source_id, kind=kind, q=q)
         return int(self.conn.execute(
             "SELECT COUNT(*) FROM posts p WHERE " + " AND ".join(where), args).fetchone()[0])
 
@@ -340,9 +426,12 @@ class PostStore:
     # -- mutate ------------------------------------------------------------
     def set_caption(self, post_id: int, *, caption: str, mode: str,
                     template: str | None = None) -> Post:
+        # 3.12.0: the normalized search column follows the caption on every
+        # edit, so the index can never drift from the displayed text.
         self.conn.execute(
-            """UPDATE posts SET caption=?, caption_mode=?, caption_template=?
-               WHERE id=?""", (caption, mode, template, post_id),
+            """UPDATE posts SET caption=?, caption_mode=?, caption_template=?,
+               caption_l=? WHERE id=?""",
+            (caption, mode, template, norm_search_text(caption), post_id),
         )
         self.conn.commit()
         p = self.get(post_id)

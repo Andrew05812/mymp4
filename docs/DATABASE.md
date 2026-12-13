@@ -63,8 +63,46 @@ operations.
 On startup `Database` reads `schema_version` and applies missing migrations
 transactionally. v1->v2 renames `channels` to `sources`; v3 adds `archived`;
 v4 adds the reliability tables; v5 adds monitoring indexes; v6 adds `operation_id` and
-`delivered_msg_id` for the delivery state machine. Re-running is a no-op. Before a destructive change take a consistent SQLite backup (see
-below) and test on a copy.
+`delivered_msg_id` for the delivery state machine; v7 adds the content-management
+layer (`posts`, `post_items`, `access`, `accounts`); v8 adds media metadata columns
+and multi-account lifecycle; v9 adds the allow-list (`allowed_users`); v10 adds Topics
+(`topics` table, `routing_mode`, `queue.delivered_dests`); v11 adds the `allow_text`
+policy field; **v12 (3.12.0) adds the search columns** `posts.caption_l` and
+`posts.file_names_l` (normalized, backfilled -- see below). Re-running is a no-op.
+Before a destructive change take a consistent SQLite backup (see below) and test
+on a copy.
+
+### Search index (v12, 3.12.0)
+
+Full partial-match search is served by two normalized TEXT columns on `posts`,
+maintained by the application on every write (no triggers, no FTS):
+
+- `caption_l` — `" ".join(caption.lower().split())` (Python `str.lower`,
+  Unicode-aware; SQLite's `lower()`/`LIKE` case-folding is ASCII-only, which is
+  exactly why the 3.11.x `LIKE` missed Cyrillic UPPERCASE queries);
+- `file_names_l` — the same normalization applied to the space-joined
+  `post_items.file_name` list (attached-file names became searchable).
+
+Query semantics (`PostStore._where_posts` + `PostStore._search_order`):
+
+- text `q` → `caption_l LIKE %q% OR file_names_l LIKE %q%` (normalized, so
+  case- and whitespace-tolerant, mid-word fragments included);
+- numeric `q` → the text match PLUS `CAST(origin_msg_id AS TEXT) LIKE %q%`
+  (a PARTIAL post number matches: «1623» finds №41623);
+- deterministic ranking: exact id (0) < exact caption (1) < caption prefix
+  (2) < caption substring (3) < filename prefix (4) < filename substring (5)
+  < number substring (6), tie-broken by `ts DESC, id DESC`. `count_posts` and
+  `list_posts` share the same WHERE builder, so the count always equals the
+  page it counts (the §8.1 invariant, extended to the new semantics).
+
+Scale note: at the current scale (hundreds of posts, single-digit ms LIKE
+scans) an FTS5 index is intentionally NOT used — FTS5 unicode61 cannot match
+mid-word fragments and its trigram tokenization requires ≥3-character queries,
+both of which the product requires. Revisit at 50k+ posts.
+
+Rollback: both columns are additive — `ALTER TABLE posts DROP COLUMN caption_l;
+ALTER TABLE posts DROP COLUMN file_names_l` reverts to pre-3.12.0 search (the
+v11 code searched raw captions and ignores these columns); no data is lost.
 
 ## Backup / restore
 

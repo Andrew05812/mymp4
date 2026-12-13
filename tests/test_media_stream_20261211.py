@@ -366,7 +366,10 @@ def test_ticket_endpoint_without_key_is_503(env_nokey):
 
 
 # ----------------------------------------------------------------------- frames
-def test_frame_branch_serves_jpeg_without_download(env, tmp_path):
+def test_frame_no_longer_replaces_video_media(env, tmp_path):
+    """3.12.0: the 3.11.x 'frame JPEG instead of the video' shortcut is gone.
+    /media always returns the REAL file bytes (a <video> pointed at a JPEG
+    cannot play); the generated frame is a card asset served by /thumb."""
     posts = env["posts"]
     p = _seed(posts)
     frame = tmp_path / "frames" / f"frame-{p.id}.jpg"
@@ -374,9 +377,13 @@ def test_frame_branch_serves_jpeg_without_download(env, tmp_path):
     posts.set_frame(p.id, str(frame), source="auto")
     r = env["client"].get(f"/api/posts/{p.id}/media?pos=1", headers=H())
     assert r.status_code == 200
-    assert r.headers["content-type"] == "image/jpeg"
-    assert r.content == JPEG  # the frame, not the video
-    assert env["tg"].downloads == 0  # frame -> zero download traffic
+    assert r.headers["content-type"] == "video/mp4"  # the video, not the frame
+    assert env["tg"].downloads == 1  # real media was fetched (legacy path)
+    # ...while the CARD thumbnail still serves the generated frame JPEG.
+    t = env["client"].get(f"/api/posts/{p.id}/thumb?pos=1", headers=H())
+    assert t.status_code == 200
+    assert t.headers["content-type"] == "image/jpeg"
+    assert t.content == JPEG
 
 
 def test_regenerate_frame_real_path(env, monkeypatch):
@@ -411,8 +418,10 @@ def test_regenerate_frame_deleted_source(env, monkeypatch):
 
 
 def test_background_frame_after_first_video(env, monkeypatch):
-    """First video download schedules ffmpeg frame generation in the
-    background; afterwards pos=1 serves the frame JPEG (card preview)."""
+    """First access to a single video schedules ffmpeg frame generation in
+    the background (3.12.0: the generator fetches the full file through the
+    bounded cache itself, since media are streamed). /media keeps serving
+    the real video; the frame appears on /thumb afterwards."""
     posts = env["posts"]
     p = _seed(posts)
     calls = []
@@ -431,9 +440,16 @@ def test_background_frame_after_first_video(env, monkeypatch):
         time.sleep(0.05)
     assert calls == [p.id]
     assert posts.get(p.id).frame_path is not None
+    # /media STILL serves the real video (never the frame JPEG)...
     r = env["client"].get(f"/api/posts/{p.id}/media?pos=1", headers=H())
-    assert r.headers["content-type"] == "image/jpeg"
-    assert r.content == JPEG
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "video/mp4"
+    assert r.content == MP4
+    # ...and the generated frame now serves the card thumbnail.
+    t = env["client"].get(f"/api/posts/{p.id}/thumb?pos=1", headers=H())
+    assert t.status_code == 200
+    assert t.headers["content-type"] == "image/jpeg"
+    assert t.content == JPEG
 
 
 # ------------------------------------------------------------------ content types

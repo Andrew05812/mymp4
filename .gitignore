@@ -103,3 +103,22 @@ p2_xiface_local.json
 .e2e391/
 .e2e392/
 .qa390/
+
+# QA scratch (3.10.x / 3.11.x / 3.12.0 runs) — evidence lives in docs/qa/
+.qa3100/
+.qa3100.log
+.qa3101/
+.qa3101.log
+.qa3101c/
+.qa3101d/
+.qa3101_fixture.log
+.qa390-audit/
+.e2e393/
+.e2e_playback/
+.e2e3120/
+.qa3120/
+.linux_regress.log
+.linux_regress_*.log
+.win3101*.log
+qa-artifacts/
+nul
