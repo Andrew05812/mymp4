@@ -236,33 +236,70 @@ class PostStore:
         # are written together with the row.
         item_names = _file_names_of(
             [{"file_name": extract_media(m)[1]} for m in msgs])
-        # Use a single album post keyed on the anchor message id.
-        self.conn.execute(
-            """INSERT OR IGNORE INTO posts
-               (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
-                kind, media_type, caption, caption_mode, frame_source, ts,
-                caption_l, file_names_l)
-               VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?,?,?)""",
-            (source_id, account_id, origin_chat, anchor_msg_id, grouped_id,
-             caption, ts, norm_search_text(caption), item_names),
-        )
-        post_id = int(self.conn.execute(
-            "SELECT id FROM posts WHERE source_id=? AND origin_msg_id=?",
-            (source_id, anchor_msg_id)).fetchone()[0])
-        # Replace members idempotently so re-capture is stable.
-        self.conn.execute("DELETE FROM post_items WHERE post_id=?", (post_id,))
-        for pos, m in enumerate(msgs, start=1):
+        # 3.13.0 T3.1: one album post PER GROUP, keyed canonically.
+        # A later flush can be PARTIAL (a late sibling after the settling
+        # window opens a new buffer) and its first message may not be the
+        # first-seen anchor. Keying the post on "this batch's first message"
+        # fragmented the album into several one-item posts. So: if an album
+        # post for this (source, group) already exists, it is canonical —
+        # merge into it and keep its row (anchor, caption, ts). Otherwise
+        # create the post with this batch's anchor.
+        existing = self.conn.execute(
+            """SELECT id FROM posts WHERE source_id=? AND grouped_id=?
+               AND kind='album' ORDER BY origin_msg_id LIMIT 1""",
+            (source_id, grouped_id)).fetchone()
+        if existing is not None:
+            post_id = int(existing[0])
+        else:
+            self.conn.execute(
+                """INSERT OR IGNORE INTO posts
+                   (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
+                    kind, media_type, caption, caption_mode, frame_source, ts,
+                    caption_l, file_names_l)
+                   VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?,?,?)""",
+                (source_id, account_id, origin_chat, anchor_msg_id, grouped_id,
+                 caption, ts, norm_search_text(caption), item_names),
+            )
+            post_id = int(self.conn.execute(
+                "SELECT id FROM posts WHERE source_id=? AND origin_msg_id=?",
+                (source_id, anchor_msg_id)).fetchone()[0])
+        # MERGE members, do not DELETE + reinsert (a partial flush must not
+        # wipe the already-captured elements — silent data loss). Existing
+        # rows are kept (metadata refreshed in place), new ones inserted, then
+        # all positions are renumbered contiguously in ascending message-id
+        # order.
+        for m in msgs:
             _k, mtype = classify(m)
             file_id, file_name, file_size = extract_media(m)
             self.conn.execute(
-                """INSERT OR IGNORE INTO post_items
+                """INSERT INTO post_items
                    (post_id, pos, origin_msg_id, media_type, file_id, file_name, file_size)
-                   VALUES (?,?,?,?,?,?,?)""",
-                (post_id, pos, int(getattr(m, "id", 0)), mtype,
+                   VALUES (?,0,?,?,?,?,?)
+                   ON CONFLICT(post_id, origin_msg_id) DO UPDATE SET
+                     media_type=excluded.media_type,
+                     file_id=excluded.file_id,
+                     file_name=excluded.file_name,
+                     file_size=excluded.file_size""",
+                (post_id, int(getattr(m, "id", 0)), mtype,
                  file_id, file_name, file_size),
             )
+        self.conn.execute(
+            """UPDATE post_items SET pos = (
+                   SELECT COUNT(*) FROM post_items p2
+                   WHERE p2.post_id = post_items.post_id
+                     AND p2.origin_msg_id <= post_items.origin_msg_id)
+               WHERE post_id = ?""", (post_id,))
+        # Refresh the searchable file-name index with the MERGED item set —
+        # the posts insert above is INSERT OR IGNORE, so without this a later
+        # (partial) flush would leave the late items' names out of search.
+        all_names = [{"file_name": r[0]} for r in self.conn.execute(
+            "SELECT file_name FROM post_items WHERE post_id=? "
+            "ORDER BY origin_msg_id", (post_id,))]
+        self.conn.execute(
+            "UPDATE posts SET file_names_l=? WHERE id=?",
+            (_file_names_of(all_names), post_id))
         self.conn.commit()
-        return self._row(source_id, anchor_msg_id)
+        return self.get(post_id)
 
     # -- read --------------------------------------------------------------
     def _row(self, source_id: int, origin_msg_id: int) -> Post:

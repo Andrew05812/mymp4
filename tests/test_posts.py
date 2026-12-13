@@ -290,3 +290,61 @@ def test_count_matches_kind_and_q_combined(store):
     assert store.count_posts(source_id=1, kind=KIND_VIDEO, q="alpha") == 1
     assert len(store.list_posts(source_id=1, kind=KIND_VIDEO, q="alpha")) == 1
     assert store.count_posts(source_id=1, kind=KIND_VIDEO, q="zzz") == 0
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T3.1: album capture is MERGE, not REPLACE. A flush can legitimately
+# be PARTIAL (a sibling arriving after the settling window opens a NEW buffer
+# that flushes with just the late item) — replacing the item set with that
+# batch wiped the already-captured elements (silent data loss).
+# ---------------------------------------------------------------------------
+
+def test_album_late_partial_flush_keeps_existing(store):
+    store.capture_album(source_id=1, origin_chat=-1, grouped_id="g9",
+                        messages=[FakeMsg(id_=1, photo=1),
+                                  FakeMsg(id_=2, photo=1),
+                                  FakeMsg(id_=3, photo=1)])
+    a = store.capture_album(source_id=1, origin_chat=-1, grouped_id="g9",
+                            messages=[FakeMsg(id_=4, photo=1)])
+    assert [it["origin_msg_id"] for it in a.items] == [1, 2, 3, 4]
+    assert [it["pos"] for it in a.items] == [1, 2, 3, 4]
+
+
+def test_album_late_partial_flush_keeps_caption(store):
+    """A late item without text must not blank the album's caption."""
+    store.capture_album(source_id=1, origin_chat=-1, grouped_id="g9c",
+                        messages=[FakeMsg(id_=1, photo=1, text="album cap")])
+    a = store.capture_album(source_id=1, origin_chat=-1, grouped_id="g9c",
+                            messages=[FakeMsg(id_=2, photo=1)])
+    assert a.caption == "album cap"
+    assert len(a.items) == 2
+
+
+def test_album_recapture_refreshes_existing_metadata(store):
+    """An element re-captured in a later batch gets its metadata refreshed
+    in place (no duplicate row)."""
+    store.capture_album(source_id=1, origin_chat=-1, grouped_id="g10",
+                        messages=[FakeMsg(id_=1, photo=1, text="a")])
+    a = store.capture_album(source_id=1, origin_chat=-1, grouped_id="g10",
+                            messages=[FakeMsg(id_=1, video=1, text="b")])
+    assert len(a.items) == 1
+    assert a.items[0]["media_type"] == "video"
+
+
+def test_album_late_item_name_enters_search_index(store):
+    """3.13.0 T3.1: a late item's file name must be searchable (the
+    file_names_l index is refreshed with the merged item set)."""
+    class _Doc:
+        def __init__(self, name):
+            self.file_name = name
+            self.file_id = "f"
+            self.file_size = 10
+
+    m1 = FakeMsg(id_=1, photo=1, text="a")
+    m2 = FakeMsg(id_=2, document=_Doc("uniquefile9.bin"), text="b")
+    store.capture_album(source_id=1, origin_chat=-1, grouped_id="g11",
+                        messages=[m1])
+    store.capture_album(source_id=1, origin_chat=-1, grouped_id="g11",
+                        messages=[m2])
+    hits = store.list_for_source(1, q="uniquefile9")
+    assert len(hits) == 1
