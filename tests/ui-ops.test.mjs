@@ -306,3 +306,17 @@ test('topic form uses the server caption-mode lexicon (3.13.0 T1.2)', () => {
   assert.match(html, /Заменить/);
   assert.match(html, /Удалить подпись/);
 });
+
+// 3.13.0 T2.4: bulk queue deletion UI — checkboxes on deletable rows + the
+// "Удалить выбранные" button wired to POST /api/queue/delete.
+test('T2.4: queue rows render selection checkboxes and a bulk-delete button', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-ops.js', 'utf8');
+  assert.match(src, /data-qsel=/, 'rows expose a selection checkbox');
+  assert.match(src, /data-qbulkdel/, 'the bulk-delete button exists');
+  assert.ok(src.includes("/api/queue/delete"), 'bulk delete hits the existing endpoint');
+  assert.match(src, /refused/, 'refused (risky) ids are handled, not lost');
+  // non-deletable rows (processing/sending) must NOT get a checkbox:
+  const fn = src.match(/function tgvQueueRow\(t\) \{[\s\S]*?\n\}/)[0];
+  assert.match(fn, /var check = deletable/, 'checkbox only for deletable rows');
+});

@@ -276,6 +276,10 @@ function tgvQueueRow(t) {
   // send. The risky ones (processing/sending/delivery_unknown) need force.
   var deletable = status !== 'processing' && status !== 'sending';
   var risky = status === 'processing' || status === 'sending' || status === 'delivery_unknown';
+  // 3.13.0 T2.4: bulk selection checkbox (only for deletable rows).
+  var check = deletable
+    ? '<label class="qsel" title="Выбрать для удаления"><input type="checkbox" data-qsel="' + t.id + '"></label>'
+    : '';
   var act = '';
   if (retryable) {
     act += '<button type="button" class="ghost" data-retry="' + t.id + '">Повторить</button>';
@@ -297,6 +301,7 @@ function tgvQueueRow(t) {
     : '';
   return '<article class="qrow" data-testid="queue-row">' +
     '<div class="qtop">' +
+    check +
     '<span class="qid">#' + tgvEsc(t.id) + '</span>' +
     '<span class="pill ' + tgvQueueTone(status) + '" title="' + tgvEsc(status) + '">' +
     tgvEsc(tgvQueueLabel(status)) + '</span></div>' +
@@ -331,6 +336,7 @@ function tgvRenderQueue(d) {
       ? '<button type="button" class="ghost" data-qretryall>Повторить ошибки (' +
         ((c.dead_letter || 0) + (c.failed || 0)) + ')</button>'
       : '') +
+    '<button type="button" class="ghost" data-qbulkdel style="display:none">Удалить выбранные</button>' +
     '</div>';
   document.getElementById('ops-queue').innerHTML =
     tgvPaneHead('queue', 'Очередь') + state + stats + actions + rows;
@@ -1401,6 +1407,52 @@ document.addEventListener('click', function (ev) {
     };
     doDelete(false);
     return;
+  }
+
+  // 3.13.0 T2.4: bulk delete of the checked queue rows — one
+  // POST /api/queue/delete (safe/risky semantics preserved: the server
+  // refuses the risky ids and the client asks for force explicitly).
+  var bulkBtn = ev.target.closest('[data-qbulkdel]');
+  if (bulkBtn) {
+    var ids = Array.prototype.slice.call(
+      document.querySelectorAll('#ops-queue [data-qsel]:checked'))
+      .map(function (b) { return Number(b.dataset.qsel); })
+      .filter(Boolean);
+    if (!ids.length) { tgvToast('Сначала отметьте задачи галочками', 'error'); return; }
+    tgvConfirm('Удалить ' + ids.length + ' задач(и) из очереди? Удалённые задачи не будут отправлены; история сохранится.',
+               'Удаление выбранных').then(function (ok) {
+      if (!ok) return;
+      api('/api/queue/delete', 'POST', { ids: ids }).then(function (r) {
+        var refused = (r && r.refused) ? r.refused : [];
+        var results = (r && r.results) ? r.results : [];
+        var okN = results.filter(function (x) { return x.status === 'deleted'; }).length;
+        if (refused.length) {
+          // risky rows need force — ask once, then retry only the refused.
+          tgvConfirm('Есть задачи в активном/неуверенном состоянии (' + refused.length + '). Удалить их принудительно?',
+                     'Принудительное удаление').then(function (ok2) {
+            if (!ok2) return;
+            api('/api/queue/delete', 'POST', {
+              ids: refused.map(function (x) { return x.id; }), force: true
+            }).then(function () { tgvLoad('queue'); })
+              .catch(function (e2) { tgvToast('Ошибка: ' + e2.message, 'error'); });
+          });
+        }
+        tgvToast('Удалено: ' + okN);
+        tgvLoad('queue');
+      }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    });
+    return;
+  }
+
+  // 3.13.0 T2.4: show/hide the bulk-delete button with the selection.
+  var sel = ev.target.closest('[data-qsel]');
+  if (sel) {
+    var box = document.querySelector('#ops-queue [data-qbulkdel]');
+    if (box) {
+      var n = document.querySelectorAll('#ops-queue [data-qsel]:checked').length;
+      box.style.display = n ? '' : 'none';
+      box.textContent = 'Удалить выбранные (' + n + ')';
+    }
   }
 
   var mint = ev.target.closest('[data-backupcreate]');

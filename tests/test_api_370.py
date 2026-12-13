@@ -837,3 +837,80 @@ def test_regen_frame_parallel_guard(env, monkeypatch):
     # after completion a fresh regeneration is allowed again
     third = c.post(url, headers=H())
     assert third.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T1.4: /api/rules/preview uses REAL dates (no more 12.05.2026 hardcode).
+# ---------------------------------------------------------------------------
+
+def test_rules_preview_real_dates(env):
+    """{date}/{time} come from the caller (route-preview passes post.ts);
+    the default is the REAL current time — never the fake 12.05.2026."""
+    import time
+    r = env["client"].post("/api/rules/preview", headers=H(), json={
+        "caption_mode": "replace",
+        "caption_template": "{date} {time}",
+        "original": "x"})
+    assert r.status_code == 200
+    assert "12.05.2026" not in r.json()["preview"]
+    today = time.strftime("%d.%m.%Y")
+    assert today in r.json()["preview"]
+
+    r2 = env["client"].post("/api/rules/preview", headers=H(), json={
+        "caption_mode": "replace", "caption_template": "{date}",
+        "original": "x", "date": "01.02.2030"})
+    assert r2.json()["preview"] == "01.02.2030"
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T10.3: post deletion is honest about its active queue tasks.
+# ---------------------------------------------------------------------------
+
+def test_post_delete_with_active_queue_tasks(env):
+    """GET /api/posts/{id}/queue-tasks lists the post's active tasks; the
+    delete with cancel_tasks=True cancels the pending/retry_wait ones and
+    reports the count (the UI's 'отменить задачи и удалить')."""
+    posts = env["posts"]
+    q = env["queue"]
+
+    class Media:
+        id = "AQADx"
+        size = 10
+
+    class M:
+        video = Media()
+        photo = None
+        gif = False
+        video_note = None
+        document = None
+        animation = None
+        text = ""
+    p = posts.capture_single(source_id=100, origin_chat=-1000,
+                             origin_msg_id=7770, message=M())
+    t1 = q.enqueue(source_id=100, tg_msg_id=7770, post_id=p.id)[0]
+    t2 = q.enqueue(source_id=100, tg_msg_id=7771, post_id=p.id)[0]
+    env["conn"].execute(
+        "UPDATE queue SET status=? WHERE id=?", ("retry_wait", t2))
+    env["conn"].commit()
+
+    c = env["client"]
+    r = c.get(f"/api/posts/{p.id}/queue-tasks", headers=H())
+    assert r.status_code == 200
+    ids = sorted(t["id"] for t in r.json()["items"])
+    assert ids == sorted([t1, t2])
+
+    # the old client shape (POST with no body) still works
+    r2 = c.post(f"/api/posts/{p.id}/delete", headers=H(), json={})
+    assert r2.status_code == 200
+    assert r2.json()["cancelled_tasks"] == 0
+    # and the explicit form cancels BOTH pending and retry_wait
+    p2 = posts.capture_single(source_id=100, origin_chat=-1000,
+                              origin_msg_id=7772, message=M())
+    q.enqueue(source_id=100, tg_msg_id=7773, post_id=p2.id)
+    r3 = c.post(f"/api/posts/{p2.id}/delete", headers=H(),
+                json={"cancel_tasks": True})
+    assert r3.status_code == 200
+    assert r3.json()["cancelled_tasks"] == 1
+    row = env["conn"].execute(
+        "SELECT status FROM queue WHERE post_id=?", (p2.id,)).fetchone()
+    assert row["status"] == "cancelled"

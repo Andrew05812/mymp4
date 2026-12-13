@@ -447,10 +447,12 @@ class Queue:
                 "total": processing + sending}
 
     def list(self, *, status: str | None = None, limit: int = 50,
-             offset: int = 0) -> list[dict]:
+             offset: int = 0, post_id: int | None = None) -> list[dict]:
         where, params = ["deleted_at IS NULL"], []
         if status:
             where.append("status=?"); params.append(status)
+        if post_id is not None:
+            where.append("post_id=?"); params.append(int(post_id))
         sql = "SELECT * FROM queue"
         if where:
             sql += " WHERE " + " AND ".join(where)

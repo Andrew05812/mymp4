@@ -341,6 +341,14 @@
       .catch(function (e) { toast('Ошибка: ' + e.message, 'error'); byId('postsList').innerHTML = '<div style="padding:16px;color:var(--hint)">' + esc(e.message) + '</div>'; });
   }
 
+  // 3.13.0 T10.2 (FR-07): refresh WHATEVER catalog view is open. The old
+  // code only refreshed when a source filter was active, so edits made from
+  // the "Все посты" tab silently stayed stale until the next navigation.
+  function refreshCatalog() {
+    if (state.sourceId) refreshPosts();
+    if (allPostsTabActive()) loadAllPostsData(0, false);
+  }
+
   function postThumb(p) {
     // Prefer a REAL asset (photo/document/animation thumbnail, or the video
     // frame). Fall back to the content-type icon only when there is no real
@@ -500,7 +508,37 @@
       else if (act === 'edit') openEditor(postId);
       else if (act === 'send') { state.selected = new Set([postId]); openForward(); }
       else if (act === 'open') { api('/api/posts/' + postId).then(function (d) { if (d.link && d.link.url) window.open(d.link.url, '_blank'); else toast('Ссылка недоступна', 'error'); }); }
-      else if (act === 'delete') { if (confirm('Удалить пост?')) api('/api/posts/' + postId + '/delete', 'POST').then(function () { toast('Пост удалён'); refreshPosts(); }).catch(function (e) { toast(e.message, 'error'); }); }
+      else if (act === 'delete') {
+        // 3.13.0 T10.3 (FR-07): honest deletion flow — first check the queue:
+        // active tasks for this post would fail after the row is gone, so the
+        // operator explicitly decides (cancel the tasks too, or keep them and
+        // refuse the delete). The confirm text names exactly what happens.
+        api('/api/posts/' + postId + '/queue-tasks', 'GET').then(function (qt) {
+          var active = ((qt && qt.items) || []).filter(function (t) {
+            return t.status === 'pending' || t.status === 'processing' ||
+                   t.status === 'sending' || t.status === 'retry_wait';
+          });
+          if (active.length) {
+            var ids = active.map(function (t) { return t.id; }).join(', ');
+            if (!confirm('У поста #' + postId + ' есть активные задачи в очереди (' +
+              active.length + ', #' + ids + '). Они останутся без поста и будут ошибаться.\n\nOK — отменить задачи и удалить пост; Отмена — не удалять.')) return;
+            api('/api/posts/' + postId + '/delete', 'POST', { cancel_tasks: true })
+              .then(function () { toast('Пост удалён, ' + active.length + ' задач отменено'); refreshCatalog(); })
+              .catch(function (e) { toast(e.message, 'error'); });
+            return;
+          }
+          if (!confirm('Удалить пост #' + postId + '? Пост исчезнет из каталога (отправка уже доставленных копий не откатывается, история остаётся).')) return;
+          api('/api/posts/' + postId + '/delete', 'POST')
+            .then(function () { toast('Пост удалён'); refreshCatalog(); })
+            .catch(function (e) { toast(e.message, 'error'); });
+        }).catch(function () {
+          // queue check unavailable -> fall back to the plain delete
+          if (!confirm('Удалить пост #' + postId + '?')) return;
+          api('/api/posts/' + postId + '/delete', 'POST')
+            .then(function () { toast('Пост удалён'); refreshCatalog(); })
+            .catch(function (e) { toast(e.message, 'error'); });
+        });
+      }
     });
   }
 
@@ -639,7 +677,7 @@
           body = { caption: textarea.value, mode: 'replace', template: null };
         }
         api('/api/posts/' + d.id + '/caption', 'PUT', body)
-          .then(function () { toast('Сохранено'); closeEditor(); if (state.sourceId) refreshPosts(); })
+          .then(function () { toast('Сохранено'); closeEditor(); refreshCatalog(); })
           .catch(function (e) { toast(e.message, 'error'); });
       };
       byId('edCancel').onclick = closeEditor;
@@ -648,7 +686,7 @@
       byId('edRules').onclick = function () {
         api('/api/posts/' + d.id + '/caption', 'PUT',
             { caption: original, mode: 'keep', template: null, reset_to_rules: true })
-          .then(function () { toast('Описание снова по правилам'); closeEditor(); if (state.sourceId) refreshPosts(); })
+          .then(function () { toast('Описание снова по правилам'); closeEditor(); refreshCatalog(); })
           .catch(function (e) { toast(e.message, 'error'); });
       };
       sheet.querySelector('[data-close]').onclick = closeEditor;

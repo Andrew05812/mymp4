@@ -562,14 +562,24 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         source_title: str = ""
         source_username: str = ""
         category: str = ""
+        # 3.13.0 T1.4: {date}/{time} were HARDCODED to a fake 12.05.2026/10:30
+        # in the preview — a preview that lies. Now the caller may pass real
+        # values (route-preview passes the post's ts); the default is the real
+        # current time, which is what a send happening "now" would carry.
+        date: str | None = None
+        time: str | None = None
 
     @app.post("/api/rules/preview", dependencies=[Depends(auth_dep)])
     def preview(p: PreviewIn = Body(...)):
         cfg = rulesmod.RuleConfig(caption_mode=p.caption_mode,
                                   caption_template=p.caption_template)
+        import time as _time
+        _now = _time.localtime()
         vars_ = rulesmod.caption_vars(
             source_title=p.source_title, source_username=p.source_username,
-            date="12.05.2026", time="10:30", original_caption=p.original,
+            date=p.date or _time.strftime("%d.%m.%Y", _now),
+            time=p.time or _time.strftime("%H:%M", _now),
+            original_caption=p.original,
             category=p.category, source_link="https://t.me/" + p.source_username)
         return {"preview": rulesmod.preview_caption(cfg, p.original, vars_)}
 
@@ -1208,8 +1218,32 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                  "ts": prev["ts"]})
             return {"duplicates": dups}
 
+        # 3.13.0 T10.3 (FR-07): the delete dialog needs the post's ACTIVE queue
+        # tasks (pending/processing/sending/retry_wait) — deleting the post
+        # under a running task would leave it failing with 'post not found'.
+        @app.get("/api/posts/{post_id}/queue-tasks", dependencies=[Depends(auth_dep)])
+        def post_queue_tasks(post_id: int):
+            if queue is None:
+                raise HTTPException(status_code=503, detail="queue unavailable")
+            return {"post_id": post_id,
+                    "items": queue.list(post_id=post_id, limit=50)}
+
+        class PostDeleteIn(BaseModel):
+            cancel_tasks: bool = False
+
         @app.post("/api/posts/{post_id}/delete", dependencies=[Depends(auth_dep)])
-        def delete_post(post_id: int):
+        def delete_post(post_id: int, r: PostDeleteIn = Body(PostDeleteIn())):
+            # 3.13.0 T10.3: the UI offers "cancel the tasks and delete" — do it
+            # here, atomically enough: cancel first (honest per-task result),
+            # then soft-delete. Cancel only touches pending/retry_wait rows
+            # (queue.cancel); the dialog already refuses when active sends are
+            # in flight, so a task can never be mid-delivery here.
+            cancelled = 0
+            if r.cancel_tasks and queue is not None:
+                for t in queue.list(post_id=post_id, limit=50):
+                    if t["status"] in ("pending", "retry_wait"):
+                        if queue.cancel(t["id"]):
+                            cancelled += 1
             ok = post_store.soft_delete(post_id)
             if not ok:
                 raise HTTPException(status_code=404, detail="post not found")
@@ -1219,7 +1253,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     events.record(Ev.POST_DELETED, queue_task_id=None, status="deleted")
                 except Exception:
                     pass
-            return {"ok": True}
+            return {"ok": True, "cancelled_tasks": cancelled}
 
         # 3.13.0 T6.3: per-post in-flight guard for MANUAL regeneration — a
         # second POST while the first is running gets a 409 (ffmpeg on the
