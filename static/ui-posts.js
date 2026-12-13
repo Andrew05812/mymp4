@@ -559,7 +559,17 @@
           if (!it.file_id) inner = '<div class="ph">' + icon + '</div>';
           else if ((it.media_type || '').indexOf('video') === 0) inner = videoPlayerHtml(d, it.pos);
           else inner = mediaImg(d, it.pos, icon, it.media_type);
-          return '<div class="acell">' + inner + '</div>';
+          // 3.13.0 T9.2: each album item links to its ORIGINAL message (the
+          // server builds the link for item.origin_msg_id; private sources
+          // get the honest "no link" note instead of a dead URL).
+          var linkHtml = '';
+          if (d.item_links && d.item_links[it.pos - 1]) {
+            var il = d.item_links[it.pos - 1];
+            linkHtml = il.url
+              ? ' <a class="alitem-link" href="' + esc(il.url) + '" target="_blank" rel="noopener" title="Открыть оригинал">↗</a>'
+              : (il.reason ? ' <span class="alitem-nolink" title="' + esc(il.reason) + '">✉</span>' : '');
+          }
+          return '<div class="acell">' + inner + linkHtml + '</div>';
         }).join('') + '</div>';
       } else if (d.kind === 'video' && d.items && d.items.length && d.items[0].file_id) {
         // Single video: a native <video> streaming player (ticket URL + HTTP
@@ -587,6 +597,7 @@
         '<div class="pmedia">' + media + '</div>' +
         '<div class="pcaption">' + cap + '</div>' +
         '<div class="prow"><span>' + esc(fmtDate(d.ts)) + '</span><span>№' + d.origin_msg_id + '</span>' + links + '</div>' +
+        '<div class="pfwd" data-testid="post-forward-history"><span class="hint">История ручных отправок: загрузка…</span></div>' +
         '<div class="pactions">' +
         '  <button type="button" class="btn" data-act="edit">Описание</button>' +
         '  <button type="button" class="btn" data-act="send">Переслать</button>' +
@@ -596,6 +607,30 @@
       byId('previewModal').classList.add('open');
       hydrateMedia(sheet);
       mountVideoPlayers(sheet);
+      // 3.13.0 T8.3: manual-forward delivery history (who/when, with an
+      // honest note for unknown deliveries) — same ledger the forward dialog
+      // pre-checks, so the operator sees the full picture in the preview.
+      api('/api/posts/' + d.id + '/forwarded', 'GET').then(function (f) {
+        var el = sheet.querySelector('.pfwd');
+        if (!el) return;
+        var items = (f && f.items) || [];
+        if (!items.length) { el.innerHTML = ''; return; }
+        var destTitle = function (x) {
+          if (x.dest_topic) return 'Топик #' + x.dest_topic + ' (чат ' + x.dest_chat + ')';
+          return 'Канал ' + x.dest_chat;
+        };
+        el.innerHTML = '<span class="hint">История ручных отправок:</span> ' +
+          items.map(function (x) {
+            var when = new Date(Number(x.ts) * 1000).toLocaleString();
+            var state = x.delivered_msg_id
+              ? 'msg ' + x.delivered_msg_id
+              : '<span class="hint">(доставка не подтверждена — проверьте в Telegram)</span>';
+            return '<div>· ' + esc(destTitle(x)) + ' — ' + esc(when) + ', ' + state + '</div>';
+          }).join('');
+      }).catch(function () {
+        var el = sheet.querySelector('.pfwd');
+        if (el) el.innerHTML = '';
+      });
       sheet.querySelector('[data-close]').onclick = closePreview;
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };

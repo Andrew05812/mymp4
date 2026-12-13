@@ -306,6 +306,11 @@ class Database:
                 # 3) forwarded — manual-forward ledger (FR-09.3): duplicate
                 #    protection + delivery history for manual forwards.
                 conn.executescript(schema_v5.FORWARDED_SQL)
+                # queue.topic_id — the forum topic (topics.topic_id) a row is
+                # delivered to in routing_mode=topics. NULLABLE and purely
+                # ADDITIVE: the legacy single-target path writes nothing, and
+                # the 3.12.0 code does not see the column at all.
+                self._ensure_column("queue", "topic_id", "INTEGER")
                 # 4) sources.category_id becomes NULLABLE (SQLite cannot
                 #    ALTER COLUMN constraints, so the table is rebuilt — a
                 #    non-breaking relaxation: every existing row keeps its

@@ -183,6 +183,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 .src .badges .badge{margin-left:0}
 .badge.acc{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
 .badge.notlive{background:color-mix(in srgb,var(--dest) 16%,transparent);color:var(--dest)}
+.badge.priv{background:color-mix(in srgb,var(--muted,#888) 20%,transparent);color:var(--muted,#888)}
 .src.notlive{opacity:.72}
 .src .act button{background:var(--bg);color:var(--accent);font-size:15px;border:1px solid color-mix(in srgb,var(--hint) 26%,transparent);
   line-height:1;display:inline-flex;align-items:center;justify-content:center;
@@ -805,6 +806,11 @@ function renderSources() {
       ? '<span class="badge acc" title="Обслуживает аккаунт #' + s.account_id + '">👤 акк. #' + s.account_id + '</span>' : '';
     const notliveBadge = (s.live === false)
       ? '<span class="badge notlive" title="Источник настроен, но сейчас не виден из основного аккаунта">⚠ не читается</span>' : '';
+    // 3.13.0 T9.4: a PRIVATE source has no openable web link — say so
+    // honestly instead of implying the channel is unreachable. Public
+    // sources already open via the name link above (t.me/<username>).
+    const privBadge = !s.username
+      ? '<span class="badge priv" title="Приватный канал: веб-ссылка недоступна, источник читается в Telegram">🔒 приватный</span>' : '';
     d.innerHTML =
       '<button type="button" class="check' + (checked ? ' on' : '') + '" ' +
         'data-sel="' + s.id + '" aria-pressed="' + (checked ? 'true' : 'false') + '" ' +
@@ -814,7 +820,7 @@ function renderSources() {
       '<div class="avatar" data-av="' + s.id + '"><span class="av-initial">' + esc((titleText || '?')[0].toUpperCase()) + '</span><img alt="" class="av-img" hidden></div>' +
       '<div class="body">' +
         '<div class="' + nameClass + '"' + openAttr + '>' + esc(titleText) + '</div>' +
-        '<div class="badges">' + kindBadge(s.kind) +
+        '<div class="badges">' + kindBadge(s.kind) + privBadge +
           (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') +
           accBadge + notliveBadge +
           (S.paused && S.paused[s.id] ? '<span class="badge pause" data-paused="' + s.id + '" title="Пауза: ' + esc(pauseLabel(S.paused[s.id])) + '">⏸ ' + esc(pauseLabel(S.paused[s.id])) + '</span>' : '') + '</div>' +

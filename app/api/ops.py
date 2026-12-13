@@ -354,6 +354,21 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     except (KeyError, TypeError, ValueError):
                         p = None
                     it["post_id"] = p.id if p is not None else None
+        # 3.13.0 T9.3: the destination TOPIC of a row (routing_mode=topics):
+        # the name + id let the queue UI say WHERE a task is going and click
+        # through to the Topics tab. queue.topic_id stores the FORUM topic id
+        # (topics.topic_id); the row's `destination` is the chat id.
+        topic_names = {}
+        try:
+            for t in database.list_topics():
+                if t.chat_id is not None and t.topic_id is not None:
+                    topic_names[(t.chat_id, t.topic_id)] = t
+        except Exception:
+            topic_names = {}
+        for it in items:
+            t = topic_names.get((it.get("destination"), it.get("topic_id")))
+            it["dest_topic_name"] = t.name if t else None
+            it["dest_topic_id"] = t.id if t else None
         return {"items": items, "counts": queue.counts(),
                 "paused": queue.is_paused()}
 
@@ -649,7 +664,44 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             raise HTTPException(status_code=404, detail="topic not found")
         return t.to_dict()
 
-    @locked
+    # 3.13.0 T7.1/T7.2 (FR-08): per-Topic activity and error history. The
+    # destination trace is the bracketed token "[dest_topic=<id>]" in the
+    # event detail (written by the processor for delivered/failed/unknown
+    # rows; the events schema gains no columns). LIKE with a parameterized
+    # value: the token is exact (topic 1 never matches topic 12) and no user
+    # input touches the pattern.
+    @app.get("/api/topics/{topic_id}/activity", dependencies=[Depends(auth_dep)])
+    def topic_activity(topic_id: int):
+        t = database.get_topic(topic_id)
+        if t is None:
+            raise HTTPException(status_code=404, detail="topic not found")
+        pat_closed = "%[dest_topic=" + str(topic_id) + "]%"
+        pat_forum = "%[dest_topic=" + str(topic_id) + "; forum=%"
+        rows = database.conn.execute(
+            "SELECT ts, etype, status, error, detail, source_title, tg_msg_id "
+            "FROM events WHERE detail LIKE ? OR detail LIKE ? "
+            "ORDER BY ts DESC, id DESC LIMIT 300", (pat_closed, pat_forum))
+        delivered, errors, unknown = [], [], []
+        for r in rows:
+            e = dict(r)
+            e["ts"] = e["ts"] or 0
+            if e["etype"] == "video.delivered":
+                delivered.append(e)
+            elif e["status"] == "delivery_unknown":
+                unknown.append(e)
+            else:
+                errors.append(e)
+        delivered.sort(key=lambda e: e["ts"], reverse=True)
+        errors.sort(key=lambda e: e["ts"], reverse=True)
+        unknown.sort(key=lambda e: e["ts"], reverse=True)
+        return {"topic_id": topic_id,
+                "chat_id": t.chat_id, "forum_topic": t.topic_id,
+                "delivered_count": len(delivered),
+                "error_count": len(errors),
+                "unknown_count": len(unknown),
+                "recent_delivered": delivered[:20],
+                "recent_errors": (errors + unknown)[:20]}
+
     @app.post("/api/topics", dependencies=[Depends(auth_dep)])
     def create_topic(t: TopicIn):
         if not t.name or not t.name.strip():
@@ -1124,6 +1176,18 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             d["link"] = tglinks.message_link(
                 chat_id=p.origin_chat, msg_id=p.origin_msg_id,
                 username=src.get("username"), source_id=p.source_id).to_dict()
+            # 3.13.0 T9.2: per-ITEM original links for album posts — each item
+            # carries its own message id (origin_msg_id + pos), so the operator
+            # can open the exact sibling in Telegram. Same honest-fallback
+            # semantics as the post link (private source -> url=None + reason).
+            d["item_links"] = [
+                tglinks.message_link(
+                    chat_id=p.origin_chat,
+                    msg_id=it.get("origin_msg_id") or p.origin_msg_id,
+                    username=src.get("username"),
+                    source_id=p.source_id).to_dict()
+                for it in p.items
+            ]
             d["rendered_caption"] = _post_rendered_caption(
                 p, src, database, rule_resolver).to_dict()
             return d
@@ -2016,6 +2080,11 @@ def _source_meta(database, source_id: int, source_cache=None) -> dict:
                 d = src.to_dict()
                 return {"channel_id": source_id,
                         "username": d.get("username"), "title": d.get("title")}
+    # 3.13.0 T9.4: when the live cache is empty (process restart before the
+    # first refresh, Telegram offline) the sources table is all we have. Its
+    # channel_id is the chat id (private channels have no username), so a
+    # numeric id gets the honest t.me/c/ fallback inside message_link —
+    # no username is invented.
     return {"channel_id": source_id, "username": None, "title": None}
 
 

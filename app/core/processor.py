@@ -95,6 +95,21 @@ class VideoProcessor:
 
     def _emit(self, etype, **kw):
         try:
+            # 3.13.0 T7.1/T7.2: per-destination forum/topic identifiers are
+            # carried in the event DETAIL as a bracketed token
+            # "[dest_topic=<id>]" / "[dest_topic=<id>; forum=<fid>]" (the
+            # events schema has no such columns; same 'no schema change'
+            # principle as the post_id joins). The brackets make the token
+            # matchable exactly (topic 1 never matches topic 12).
+            forum = kw.pop("dest_forum", None)
+            topic = kw.pop("dest_topic_id", None)
+            if topic is not None or forum is not None:
+                tag = "[dest_topic=" + str(topic)
+                if forum is not None:
+                    tag += "; forum=" + str(forum)
+                tag += "]"
+                existing = kw.get("detail") or ""
+                kw["detail"] = (existing + " " + tag) if existing else tag
             self.events.record(etype, **kw)
         except Exception:
             pass
@@ -270,7 +285,8 @@ class VideoProcessor:
                     await self.sink.send_file(chat, msg.media, caption=caption,
                                               reply_to=reply_to)
             except FloodWaitError as exc:
-                queue.fail(tid, error=f"FloodWait {exc.seconds}")
+                queue.fail(tid, error=f"FloodWait {exc.seconds}",
+                           dest_topic_id=d["topic_id"])
                 return "retry_wait"
             except Exception as exc:
                 if _ambiguous_send_error(exc):
@@ -279,12 +295,27 @@ class VideoProcessor:
                                 chat, reply_to, exc)
                     queue.mark_unknown(
                         tid, reason=f"topic send unconfirmed "
-                                    f"({chat}:{reply_to}): {str(exc)[:140]}")
+                                    f"({chat}:{reply_to}): {str(exc)[:140]}",
+                        dest_topic_id=d["topic_id"])
                     return "delivery_unknown"
-                queue.fail(tid, error=str(exc)[:300])
+                queue.fail(tid, error=str(exc)[:300],
+                           dest_topic_id=d["topic_id"])
                 return "retry_wait"
             already.add(queue._dest_key(d["chat_id"], d["topic_forum_id"]))
             queue.set_delivered_dests(tid, already)
+            # 3.13.0 T9.3: remember the LAST destination's forum topic so the
+            # queue UI can name the Topic and click through to it.
+            if d["topic_forum_id"] is not None:
+                queue.set_topic(tid, d["topic_forum_id"])
+            # 3.13.0 T7.2: per-destination delivery trace — the topic's
+            # activity panel shows WHO got the post (and the delivered message
+            # id when Telegram answered with one).
+            self._emit(
+                Ev.VIDEO_DELIVERED, source_id=source_id,
+                tg_msg_id=int(task["tg_msg_id"]),
+                source_title=self._title(source_id), queue_task_id=tid,
+                dest_chat=chat, dest_forum=d["topic_forum_id"],
+                dest_topic_id=d["topic_id"], status="delivered")
 
         self.mark_sent(source_id, int(task["tg_msg_id"]))
         queue.complete(tid, destination=(dests[0]["chat_id"] or self.target_chat))

@@ -299,6 +299,11 @@ function tgvQueueRow(t) {
   var nav = t.post_id
     ? '<button type="button" class="ghost" data-gopost="' + t.post_id + '">Открыть пост</button>'
     : '';
+  // 3.13.0 T9.3: WHERE the task is going — the destination Topic (routing
+  // mode=topics); clicking opens the Topics tab.
+  var topic = t.dest_topic_name
+    ? ' · <a href="#" class="qtopic" data-gotopics="' + (t.dest_topic_id || '') + '" title="Открыть вкладку Топики">→ ' + tgvEsc(t.dest_topic_name) + '</a>'
+    : '';
   return '<article class="qrow" data-testid="queue-row">' +
     '<div class="qtop">' +
     check +
@@ -307,7 +312,7 @@ function tgvQueueRow(t) {
     tgvEsc(tgvQueueLabel(status)) + '</span></div>' +
     '<div class="qsub">источник ' + tgvEsc(t.source_id) +
     ' · сообщение ' + tgvEsc(t.tg_msg_id) +
-    ' · попыток ' + tgvEsc(tries) + '</div>' + err +
+    ' · попыток ' + tgvEsc(tries) + topic + '</div>' + err +
     ((act + nav) ? '<div class="qact">' + nav + act + '</div>' : '') +
     '</article>';
 }
@@ -1002,6 +1007,11 @@ function tgvLoad(id) {
   el.innerHTML = tgvPaneHeadHtml(id, conf.title) + tgvSkeleton(3);
   api(conf.path).then(function (d) {
     conf.render(d);
+    // 3.13.0 T9.3: re-apply a pending topic preview after the fetch (a
+    // queue-row click lands here while the pane is loading).
+    if (id === 'topics' && TGV_TOPICS.previewId != null && !TGV_TOPICS.formOpen) {
+      tgvTopicsRerender();
+    }
   }).catch(function (e) {
     el.innerHTML = tgvPaneHeadHtml(id, conf.title) +
       '<div class="tgv-state" data-testid="pane-error">' +
@@ -1063,7 +1073,7 @@ function tgvHistoryToggle() {
 // First-class routing destinations. The preview uses the SAME evaluate() the
 // send path uses (app/core/topics.py), so what you see is what gets delivered.
 var TGV_TOPICS = { list: [], mode: 'legacy', editId: null, formOpen: false,
-                   previewId: null, mediaType: 'video' };
+                   previewId: null, mediaType: 'video', activity: null };
 
 function tgvTopicTypes(policy) {
   var names = { allow_video: 'видео', allow_video_note: 'видео-заметки',
@@ -1148,7 +1158,7 @@ function tgvTopicFormHtml() {
     num('max_resolution', 'Макс. разрешение', p.max_resolution) +
     '<label>Ключевые слова (включать) <input data-tpf="include_keywords" value="' + tgvEsc(p.include_keywords || '') + '"></label>' +
     '<label>Ключевые слова (исключать) <input data-tpf="exclude_keywords" value="' + tgvEsc(p.exclude_keywords || '') + '"></label>' +
-    sel('keyword_mode', 'Режим ключевых слов', ['any', 'all'], p.keyword_mode) +
+    sel('keyword_mode', 'Режим ключевых слов', TGV_KW_MODES, p.keyword_mode) +
     sel('caption_mode', 'Подпись', TGV_CAP_MODES, p.caption_mode) +
     '<label>Шаблон подписи <input data-tpf="caption_template" value="' + tgvEsc(p.caption_template || '') + '"></label>' +
     '<label class="tgv-chk"><input type="checkbox" data-tpf="enabled"' +
@@ -1162,6 +1172,7 @@ function tgvTopicPreviewHtml() {
   var t = tgvTopicById(TGV_TOPICS.previewId);
   return '<div class="mstats" data-testid="topic-preview" id="topicPreview">' +
     '<div class="statrow"><b>Предпросмотр: ' + tgvEsc(t ? t.name : '') + '</b></div>' +
+    tgvTopicActivityHtml() +
     '<label>Тип контента <select id="topicPreviewType">' +
     ['video', 'video_note', 'animation', 'photo', 'document', 'album', 'other']
       .map(function (m) { return '<option value="' + m + '"' + (TGV_TOPICS.mediaType === m ? ' selected' : '') + '>' + m + '</option>'; }).join('') +
@@ -1169,6 +1180,33 @@ function tgvTopicPreviewHtml() {
     '<label>Текст/капшион <input id="topicPreviewText" value="" placeholder="(необязательно)"></label>' +
     '<div class="toolbar"><button type="button" class="btn" data-topics-runpreview="' + TGV_TOPICS.previewId + '">Проверить</button></div>' +
     '<div id="topicPreviewResult" class="mstats" style="margin-top:8px">—</div></div>';
+}
+
+// 3.13.0 T7.1/T7.2 (FR-08): what this Topic actually received — delivered
+// count + the last errors (including delivery_unknown) from the real event
+// stream (no synthetic data: only rows tagged with this destination).
+function tgvTopicActivityHtml() {
+  var a = TGV_TOPICS.activity;
+  if (!a) {
+    return '<div data-testid="topic-activity" class="hint" style="margin:4px 0">Загрузка истории…</div>';
+  }
+  function row(e) {
+    var when = new Date(Number(e.ts) * 1000).toLocaleString();
+    var what = (e.source_title || '') + (e.tg_msg_id ? ' · msg ' + e.tg_msg_id : '');
+    var extra = tgvEsc(e.error || e.detail || '');
+    var tone = (e.status === 'delivery_unknown') ? 'warn' : 'bad';
+    return '<div class="qrow" style="padding:4px 0"><div class="statrow">' +
+      tgvPill(tgvEsc(e.status || 'error'), tone) +
+      '<span>' + tgvEsc(when) + '</span></div>' +
+      (what ? '<div class="hint">' + tgvEsc(what) + '</div>' : '') +
+      (extra ? '<div class="hint">' + extra + '</div>' : '') + '</div>';
+  }
+  var errs = (a.recent_errors || []).slice(0, 10).map(row).join('');
+  return '<div data-testid="topic-activity" class="mstats" style="margin:4px 0">' +
+    '<div class="statrow"><b>Доставлено: ' + a.delivered_count + '</b> ' +
+    '<span class="hint">ошибок: ' + a.error_count + ' · неуверенных: ' + a.unknown_count + '</span></div>' +
+    (errs ? '<details><summary>Последние ошибки</summary>' + errs + '</details>' : '') +
+    '</div>';
 }
 
 function tgvTopicCollect(form) {
@@ -1257,12 +1295,18 @@ document.addEventListener('click', function (ev) {
     TGV_TOPICS.editId = parseInt(t.dataset.topicsEdit, 10); TGV_TOPICS.formOpen = true; TGV_TOPICS.previewId = null; tgvTopicsRerender(); return;
   }
   if ((t = ev.target.closest('[data-topics-preview]'))) {
-    TGV_TOPICS.previewId = parseInt(t.dataset.topicsPreview, 10); TGV_TOPICS.formOpen = false; tgvTopicsRerender();
+    TGV_TOPICS.previewId = parseInt(t.dataset.topicsPreview, 10); TGV_TOPICS.formOpen = false;
+    TGV_TOPICS.activity = null; tgvTopicsRerender();
     (function (id) { /* pre-run a default preview */
       api('/api/topics/' + id + '/preview', 'POST', { media_type: TGV_TOPICS.mediaType, text: '', meta: {} })
         .then(function (r) { var el = document.getElementById('topicPreviewResult');
           if (el) el.innerHTML = tgvTopicPreviewResultHtml(r); }).catch(function () {});
-    })(TGV_TOPICS.previewId); return;
+    })(TGV_TOPICS.previewId);
+    // 3.13.0 T7.1/T7.2: the topic's REAL activity + error history.
+    api('/api/topics/' + TGV_TOPICS.previewId + '/activity', 'GET')
+      .then(function (a) { TGV_TOPICS.activity = a; tgvTopicsRerender(); })
+      .catch(function () { TGV_TOPICS.activity = null; });
+    return;
   }
   if ((t = ev.target.closest('[data-topics-runpreview]'))) {
     var pid = parseInt(t.dataset.topicsRunpreview, 10);
@@ -1324,6 +1368,21 @@ document.addEventListener('click', function (ev) {
   if (gp) {
     if (window.tgvPosts && tgvPosts.openPost) tgvPosts.openPost(+gp.dataset.gopost);
     else tgvToast('Раздел «Посты» недоступен', 'error');
+    return;
+  }
+  // 3.13.0 T9.3: a queue row's destination Topic — jump to the Topics tab
+  // and open that topic's preview (activity panel).
+  var gt = ev.target.closest('[data-gotopics]');
+  if (gt) {
+    ev.preventDefault();
+    tgvLoad('topics');
+    var tid = parseInt(gt.dataset.gotopics, 10);
+    if (!isNaN(tid) && tid > 0) {
+      TGV_TOPICS.previewId = tid; TGV_TOPICS.formOpen = false; tgvTopicsRerender();
+      api('/api/topics/' + tid + '/activity', 'GET')
+        .then(function (a) { TGV_TOPICS.activity = a; tgvTopicsRerender(); })
+        .catch(function () {});
+    }
     return;
   }
   if (ev.target.closest('#historyFilter')) { tgvHistoryToggle(); return; }

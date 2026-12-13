@@ -66,6 +66,18 @@ class Queue:
     def _emit(self, etype, **kw):
         if self.events is not None:
             try:
+                # 3.13.0 T7.1/T7.2: the destination tag is folded into the
+                # event detail (the events schema has no forum/topic columns).
+                # Same format as VideoProcessor._emit.
+                forum = kw.pop("dest_forum", None)
+                topic = kw.pop("dest_topic_id", None)
+                if topic is not None or forum is not None:
+                    tag = "[dest_topic=" + str(topic)
+                    if forum is not None:
+                        tag += "; forum=" + str(forum)
+                    tag += "]"
+                    existing = kw.get("detail") or ""
+                    kw["detail"] = (existing + " " + tag) if existing else tag
                 self.events.record(etype, **kw)
             except Exception:
                 pass
@@ -177,14 +189,26 @@ class Queue:
         self.conn.commit()
 
     def complete(self, task_id: int, *, destination: int | None = None,
-                 delivered_msg_id: int | None = None) -> bool:
+                 delivered_msg_id: int | None = None,
+                 topic_id: int | None = None) -> bool:
         now = self._now_ts()
         cur = self.conn.execute(
             "UPDATE queue SET status=?, completed_at=?, destination=COALESCE(?, destination), "
-            "delivered_msg_id=COALESCE(?, delivered_msg_id), "
+            "delivered_msg_id=COALESCE(?, delivered_msg_id), topic_id=COALESCE(?, topic_id), "
             "lease_until=NULL, lease_owner=NULL, last_error=NULL WHERE id=?",
-            (STATUS_SUCCEEDED, now, destination, delivered_msg_id, task_id))
+            (STATUS_SUCCEEDED, now, destination, delivered_msg_id, topic_id, task_id))
         self.conn.commit()
+        return self._complete_emit(task_id, cur)
+
+    def set_topic(self, task_id: int, forum_topic_id: int | None) -> None:
+        """3.13.0 T9.3: remember which FORUM topic a row was delivered to
+        (routing_mode=topics). The queue UI uses it to name the destination
+        Topic and click through to the Topics tab. Legacy rows stay NULL."""
+        self.conn.execute("UPDATE queue SET topic_id=? WHERE id=?",
+                          (forum_topic_id, task_id))
+        self.conn.commit()
+
+    def _complete_emit(self, task_id: int, cur) -> bool:
         ok = cur.rowcount > 0
         if ok:
             row = self.get(task_id)
@@ -193,7 +217,8 @@ class Queue:
                        dest_chat=row.get("destination"), status=STATUS_SUCCEEDED)
         return ok
 
-    def fail(self, task_id: int, *, error: str, permanent: bool = False) -> str:
+    def fail(self, task_id: int, *, error: str, permanent: bool = False,
+             dest_topic_id: int | None = None) -> str:
         row = self.get(task_id)
         now = self._now_ts()
         if row is None:
@@ -216,7 +241,8 @@ class Queue:
             etype = Ev.VIDEO_RETRY
         self.conn.commit()
         self._emit(etype, source_id=row.get("source_id"), tg_msg_id=row.get("tg_msg_id"),
-                   queue_task_id=task_id, status=new_status, error=error[:300])
+                   queue_task_id=task_id, status=new_status, error=error[:300],
+                   dest_topic_id=dest_topic_id)
         return new_status
 
     # -- delivery state machine -------------------------------------------
@@ -230,7 +256,8 @@ class Queue:
             (STATUS_SENDING, op, now + self.lease_seconds, task_id))
         self.conn.commit()
 
-    def mark_unknown(self, task_id: int, *, reason: str) -> bool:
+    def mark_unknown(self, task_id: int, *, reason: str,
+                     dest_topic_id: int | None = None) -> bool:
         cur = self.conn.execute(
             "UPDATE queue SET status=?, lease_until=NULL, lease_owner=NULL, "
             "last_error=? WHERE id=?",
@@ -241,7 +268,8 @@ class Queue:
             row = self.get(task_id)
             self._emit(Ev.VIDEO_RETRY, source_id=row.get("source_id"),
                        tg_msg_id=row.get("tg_msg_id"), queue_task_id=task_id,
-                       status=STATUS_UNKNOWN, error=reason[:200])
+                       status=STATUS_UNKNOWN, error=reason[:200],
+                       dest_topic_id=dest_topic_id)
         return ok
 
     def verify_and_retry(self, task_id: int) -> bool:

@@ -914,3 +914,81 @@ def test_post_delete_with_active_queue_tasks(env):
     row = env["conn"].execute(
         "SELECT status FROM queue WHERE post_id=?", (p2.id,)).fetchone()
     assert row["status"] == "cancelled"
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T7.1/T7.2: per-Topic activity + error history (token in detail).
+# ---------------------------------------------------------------------------
+
+def test_topic_activity_and_errors(env):
+    """Deliveries/failures/unknowns carry the [dest_topic=<id>] token; the
+    activity endpoint groups them per Topic (topic 1 never matches 12)."""
+    from app.core import topics as topics_mod
+    db = env["db"]
+    tid = db.insert_topic(
+        name="ACT", enabled=True, chat_id=-9001, forum_topic_id=7, priority=0)
+    tid12 = db.insert_topic(
+        name="ACT12", enabled=True, chat_id=-9002, forum_topic_id=7, priority=0)
+    events = env["events"]
+
+    # a delivery to THIS topic (processor-style token)
+    events.record("video.delivered", source_id=1, tg_msg_id=5,
+                  dest_chat=-9001, status="delivered",
+                  detail="[dest_topic=" + str(tid) + "; forum=7]")
+    # a delivery to the OTHER topic (must NOT appear here)
+    events.record("video.delivered", source_id=1, tg_msg_id=6,
+                  dest_chat=-9002, status="delivered",
+                  detail="[dest_topic=" + str(tid12) + "; forum=7]")
+    # a failure and a delivery_unknown tagged with this topic
+    events.record("video.retry", source_id=1, tg_msg_id=7, status="retry",
+                  error="boom", detail="[dest_topic=" + str(tid) + "]")
+    events.record("video.retry", source_id=1, tg_msg_id=8,
+                  status="delivery_unknown",
+                  error="unconfirmed",
+                  detail="[dest_topic=" + str(tid) + "]")
+
+    c = env["client"]
+    r = c.get(f"/api/topics/{tid}/activity", headers=H())
+    assert r.status_code == 200
+    j = r.json()
+    assert j["delivered_count"] == 1
+    assert j["unknown_count"] == 1
+    assert j["error_count"] == 1
+    assert j["recent_delivered"][0]["tg_msg_id"] == 5
+    assert len(j["recent_errors"]) == 2
+
+    # the sibling topic sees only its own row
+    r12 = c.get(f"/api/topics/{tid12}/activity", headers=H())
+    assert r12.json()["delivered_count"] == 1
+    assert r12.json()["recent_delivered"][0]["tg_msg_id"] == 6
+
+    # the processor's _emit produces the token for queue events too
+    from app.core import processor as proc
+    q = env["queue"]
+    from app.core.events import Ev
+
+    class FakeEvents:
+        def __init__(self):
+            self.calls = []
+
+        def record(self, etype, **kw):
+            self.calls.append((etype, kw))
+    fe = FakeEvents()
+    vp = proc.VideoProcessor(
+        resolver=None, is_sent=lambda *a: False, mark_sent=lambda *a: None,
+        events=fe, target_chat=-1,
+        category_of=lambda sid: None, category_topic=lambda cid: None,
+        category_name=lambda cid: "", source_info=lambda sid: ("C", "c"),
+        sink=None, post_store=None)
+    vp._emit(Ev.VIDEO_RETRY, source_id=1, tg_msg_id=9, queue_task_id=1,
+             status="retry", error="e", dest_topic_id=tid)
+    etype, kw = fe.calls[0]
+    assert kw["detail"] == "[dest_topic=" + str(tid) + "]"
+    kw2 = dict(kw)
+    fe.calls.clear()
+    vp._emit(Ev.VIDEO_DELIVERED, source_id=1, tg_msg_id=10, queue_task_id=1,
+             status="delivered", dest_chat=-9001, dest_topic_id=tid,
+             dest_forum=7)
+    _, kw2 = fe.calls[0]
+    assert kw2["detail"] == "[dest_topic=" + str(tid) + "; forum=7]"
+    assert "dest_topic_id" not in kw2 and "dest_forum" not in kw2
