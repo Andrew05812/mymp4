@@ -426,3 +426,68 @@ def test_rules_caption_mode_rejects_wrong_lexicon(env):
                            json={"caption_mode": "prepend",
                                  "caption_template": "X"})
     assert r2.status_code == 200
+
+
+# -- 3.13.0 T2.6: manual-forward ledger (duplicate protection + history) ----
+
+def test_forward_original_twice_is_blocked(env):
+    post = _seed_post(env, msg_id=6001, kind="video")
+    r1 = env["client"].post("/api/forward-post", headers=H(), json={
+        "post_id": post.id, "dest_channel": -2001, "mode": "original"})
+    assert r1.status_code == 200 and r1.json()["ok"] is True
+    # same post to the same destination in the same mode -> 409
+    r2 = env["client"].post("/api/forward-post", headers=H(), json={
+        "post_id": post.id, "dest_channel": -2001, "mode": "original"})
+    assert r2.status_code == 409
+    assert "already" in r2.json()["detail"]
+    # a different destination is not blocked
+    r3 = env["client"].post("/api/forward-post", headers=H(), json={
+        "post_id": post.id, "dest_channel": -2002, "mode": "original"})
+    assert r3.status_code == 200
+    # explicit allow_duplicate is allowed; the ledger row is updated, not doubled
+    r4 = env["client"].post("/api/forward-post", headers=H(), json={
+        "post_id": post.id, "dest_channel": -2001, "mode": "original",
+        "allow_duplicate": True})
+    assert r4.status_code == 200
+    rows = env["conn"].execute(
+        "SELECT * FROM forwarded WHERE source_id=? AND origin_msg_id=?",
+        (post.source_id, post.origin_msg_id)).fetchall()
+    assert len([r for r in rows if r["dest_chat"] == -2001]) == 1
+    assert len([r for r in rows if r["dest_chat"] == -2002]) == 1
+
+
+def test_forward_history_endpoint(env):
+    post = _seed_post(env, msg_id=6002, kind="video")
+    r = env["client"].post("/api/forward-post", headers=H(), json={
+        "post_id": post.id, "dest_channel": -2003, "mode": "original"})
+    assert r.status_code == 200
+    g = env["client"].get(f"/api/posts/{post.id}/forwarded", headers=H())
+    assert g.status_code == 200
+    items = g.json()["items"]
+    assert len(items) == 1
+    assert items[0]["dest_chat"] == -2003
+    assert items[0]["mode"] == "original"
+    # unknown post -> 404
+    g2 = env["client"].get("/api/posts/999999/forwarded", headers=H())
+    assert g2.status_code == 404
+
+
+def test_forward_check_reports_existing_duplicates(env):
+    post = _seed_post(env, msg_id=6003, kind="video")
+    other = _seed_post(env, msg_id=6004, kind="video")
+    env["client"].post("/api/forward-post", headers=H(), json={
+        "post_id": post.id, "dest_channel": -2004, "mode": "original"})
+    r = env["client"].post("/api/forward-check", headers=H(), json={
+        "post_ids": [post.id, other.id], "dest_channel": -2004,
+        "mode": "original"})
+    assert r.status_code == 200
+    dups = r.json()["duplicates"]
+    assert [d["post_id"] for d in dups] == [post.id]
+    # a different destination is clean
+    r2 = env["client"].post("/api/forward-check", headers=H(), json={
+        "post_ids": [post.id], "dest_channel": -2005, "mode": "original"})
+    assert r2.json()["duplicates"] == []
+    # mode is part of the destination identity
+    r3 = env["client"].post("/api/forward-check", headers=H(), json={
+        "post_ids": [post.id], "dest_channel": -2004, "mode": "custom"})
+    assert r3.json()["duplicates"] == []

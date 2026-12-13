@@ -1120,6 +1120,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # topic_id) from the Topic row — the client never has to know the
             # default target chat.
             dest_topic: int | None = Field(default=None, gt=0)
+            # 3.13.0 FR-09.3: the forwarded ledger blocks an automatic re-send
+            # of the same post to the same destination (409). The operator
+            # explicitly allows a duplicate by sending allow_duplicate=true.
+            allow_duplicate: bool = False
 
         @app.put("/api/posts/{post_id}/caption", dependencies=[Depends(auth_dep)])
         def put_caption(post_id: int, r: CaptionIn):
@@ -1127,6 +1131,56 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
             return p.to_dict()
+
+        @app.get("/api/posts/{post_id}/forwarded", dependencies=[Depends(auth_dep)])
+        def get_forwarded(post_id: int):
+            """3.13.0 FR-09.3: delivery history of a post's manual forwards —
+            the forward dialog shows the operator which destinations already
+            received this post BEFORE they click send."""
+            if post_store is None:
+                raise HTTPException(status_code=503, detail="forwarding unavailable")
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            return {"items": database.list_forwarded(p.source_id, p.origin_msg_id)}
+
+        class ForwardCheckIn(BaseModel):
+            post_ids: list[int] = Field(min_length=1, max_length=50)
+            dest_channel: int
+            dest_topic: int | None = Field(default=None, gt=0)
+            mode: str = Field(default="original", pattern="^(original|custom)$")
+
+        @app.post("/api/forward-check", dependencies=[Depends(auth_dep)])
+        def forward_check(r: ForwardCheckIn):
+            """3.13.0 FR-09.3: which of the selected posts were ALREADY
+            forwarded to this destination. The destination is resolved exactly
+            like in forward_post (Topic -> chat/forum), so the UI warning is
+            precise. The dialog shows it BEFORE the operator clicks send."""
+            if post_store is None:
+                raise HTTPException(status_code=503, detail="forwarding unavailable")
+            reply_to = None
+            dest_channel = r.dest_channel
+            if r.dest_topic is not None:
+                t = database.get_topic(r.dest_topic)
+                if t is None:
+                    raise HTTPException(status_code=404, detail="topic not found")
+                if t.chat_id is None and target_chat is None:
+                    raise HTTPException(status_code=400,
+                                        detail="topic without explicit chat cannot be forwarded")
+                dest_channel = t.chat_id or target_chat
+                reply_to = t.topic_id
+            dups = []
+            for pid in r.post_ids:
+                p = post_store.get(pid)
+                if p is None:
+                    continue
+                prev = database.forwarded_exists(
+                    dest_channel, reply_to, p.source_id, p.origin_msg_id, r.mode)
+                if prev is not None:
+                    dups.append({"post_id": pid,
+                                 "delivered_msg_id": prev["delivered_msg_id"],
+                                 "ts": prev["ts"]})
+            return {"duplicates": dups}
 
         @app.post("/api/posts/{post_id}/delete", dependencies=[Depends(auth_dep)])
         def delete_post(post_id: int):
@@ -1517,6 +1571,22 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                         detail="topic without explicit chat cannot be forwarded")
                 payload.dest_channel = t.chat_id or target_chat
                 reply_to = t.topic_id
+            # 3.13.0 FR-09.3: duplicate protection for manual forwards. The
+            # forwarded ledger remembers which destination already got this
+            # post (per mode); re-sending is a 409 unless the operator
+            # explicitly allows the duplicate. delivery_unknown results are
+            # NOT recorded, so a legitimately needed retry is never blocked.
+            if not payload.allow_duplicate:
+                prev = database.forwarded_exists(
+                    payload.dest_channel, reply_to,
+                    p.source_id, p.origin_msg_id, payload.mode)
+                if prev is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=("post already forwarded to this destination "
+                                f"(mode {payload.mode}, delivered msg "
+                                f"{prev['delivered_msg_id'] if prev['delivered_msg_id'] is not None else 'n/a'}); "
+                                "send allow_duplicate=true to forward anyway"))
             if payload.mode == "custom":
                 return await _forward_custom(p, payload.dest_channel, database,
                                              source_cache, tg_client, queue,
@@ -1559,6 +1629,17 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                detail=f"mode={payload.mode}, forwarded={len(forwarded)}")
             except Exception:
                 pass
+            # 3.13.0 FR-09.3: record the SUCCESSFUL manual forward in the
+            # ledger (best-effort like the audit — a ledger-write failure must
+            # not turn a delivered post into an error).
+            try:
+                first_id = (getattr(forwarded[0], "id", None)
+                            if forwarded else None)
+                database.record_forwarded(
+                    payload.dest_channel, reply_to, p.source_id,
+                    p.origin_msg_id, payload.mode, delivered_msg_id=first_id)
+            except Exception:
+                log.exception("forward ledger write failed (post=%s)", p.id)
             return {"ok": True, "mode": "original",
                     "forwarded": len(forwarded) if forwarded else 1,
                     "topic_id": reply_to}
@@ -1818,6 +1899,14 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
         database.audit("post.forward", target=f"post {post.id} -> {dest_channel}"
                        + (f":{reply_to}" if reply_to else ""),
                        detail="mode=custom")
+    except Exception:
+        pass
+    # 3.13.0 FR-09.3: ledger (see forward_post) — custom-mode successes are
+    # recorded too, so the duplicate guard covers both modes.
+    try:
+        database.record_forwarded(
+            dest_channel, reply_to, post.source_id, post.origin_msg_id,
+            "custom", delivered_msg_id=getattr(delivered, "id", None))
     except Exception:
         pass
     return {"ok": True, "mode": "custom",

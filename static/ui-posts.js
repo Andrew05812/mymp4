@@ -635,6 +635,7 @@
       '  <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px;min-height:44px"><input type="checkbox" id="fwdUseCaption" style="margin-top:3px" checked> <span><b>Переслать с описанием поста.</b> Используется описание из редактора (рассчитывается тем же механизмом, что предпросмотр).</span></label>' +
       '</div>' +
       '<p style="font-size:12px;color:var(--hint);margin-top:8px">Если снять галочку — честная пересылка оригинала (сохраняется авторство и исходный текст).</p>' +
+      '<div id="fwdDupWarn" style="display:none;margin-top:12px"></div>' +
       '<div class="pactions" style="margin-top:14px"><button type="button" class="btn" id="fwdGo">Переслать</button><button type="button" class="btn plain" id="fwdCancel">Отмена</button></div>';
     byId('forwardModal').classList.add('open');
     // populate destinations: channels from sources + enabled Topics (3.10.1).
@@ -657,6 +658,42 @@
       dest.appendChild(og);
     }).catch(function () { /* Topics tab optional; channels stay */ });
     byId('fwdCancel').onclick = closeForward;
+    // 3.13.0 FR-09.3: warn BEFORE sending if the selected posts were already
+    // forwarded to the chosen destination (server resolves it the same way
+    // forward_post does). The operator can still override with a checkbox.
+    function fwdDestPayload() {
+      var raw = byId('fwdDest').value;
+      if (!raw) return null;
+      var isTopic = raw.indexOf('tp:') === 0;
+      var destId = Number(raw.split(':')[1]);
+      if (!destId) return null;
+      var pl = { post_ids: Array.from(state.selected), dest_channel: destId,
+                 mode: byId('fwdUseCaption').checked ? 'custom' : 'original' };
+      if (isTopic) pl.dest_topic = destId;
+      return pl;
+    }
+    function checkForwarded() {
+      var warn = byId('fwdDupWarn');
+      var pl = fwdDestPayload();
+      if (!warn || !pl) { if (warn) warn.style.display = 'none'; return; }
+      warn.style.display = 'none';
+      api('/api/forward-check', 'POST', pl).then(function (d) {
+        var dups = (d && d.duplicates) ? d.duplicates : [];
+        if (!dups.length) { warn.style.display = 'none'; return; }
+        var names = dups.map(function (x) {
+          return 'Пост #' + x.post_id +
+            (x.delivered_msg_id ? ' (msg ' + x.delivered_msg_id + ')' : '');
+        }).join('; ');
+        warn.innerHTML = '<div style="font-size:13px;padding:10px;border:1px solid var(--warn,#e0a030);border-radius:8px;background:rgba(224,160,48,.08)" data-testid="fwd-dup-warn">' +
+          '<b>Уже пересланы сюда:</b> ' + names +
+          '<label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:13px"><input type="checkbox" id="fwdAllowDup"> Переслать дубликаты всё равно</label>' +
+          '</div>';
+        warn.style.display = 'block';
+      }).catch(function () { /* check is advisory; the server 409 is final */ });
+    }
+    byId('fwdDest').addEventListener('change', checkForwarded);
+    byId('fwdUseCaption').addEventListener('change', checkForwarded);
+    checkForwarded();
     byId('fwdGo').onclick = function () {
       var raw = byId('fwdDest').value;
       if (!raw) { toast('Выберите назначение', 'error'); return; }
@@ -664,6 +701,17 @@
       var destId = Number(raw.split(':')[1]);
       if (!destId) { toast('Выберите назначение', 'error'); return; }
       byId('fwdGo').disabled = true;
+      // 3.13.0 FR-09.3: if the pre-check found duplicates, the operator must
+      // explicitly confirm the re-send (the server enforces the same rule).
+      var allowDup = false;
+      var allowBox = byId('fwdAllowDup');
+      if (allowBox && allowBox.checked) {
+        allowDup = true;
+      } else if (allowBox) {
+        toast('Назначение уже получало эти посты. Отметьте «Всё равно», чтобы переслать дубликаты.', 'error');
+        byId('fwdGo').disabled = false;
+        return;
+      }
       toast('Пересылка ' + state.selected.size + ' пост(ов)…');
       // forward each selected post to the destination via the API.
       var ids = Array.from(state.selected);
@@ -677,6 +725,7 @@
         var mode = byId('fwdUseCaption').checked ? 'custom' : 'original';
         var payload = { post_id: ids[i], dest_channel: destId, mode: mode };
         if (isTopic) payload.dest_topic = destId; // server resolves chat/forum
+        if (allowDup) payload.allow_duplicate = true;
         api('/api/forward-post', 'POST', payload)
           .then(function () { done++; }).catch(function (e) { failed++; console.warn('forward', e.message); })
           .then(function () { next(i + 1); });

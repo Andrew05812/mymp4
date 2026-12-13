@@ -419,9 +419,10 @@ def test_migration_v11_to_v12_backfills_normalized(tmp_path):
     conn2 = sqlite3.connect(str(tmp_path / "old.sqlite3"),
                             check_same_thread=False)
     conn2.row_factory = sqlite3.Row
-    db2 = Database(conn2)  # re-open -> migrate() runs step 12
+    db2 = Database(conn2)  # re-open -> migrate() runs step 12 (and 13)
     ver = conn2.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-    assert int(ver) == CURRENT_VERSION == 12
+    # the v11 DB chains through v12 (search backfill) and v13 (3.13.0 objects)
+    assert int(ver) == CURRENT_VERSION == 13
     row = conn2.execute(
         "SELECT caption_l, file_names_l FROM posts WHERE id=?",
         (p.id,)).fetchone()

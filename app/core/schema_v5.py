@@ -235,3 +235,46 @@ CREATE TABLE IF NOT EXISTS topics (
 );
 CREATE INDEX IF NOT EXISTS idx_topics_enabled ON topics(enabled);
 """
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 — v13 objects (ADDITIVE; applied by the v12 -> v13 migration in
+# db.py). The 3.12.0 code ignores all of them, so a rollback to 3.12.0 on a
+# v13 schema is safe (or restore the pre-3.13.0 backup).
+#
+#   posts.caption_explicit (column, added via _ensure_column in db.py):
+#       1 = the operator edited the caption explicitly; the auto-send path
+#       must use the post's caption as-is (no rule re-rendering).
+#       0 (default) = legacy behaviour: rules render the caption.
+#
+#   source_accounts: which account captured which source channel (FR-11) —
+#       per-account source import + the media-resolver's candidate order.
+#
+#   forwarded: the manual-forward ledger (FR-09.3). One row per
+#       (destination, source post, mode); the UNIQUE key makes the duplicate
+#       guard a plain primary lookup. dest_topic uses 0 as the "no forum
+#       topic" sentinel (Telegram's root topic), so the UNIQUE constraint
+#       cannot be defeated by NULL semantics.
+# ---------------------------------------------------------------------------
+FORWARDED_SQL = """
+CREATE TABLE IF NOT EXISTS source_accounts (
+    channel_id  INTEGER NOT NULL,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    first_seen  REAL NOT NULL,
+    PRIMARY KEY (channel_id, account_id)
+);
+
+CREATE TABLE IF NOT EXISTS forwarded (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    dest_chat        INTEGER NOT NULL,
+    dest_topic       INTEGER NOT NULL DEFAULT 0,
+    source_id        INTEGER NOT NULL,
+    origin_msg_id    INTEGER NOT NULL,
+    mode             TEXT NOT NULL,
+    delivered_msg_id INTEGER,
+    ts               REAL NOT NULL,
+    UNIQUE(dest_chat, dest_topic, source_id, origin_msg_id, mode)
+);
+CREATE INDEX IF NOT EXISTS idx_forwarded_source
+    ON forwarded(source_id, origin_msg_id);
+"""

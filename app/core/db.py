@@ -86,7 +86,7 @@ class ThreadLocalConnection:
                     pass
             self._conns.clear()
 
-CURRENT_VERSION = 12
+CURRENT_VERSION = 13
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -278,6 +278,24 @@ class Database:
                 self._backfill_search_text(conn)
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','12') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 13:
+                # 3.13.0: three ADDITIVE objects — a strict superset of v12.
+                # The 3.12.0 code ignores every one of them, so a rollback is
+                # "deploy 3.12.0 code on the v13 schema" or a backup restore.
+                # 1) posts.caption_explicit — the operator edited the caption
+                #    explicitly; auto-send must use the post's caption as-is.
+                #    Default 0 = legacy rule rendering (byte-for-byte).
+                self._ensure_column("posts", "caption_explicit",
+                                    "INTEGER NOT NULL DEFAULT 0")
+                # 2) source_accounts — which account captured which source
+                #    channel (FR-11: per-account import + media fallback).
+                # 3) forwarded — manual-forward ledger (FR-09.3): duplicate
+                #    protection + delivery history for manual forwards.
+                conn.executescript(schema_v5.FORWARDED_SQL)
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','13') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             conn.commit()
@@ -622,3 +640,48 @@ class Database:
             "INSERT OR IGNORE INTO sent(chat_id,msg_id) VALUES(?,?)", (chat_id, msg_id)
         )
         self.conn.commit()
+
+    # -- 3.13.0 manual-forward ledger (FR-09.3) ----------------------------
+    # `dest_topic` uses 0 as the "no forum topic" sentinel (Telegram's root
+    # topic), so the UNIQUE key can never be defeated by NULL semantics.
+    def forwarded_exists(self, dest_chat: int, dest_topic: int | None,
+                         source_id: int, origin_msg_id: int,
+                         mode: str) -> dict | None:
+        row = self.conn.execute(
+            """SELECT id, delivered_msg_id, ts FROM forwarded
+               WHERE dest_chat=? AND dest_topic=? AND source_id=?
+                 AND origin_msg_id=? AND mode=?""",
+            (dest_chat, dest_topic or 0, source_id, origin_msg_id, mode),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def record_forwarded(self, dest_chat: int, dest_topic: int | None,
+                         source_id: int, origin_msg_id: int, mode: str,
+                         delivered_msg_id: int | None = None) -> bool:
+        """Record a SUCCESSFUL manual forward (idempotent: an explicit
+        re-send with allow_duplicate updates the existing row)."""
+        self.conn.execute(
+            """INSERT INTO forwarded
+                   (dest_chat, dest_topic, source_id, origin_msg_id, mode,
+                    delivered_msg_id, ts)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(dest_chat, dest_topic, source_id, origin_msg_id, mode)
+               DO UPDATE SET delivered_msg_id = COALESCE(
+                                 excluded.delivered_msg_id,
+                                 forwarded.delivered_msg_id),
+                             ts = excluded.ts""",
+            (dest_chat, dest_topic or 0, source_id, origin_msg_id, mode,
+             delivered_msg_id, time.time()),
+        )
+        self.conn.commit()
+        return True
+
+    def list_forwarded(self, source_id: int, origin_msg_id: int) -> list:
+        """Delivery history of a post's manual forwards (newest last)."""
+        rows = self.conn.execute(
+            """SELECT dest_chat, dest_topic, mode, delivered_msg_id, ts
+               FROM forwarded
+               WHERE source_id=? AND origin_msg_id=? ORDER BY ts, id""",
+            (source_id, origin_msg_id),
+        ).fetchall()
+        return [dict(r) for r in rows]
