@@ -439,7 +439,7 @@ async def main() -> None:
         else:
             from app.core import miniapp_bot
             _launcher = miniapp_bot.MiniAppBot(token=_bot, mini_app_url=MINI_APP_URL,
-                                               access=access)
+                                               access=access, lock=db_lock)
             miniapp_bot.set_bot(_launcher)
             miniapp_task = asyncio.create_task(_launcher.run(),
                                                name="tg-video-miniapp-bot")

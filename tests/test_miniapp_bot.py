@@ -64,6 +64,14 @@ def _start_update(uid=42, chat=42, text="/start", update_id=1):
                         "text": text, "message_id": 1}}
 
 
+def _private_text(uid=42, chat=42, text="secret", mid=50, update_id=2):
+    """A plain (non-command) message in a PRIVATE chat."""
+    return {"update_id": update_id,
+            "message": {"chat": {"id": chat, "type": "private"},
+                        "from": {"id": uid}, "text": text,
+                        "message_id": mid}}
+
+
 def _make(access, updates=()):
     rec = _FakeClient(updates=updates)
     bot = mb.MiniAppBot(token="TOK", mini_app_url="https://app.example/mini",
@@ -96,25 +104,36 @@ def test_start_granted_shows_open_prompt():
 
 
 def test_start_ungranted_shows_login_prompt():
+    """3.13.0 T4.1 (FR-10): NO Mini App button before authentication — the
+    password is entered as a plain message in the chat."""
     bot, rec = _make(_FakeAccess(granted=()))
     asyncio.run(bot._handle(_start_update(uid=99)))
     assert len(rec.sent) == 1
     p = rec.sent[0]
     assert "пароль" in p["text"].lower()
-    assert _has_miniapp_button(p)  # button still present (gate enforces in-app)
+    assert not _has_miniapp_button(p)  # no button before auth
+    # the prompt is tracked so auth (Mini App or password) can delete it
+    assert bot._launch[99] == (42, 101)
 
 
 def test_non_start_message_is_ignored():
     bot, rec = _make(_FakeAccess(granted=(42,)))
+    # granted user: text is ignored even in a private chat
     asyncio.run(bot._handle(_start_update(text="hello")))
     asyncio.run(bot._handle(_start_update(text="/help")))
+    asyncio.run(bot._handle(_private_text(uid=42, text="hello")))
     assert rec.sent == []
+    assert rec.deleted == []
 
 
 def test_start_at_botname_matches():
     bot, rec = _make(_FakeAccess(granted=()))
     asyncio.run(bot._handle(_start_update(text="/start@MyMpmBot")))
-    assert len(rec.sent) == 1 and _has_miniapp_button(rec.sent[0])
+    assert len(rec.sent) == 1 and not _has_miniapp_button(rec.sent[0])
+    # a granted user gets the button with /start@ too
+    bot2, rec2 = _make(_FakeAccess(granted=(42,)))
+    asyncio.run(bot2._handle(_start_update(text="/start@MyMpmBot")))
+    assert len(rec2.sent) == 1 and _has_miniapp_button(rec2.sent[0])
 
 
 def test_channel_or_non_user_sender_ignored():
@@ -188,3 +207,179 @@ def test_singleton_hooks():
     assert bot._stop.is_set()
     mb.reset_for_tests()
     assert mb.get_bot() is None
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T4.2 (FR-10): password by chat message. The bot runs the SAME
+# Access.verify as the Mini App (allow-list, Argon2id, lockout ladder, DB
+# lock) and deletes the password message best-effort — success and failure.
+# ---------------------------------------------------------------------------
+
+def _acc_env(tmp_path, uid=42, pwd="s3cret-PASS", owner=999999):
+    import sqlite3
+    from app.core import password_auth as pa
+    from app.core.db import Database
+    conn = sqlite3.connect(str(tmp_path / "a.db"), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    Database(conn)
+    acc = pa.Access(conn, owner_id=owner)
+    acc.set_password(pwd)
+    return acc, conn
+
+
+def test_password_message_correct_grants_and_sends_launcher(tmp_path):
+    acc, conn = _acc_env(tmp_path, uid=42)
+    bot, rec = _make(acc, updates=())
+    asyncio.run(bot._handle(_private_text(uid=42, text="s3cret-PASS", mid=50)))
+    conn.close()
+    # the password message is deleted
+    assert rec.deleted == [{"chat_id": 42, "message_id": 50}]
+    # then the launcher WITH the button (now the user is granted)
+    launch = [p for p in rec.sent if _has_miniapp_button(p)]
+    assert len(launch) == 1
+    assert "Откройте mymp4" in launch[0]["text"]
+    # the password itself never appears in any sent text
+    assert all("s3cret-PASS" not in p["text"] for p in rec.sent)
+
+
+def test_password_message_wrong_rejected_and_deleted(tmp_path):
+    import sqlite3
+    acc, conn = _acc_env(tmp_path, uid=42)
+    bot, rec = _make(acc)
+    asyncio.run(bot._handle(_private_text(uid=42, text="wrong", mid=51)))
+    assert rec.deleted == [{"chat_id": 42, "message_id": 51}]
+    note = rec.sent[0]["text"]
+    assert "неверный пароль" in note.lower()
+    assert not _has_miniapp_button(rec.sent[0])
+    assert not acc.is_access_granted(42)
+    # the attempt was counted (lockout ladder state)
+    fails = conn.execute("SELECT fails FROM access_attempts WHERE user_id=42").fetchone()
+    assert fails["fails"] == 1
+    conn.close()
+
+
+def test_password_lockout_escalation_via_messages(tmp_path):
+    """5 consecutive wrong messages -> level 1 (1 min); the next message
+    answers with the lockout message (same counter as the Mini App)."""
+    acc, conn = _acc_env(tmp_path, uid=42)
+    bot, rec = _make(acc)
+    for i in range(5):
+        asyncio.run(bot._handle(_private_text(uid=42, text="bad%d" % i,
+                                               mid=60 + i)))
+    last5 = rec.sent[4]["text"]
+    assert "1 мин" in last5  # just locked for the first level
+    # 6th attempt: locked
+    asyncio.run(bot._handle(_private_text(uid=42, text="bad-again", mid=65)))
+    last = rec.sent[5]["text"]
+    assert "слишком много" in last.lower()
+    assert "1 мин" in last
+    conn.close()
+
+
+def test_password_attempt_ignored_in_group(tmp_path):
+    acc, conn = _acc_env(tmp_path, uid=42)
+    bot, rec = _make(acc)
+    upd = {"update_id": 1,
+           "message": {"chat": {"id": 8, "type": "group"},
+                       "from": {"id": 42}, "text": "s3cret-PASS",
+                       "message_id": 9}}
+    asyncio.run(bot._handle(upd))
+    assert rec.sent == [] and rec.deleted == []
+    assert not acc.is_access_granted(42)
+    conn.close()
+
+
+def test_password_attempt_ignored_for_granted(tmp_path):
+    acc, conn = _acc_env(tmp_path, uid=42)
+    res = acc.verify(42, "s3cret-PASS")
+    assert res["ok"]
+    bot, rec = _make(acc)
+    asyncio.run(bot._handle(_private_text(uid=42, text="anything", mid=70)))
+    assert rec.sent == [] and rec.deleted == []
+    conn.close()
+
+
+def test_password_delete_failure_not_fatal(tmp_path):
+    acc, conn = _acc_env(tmp_path, uid=42)
+    rec_ok = _FakeClient()
+    rec_fail = _FakeClient()
+
+    class _DelFailClient:
+        """deleteMessage fails (400-ish), everything else like the fake."""
+        def __init__(self):
+            self.sent = []
+            self._mid = 100
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def post(self, url, json=None, timeout=None):
+            if url.endswith("/getUpdates"):
+                return _Resp({"ok": True, "result": []})
+            if url.endswith("/sendMessage"):
+                self._mid += 1
+                self.sent.append(json)
+                return _Resp({"ok": True, "result": {"message_id": self._mid}})
+            if url.endswith("/deleteMessage"):
+                return _Resp({"ok": False, "description": "message to delete not found"})
+            return _Resp({"ok": False, "description": "unknown"})
+
+    bad = _DelFailClient()
+    bot = mb.MiniAppBot(token="TOK", mini_app_url="https://app.example/mini",
+                        access=acc, api_base="http://fake",
+                        client_factory=lambda: bad, poll_timeout=0,
+                        retry_delay=0.01)
+    asyncio.run(bot._handle(_private_text(uid=42, text="s3cret-PASS", mid=50)))
+    # the launcher was still sent despite the delete failure (honest warning
+    # goes to the log, not to the user)
+    assert any(_has_miniapp_button(p) for p in bad.sent)
+    conn.close()
+
+
+def test_concurrent_password_attempts_never_lose_increments(tmp_path):
+    """T4.4: two simultaneous attempts (e.g. bot message + Mini App on two
+    devices) serialize on the DB lock — the failure counter counts BOTH."""
+    import asyncio as aio
+    import threading
+    acc, conn = _acc_env(tmp_path, uid=42)
+    rec = _FakeClient()
+    bot = mb.MiniAppBot(token="TOK", mini_app_url="https://app.example/mini",
+                        access=acc, api_base="http://fake",
+                        client_factory=lambda: rec, poll_timeout=0,
+                        retry_delay=0.01, lock=threading.RLock())
+
+    async def scenario():
+        await aio.gather(
+            bot._handle(_private_text(uid=42, text="bad-1", mid=80)),
+            bot._handle(_private_text(uid=42, text="bad-2", mid=81)),
+        )
+
+    aio.run(scenario())
+    row = conn.execute("SELECT fails FROM access_attempts WHERE user_id=42").fetchone()
+    assert row["fails"] == 2  # no lost read-modify-write
+    conn.close()
+
+
+def test_password_verify_runs_under_db_lock(tmp_path):
+    # An RLock (like the production db_lock) so the spy can re-acquire from
+    # the very thread the bot holds it on.
+    import threading
+    acc, conn = _acc_env(tmp_path, uid=42)
+    lock = threading.RLock()
+    held_during_verify = []
+    orig = acc.verify
+
+    def spy(uid, pwd, **kw):
+        held_during_verify.append(lock.acquire(blocking=False))
+        if held_during_verify[-1]:
+            lock.release()
+        return orig(uid, pwd, **kw)
+
+    acc.verify = spy
+    bot = mb.MiniAppBot(token="TOK", mini_app_url="https://app.example/mini",
+                        access=acc, api_base="http://fake",
+                        client_factory=lambda: _FakeClient(), poll_timeout=0,
+                        retry_delay=0.01, lock=lock)
+    asyncio.run(bot._handle(_private_text(uid=42, text="wrong", mid=51)))
+    assert held_during_verify == [True]  # the API and the bot serialize
+    conn.close()

@@ -57,7 +57,7 @@ class MiniAppBot:
     def __init__(self, *, token: str, mini_app_url: str, access: Any,
                  api_base: str = API_BASE,
                  client_factory=None, poll_timeout: int = POLL_TIMEOUT,
-                 retry_delay: float = RETRY_DELAY) -> None:
+                 retry_delay: float = RETRY_DELAY, lock=None) -> None:
         self._token = token
         self._mini_app_url = mini_app_url
         self._access = access
@@ -65,7 +65,11 @@ class MiniAppBot:
         self._client_factory = client_factory
         self._poll_timeout = poll_timeout
         self._retry_delay = retry_delay
-        # user_id -> (chat_id, message_id) of the launcher message we sent.
+        # 3.13.0 T4.2: the SAME db lock the API's @locked wraps auth/verify
+        # with — a bot password attempt and a Mini App attempt serialize on
+        # the same read-modify-write (no lost lockout increments).
+        self._lock = lock
+        # user_id -> (chat_id, message_id) of the last prompt/launcher we sent.
         self._launch: dict[int, tuple[int, int]] = {}
         # user_ids whose launcher message must be deleted (drained by the loop).
         self._pending_delete: set[int] = set()
@@ -87,6 +91,56 @@ class MiniAppBot:
 
     def _api(self, method: str) -> str:
         return f"{self._api_base}/bot{self._token}/{method}"
+
+    def _launcher_markup(self) -> dict:
+        return {"inline_keyboard": [[{
+            "text": "Открыть mymp4",
+            "web_app": {"url": self._mini_app_url},
+        }]]}
+
+    async def _delete_message(self, chat_id: int, mid: int) -> bool:
+        """Best-effort deleteMessage: the password text must not remain in
+        the chat, but a delete failure is an honest warning, not a crash."""
+        try:
+            async with self._client() as client:
+                r = await client.post(self._api("deleteMessage"),
+                                      json={"chat_id": chat_id,
+                                            "message_id": mid}, timeout=15)
+                data = r.json()
+            if data.get("ok"):
+                return True
+            log.warning("miniapp bot: deleteMessage not ok chat=%s msg=%s: %s",
+                        chat_id, mid, data.get("description"))
+        except Exception:
+            log.warning("miniapp bot: deleteMessage failed chat=%s msg=%s",
+                        chat_id, mid, exc_info=True)
+        return False
+
+    async def _send(self, chat_id: int, user_id: int, text: str,
+                    markup: dict | None) -> None:
+        payload: dict = {"chat_id": chat_id, "text": text}
+        if markup:
+            payload["reply_markup"] = markup
+        try:
+            async with self._client() as client:
+                r = await client.post(self._api("sendMessage"), json=payload,
+                                      timeout=15)
+                r.raise_for_status()
+                data = r.json()
+        except Exception:
+            log.warning("miniapp bot: sendMessage failed for user %s", user_id,
+                        exc_info=True)
+            return
+        if data.get("ok"):
+            mid = int(data["result"]["message_id"])
+            prev = self._launch.get(user_id)
+            self._launch[user_id] = (int(chat_id), mid)
+            if prev and prev[1] != mid:
+                # superseded prompt/launcher: delete it so the chat stays clean
+                await self._delete_message(prev[0], prev[1])
+        else:
+            log.warning("miniapp bot sendMessage not ok for user %s: %s",
+                        user_id, data.get("description"))
 
     # -- main loop ---------------------------------------------------------
     async def run(self) -> None:
@@ -149,36 +203,78 @@ class MiniAppBot:
         chat_id = chat.get("id")
         user_id = sender.get("id")
         text = (msg.get("text") or "").strip()
-        if chat_id is None or user_id is None:
-            return
-        # /start (optionally /start@Botname), or a bare first message.
-        if not (text == "/start" or text.startswith("/start@")):
+        if chat_id is None or user_id is None or not text:
             return
         try:
             granted = bool(self._access.is_access_granted(user_id))
         except Exception:  # never let a grant-check error kill the loop
             log.exception("miniapp bot: grant check failed for user %s", user_id)
             granted = False
-        body = ("Откройте mymp4." if granted
-                else "Войдите в mymp4: нажмите кнопку и введите пароль.")
-        reply_markup = {"inline_keyboard": [[{
-            "text": "Открыть mymp4",
-            "web_app": {"url": self._mini_app_url},
-        }]]}
-        async with self._client() as client:
-            r = await client.post(self._api("sendMessage"), json={
-                "chat_id": chat_id, "text": body, "reply_markup": reply_markup,
-            }, timeout=15)
-            r.raise_for_status()
-            data = r.json()
-        if data.get("ok"):
-            mid = data["result"]["message_id"]
-            self._launch[user_id] = (int(chat_id), int(mid))
-            log.info("miniapp bot: launcher sent to user %s (granted=%s)",
-                     user_id, granted)
-        else:
-            log.warning("miniapp bot sendMessage not ok for user %s: %s",
-                        user_id, data.get("description"))
+        is_start = text == "/start" or text.startswith("/start@")
+        if is_start:
+            if granted:
+                await self._send(int(chat_id), int(user_id), "Откройте mymp4.",
+                                 self._launcher_markup())
+            else:
+                # 3.13.0 T4.1 (FR-10): NO button before authentication — the
+                # password is entered as a plain message in this chat.
+                await self._send(int(chat_id), int(user_id),
+                                 ("Войдите в mymp4. Введите пароль сообщением в "
+                                  "этот чат. Сообщение с паролем будет удалено."),
+                                 None)
+            return
+        if chat.get("type") == "private" and not granted:
+            # 3.13.0 T4.2 (FR-10): password attempt by chat message.
+            await self._handle_password_attempt(int(chat_id), int(user_id),
+                                                msg.get("message_id"), text)
+        # Groups/channels and granted users' text: ignored by design.
+
+    async def _handle_password_attempt(self, chat_id: int, user_id: int,
+                                       msg_id, password: str) -> None:
+        def _verify():
+            # Same serialization as the API's @locked auth/verify.
+            if self._lock is not None:
+                with self._lock:
+                    return self._access.verify(user_id, password)
+            return self._access.verify(user_id, password)
+
+        try:
+            res = await asyncio.to_thread(_verify)
+        except Exception:
+            log.exception("miniapp bot: password verify failed for user %s",
+                          user_id)
+            res = {"ok": False, "status": "invalid", "remaining": 0,
+                   "expires_at": None}
+        if res.get("ok"):
+            # Success: the password message is deleted best-effort, then the
+            # Mini App launcher with the button is sent.
+            if msg_id:
+                await self._delete_message(chat_id, int(msg_id))
+            await self._send(chat_id, user_id, "Откройте mymp4.",
+                             self._launcher_markup())
+            log.info("miniapp bot: password accepted for user %s", user_id)
+            return
+        if res.get("status") == "locked":
+            body = ("Слишком много неверных попыток. Повторная попытка через "
+                    + _fmt_dur(int(res.get("remaining") or 0)) + ".")
+        elif res.get("status") == "not_authorized":
+            body = "Доступ не выдан. Обратитесь к владельцу mymp4."
+        else:  # "invalid" — wrong password (or none configured)
+            rem = int(res.get("remaining") or 0)
+            body = ("Неверный пароль." if rem <= 0
+                    else "Неверный пароль. Повторная попытка через "
+                    + _fmt_dur(rem) + ".")
+        if msg_id:
+            # The password must not linger in the chat even on failure.
+            await self._delete_message(chat_id, int(msg_id))
+        try:
+            async with self._client() as client:
+                await client.post(self._api("sendMessage"),
+                                  json={"chat_id": chat_id, "text": body},
+                                  timeout=15)
+        except Exception:
+            log.warning("miniapp bot: failure notice send failed for user %s",
+                        user_id, exc_info=True)
 
     async def _drain_deletions(self) -> None:
         while self._pending_delete:
@@ -187,20 +283,27 @@ class MiniAppBot:
             if launch is None:
                 continue
             chat_id, mid = launch
-            try:
-                async with self._client() as client:
-                    await client.post(self._api("deleteMessage"),
-                                      json={"chat_id": chat_id,
-                                            "message_id": mid}, timeout=15)
+            if await self._delete_message(chat_id, mid):
                 log.info("miniapp bot: launcher message deleted for user %s",
                          user_id)
-            except Exception:
-                log.warning("miniapp bot: failed to delete launcher for user %s",
-                            user_id, exc_info=True)
 
 
 # -- module-level singleton: the sync auth endpoint calls notify_granted() --
 _bot: MiniAppBot | None = None
+
+
+def _fmt_dur(secs: int) -> str:
+    """Human-friendly lockout duration for the chat message."""
+    if secs <= 0:
+        return "немного"
+    if secs < 3600:
+        m = max(1, secs // 60)
+        return "1 мин" if m == 1 else f"{m} мин"
+    if secs < 86400:
+        h = secs // 3600
+        return "1 час" if h == 1 else f"{h} ч"
+    d = secs // 86400
+    return "1 день" if d == 1 else f"{d} дн."
 
 
 def get_bot() -> MiniAppBot | None:

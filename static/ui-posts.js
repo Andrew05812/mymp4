@@ -1003,11 +1003,14 @@
     var pwd = byId('authPwd').value;
     var btn = byId('authSubmit'); if (btn) btn.disabled = true;
     api('/api/auth/verify', 'POST', { password: pwd }).then(function (r) {
-      if (r.ok) { byId('authScreen').classList.remove('show'); byId('authPwd').value = ''; toast('Доступ выдан'); handleDeepLink(); }
+      // 3.13.0 T4.3 (FR-10): the password field is cleared on EVERY outcome
+      // (success, wrong password, lockout, not-authorized) — never lingers.
+      byId('authPwd').value = '';
+      if (r.ok) { byId('authScreen').classList.remove('show'); toast('Доступ выдан'); handleDeepLink(); }
       else if (r.status === 'locked') { showAuthScreen(true, r.lockout_remaining); }
       else if (r.status === 'not_authorized') { byId('noticeMsg').textContent = r.message || 'Ваш Telegram не в списке доступа.'; _showAuthForm('noticeForm'); }
       else { byId('authErr').textContent = 'Неверный пароль (' + r.remaining + ' попыток)'; }
-    }).catch(function (e) { byId('authErr').textContent = e.message; if (btn) btn.disabled = false; });
+    }).catch(function (e) { byId('authErr').textContent = e.message; byId('authPwd').value = ''; if (btn) btn.disabled = false; });
   }
   function submitBootstrap() {
     var p1 = byId('bootPwd').value, p2 = byId('bootPwd2').value, btn = byId('bootSubmit');
@@ -1022,7 +1025,7 @@
         toast('Пароль установлен, доступ выдан');
         handleDeepLink();
       });
-    }).catch(function (e) { byId('bootErr').textContent = e.message; if (btn) btn.disabled = false; });
+    }).catch(function (e) { byId('bootErr').textContent = e.message; byId('bootPwd').value = ''; byId('bootPwd2').value = ''; if (btn) btn.disabled = false; });
   }
 
   // -- source card "посты" button -------------------------------------------
