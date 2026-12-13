@@ -390,3 +390,41 @@ def test_editor_mask_flow_template_rendered_at_send(tmp_path):
     p2 = ps.set_caption(p.id, caption="plain", mode="replace", template=None)
     assert post_render.render_post_caption(p2).text == "plain"
     conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T1.1: caption_explicit flag + caption_original (the capture-time
+# original caption, preserved across edits so "Оригинал" always works).
+# ---------------------------------------------------------------------------
+
+def test_set_caption_marks_explicit(store):
+    class M:
+        def __init__(s):
+            s.video = None; s.gif = False; s.video_note = None
+            s.photo = 1; s.document = None; s.animation = None
+            s.text = "orig"; s.grouped_id = None
+    p = store.capture_single(source_id=1, origin_chat=-1,
+                             origin_msg_id=1, message=M())
+    assert p.caption_explicit == 0          # captured default: legacy rules
+    p = store.set_caption(p.id, caption="edited", mode="replace")
+    assert p.caption_explicit == 1
+    p = store.set_caption(p.id, caption="edited", mode="replace",
+                          explicit=False)   # reset to rules
+    assert p.caption_explicit == 0
+
+
+def test_caption_original_preserved_across_edits(store):
+    class M:
+        def __init__(s):
+            s.video = None; s.gif = False; s.video_note = None
+            s.photo = 1; s.document = None; s.animation = None
+            s.text = "original text"; s.grouped_id = None
+    p = store.capture_single(source_id=1, origin_chat=-1,
+                             origin_msg_id=1, message=M())
+    assert p.caption_original == "original text"
+    p = store.set_caption(p.id, caption="edited", mode="replace")
+    assert p.caption_original == "original text"
+    assert p.caption == "edited"
+    # reset must not lose the original either
+    p = store.set_caption(p.id, caption="edited", mode="keep", explicit=False)
+    assert p.caption_original == "original text"

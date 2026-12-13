@@ -1098,13 +1098,17 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             d["link"] = tglinks.message_link(
                 chat_id=p.origin_chat, msg_id=p.origin_msg_id,
                 username=src.get("username"), source_id=p.source_id).to_dict()
-            d["rendered_caption"] = post_render.render_post_caption(p, vars_=_caption_vars(p, src)).to_dict()
+            d["rendered_caption"] = _post_rendered_caption(
+                p, src, database, rule_resolver).to_dict()
             return d
 
         class CaptionIn(BaseModel):
             caption: str = Field(max_length=100000)
             mode: str = Field(pattern="^(keep|replace|prepend|append|remove)$")
             template: str | None = Field(default=None, max_length=2000)
+            # 3.13.0 T1.1: drop the explicit flag — the post returns to the
+            # rules (auto-send re-renders the caption from the rules).
+            reset_to_rules: bool = False
 
         class ForwardPostRequest(BaseModel):
             post_id: int
@@ -1127,7 +1131,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
         @app.put("/api/posts/{post_id}/caption", dependencies=[Depends(auth_dep)])
         def put_caption(post_id: int, r: CaptionIn):
-            p = post_store.set_caption(post_id, caption=r.caption, mode=r.mode, template=r.template)
+            if r.reset_to_rules:
+                p = post_store.set_caption(post_id, caption=r.caption,
+                                           mode="keep", template=None,
+                                           explicit=False)
+            else:
+                p = post_store.set_caption(post_id, caption=r.caption,
+                                           mode=r.mode, template=r.template)
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
             return p.to_dict()
@@ -1912,6 +1922,31 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
     return {"ok": True, "mode": "custom",
             "delivered_msg_id": getattr(delivered, "id", None),
             "caption_truncated": False, "topic_id": reply_to}
+
+
+def _post_rendered_caption(post, src: dict, database=None, rule_resolver=None):
+    """3.13.0 T1.1 (FR-06): the caption preview for a post — preview == send.
+
+    * caption_explicit=1 (operator edited the description): rendered with the
+      post's own mode/template — exactly what the custom-forward and send
+      paths deliver.
+    * caption_explicit=0: rendered with the RULES via the same function the
+      auto-send path uses (rules.apply_caption) — so the preview shows what
+      auto-send will deliver, not a different renderer's guess.
+    """
+    from app.core import post_render
+    if getattr(post, "caption_explicit", 0):
+        return post_render.render_post_caption(post, vars_=_caption_vars(post, src))
+    if rule_resolver is None or database is None:
+        # No rule context (test/stub app): fall back to the post's own config
+        # (historical behaviour).
+        return post_render.render_post_caption(post, vars_=_caption_vars(post, src))
+    eff = rule_resolver.effective(post.source_id, database.assignment_for(post.source_id))
+    base = post.caption or ""
+    return post_render.RenderedCaption(
+        text=rulesmod.apply_caption(eff, base, _caption_vars(post, src)),
+        truncated=False, original_length=len(base),
+        limit=post_render.TG_TEXT_LIMIT)
 
 
 def _caption_vars(post, src: dict) -> dict:

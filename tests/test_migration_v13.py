@@ -55,6 +55,11 @@ def test_v12_to_v13_lossless(tmp_path):
 
     # ---- simulate the pre-3.13.0 state (schema v12) ----
     conn.execute("UPDATE meta SET value='12' WHERE key='schema_version'")
+    # The 3.12.0 code did not know these columns: drop them entirely so the
+    # migration has to (re)create AND backfill them — exactly the production
+    # path (rows captured by 3.12.0 have no caption_original at all).
+    conn.execute("ALTER TABLE posts DROP COLUMN caption_explicit")
+    conn.execute("ALTER TABLE posts DROP COLUMN caption_original")
     conn.commit()
     conn.close()
 
@@ -89,6 +94,11 @@ def test_v12_to_v13_lossless(tmp_path):
     assert conn2.execute(
         "SELECT caption_explicit FROM posts WHERE id=?",
         (p1.id,)).fetchone()[0] == 0
+    # caption_original backfilled from the capture-time caption for legacy
+    # rows (the v12 file had no such column at all)
+    assert conn2.execute(
+        "SELECT caption_original FROM posts WHERE id=?",
+        (p1.id,)).fetchone()[0] == "hello"
 
     # idempotency + FK health: reopening changes nothing
     conn2.close()

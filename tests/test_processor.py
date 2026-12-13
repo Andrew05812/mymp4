@@ -412,3 +412,77 @@ def test_single_video_floodwait_still_retry(db):
     st = _run(proc, FakeClient(_msg(duration=60)), q)
     assert st == "retry_wait"
     assert q.get(1)["status"] == "retry_wait"
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T1.1: an operator-edited post caption (caption_explicit=1) is
+# delivered AS-IS (rendered by the post's own mode/template) — the rules
+# never re-render it (FR-05.4). A post without an explicit caption follows
+# the legacy rules path byte-for-byte (default unchanged).
+# ---------------------------------------------------------------------------
+
+class _CapSink:
+    """Records (chat, caption) for the T1.1 caption assertions."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send_file(self, chat, media, *, caption, reply_to):
+        self.sent.append((chat, caption))
+        return _SentMsg(9001)
+
+    async def send_album(self, chat, media, *, caption, reply_to):
+        self.sent.append((chat, caption))
+        return _SentMsg(9002)
+
+
+def _proc_with_store(db, sink, store):
+    ev = EventLog(db.conn)
+    return VideoProcessor(
+        resolver=RuleResolver(db.conn), is_sent=db.is_sent,
+        mark_sent=db.mark_sent, events=ev, target_chat=-100,
+        category_of=lambda sid: 1, category_topic=lambda cid: 7,
+        category_name=lambda cid: "C1",
+        source_info=lambda sid: ("Chan", "ch"), sink=sink, post_store=store)
+
+
+def test_explicit_post_caption_wins_over_rules(db):
+    from app.core.posts import PostStore
+    store = PostStore(db.conn)
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    res = RuleResolver(db.conn)
+    res.save_source_rules(1001, {"caption_mode": "prepend",
+                                 "caption_template": "From {source_title}"})
+    p = store.capture_single(source_id=1001, origin_chat=1001,
+                             origin_msg_id=5, message=_msg())
+    p = store.set_caption(p.id, caption="{source_title}!", mode="replace",
+                          template="{source_title}!")
+    q = Queue(db.conn, eventlog=EventLog(db.conn))
+    q.enqueue(1001, 5)
+    sink = _CapSink()
+    proc = _proc_with_store(db, sink, store)
+    proc.resolver = res
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "succeeded"
+    # the explicit mask rendered with the context — NOT the rules' "From Chan"
+    assert sink.sent[0][1] == "Chan!"
+
+
+def test_non_explicit_post_uses_rules(db):
+    """Default (caption_explicit=0): the rules path is unchanged."""
+    from app.core.posts import PostStore
+    store = PostStore(db.conn)
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    res = RuleResolver(db.conn)
+    res.save_source_rules(1001, {"caption_mode": "prepend",
+                                 "caption_template": "From {source_title}"})
+    store.capture_single(source_id=1001, origin_chat=1001,
+                         origin_msg_id=5, message=_msg())
+    q = Queue(db.conn, eventlog=EventLog(db.conn))
+    q.enqueue(1001, 5)
+    sink = _CapSink()
+    proc = _proc_with_store(db, sink, store)
+    proc.resolver = res
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "succeeded"
+    assert sink.sent[0][1] == "From Chan\nhello"

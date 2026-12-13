@@ -266,3 +266,52 @@ def test_topics_dest_timeout_marks_unknown_partial_kept(db):
     assert st2 == "succeeded"
     assert clean.chats == [-1002]
     assert db.is_sent(1001, 5) is True
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T1.1: an explicit post caption wins over the per-Topic policies too
+# (FR-05.4: the operator's edited description is never re-rendered by the
+# routing layer).
+# ---------------------------------------------------------------------------
+
+class _CaptionSink:
+    """Records (chat, caption) so the delivered caption can be asserted."""
+
+    def __init__(self):
+        self.sends = []
+
+    async def send_file(self, chat, media, *, caption, reply_to):
+        self.sends.append((chat, caption))
+        return True
+
+    async def send_album(self, chat, media, *, caption, reply_to):
+        self.sends.append((chat, caption))
+        return True
+
+
+def test_explicit_post_caption_wins_over_topic_policy(db):
+    db.set_routing_mode("topics")
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    db.insert_topic(name="T1", chat_id=-1001, forum_topic_id=11,
+                    policy={"allow_video": True, "caption_mode": "prepend",
+                            "caption_template": "T:{source_title}"})
+    from app.core.posts import PostStore
+    store = PostStore(db.conn)
+    p = store.capture_single(source_id=1001, origin_chat=1001,
+                             origin_msg_id=5, message=_msg())
+    p = store.set_caption(p.id, caption="EXPLICIT", mode="replace")
+    q = Queue(db.conn, eventlog=EventLog(db.conn))
+    q.enqueue(1001, 5)
+    sink = _CaptionSink()
+    ev = EventLog(db.conn)
+    proc = VideoProcessor(
+        resolver=RuleResolver(db.conn), is_sent=db.is_sent,
+        mark_sent=db.mark_sent, events=ev, target_chat=-100,
+        category_of=lambda sid: 1, category_topic=lambda cid: 7,
+        category_name=lambda cid: "C1",
+        source_info=lambda sid: ("Chan", "ch"), sink=sink,
+        post_store=store,
+        topics_provider=lambda: (db.get_routing_mode(), db.list_topics()))
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "succeeded"
+    assert sink.sends == [(-1001, "EXPLICIT")]

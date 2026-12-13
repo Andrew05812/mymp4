@@ -160,6 +160,12 @@ class Post:
     ts: float
     deleted_at: float | None
     items: list[dict] = field(default_factory=list)
+    # 3.13.0 T1.1: the operator edited this caption explicitly (auto-send must
+    # deliver it as-is, never re-rendered by the rules). 0 = legacy rules.
+    caption_explicit: int = 0
+    # The capture-time original caption — preserved across edits so the
+    # editor's "Оригинал" always restores the real original text.
+    caption_original: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -167,7 +173,10 @@ class Post:
             "origin_chat": self.origin_chat, "origin_msg_id": self.origin_msg_id,
             "grouped_id": self.grouped_id, "kind": self.kind, "media_type": self.media_type,
             "caption": self.caption, "caption_mode": self.caption_mode,
-            "caption_template": self.caption_template, "frame_path": self.frame_path,
+            "caption_template": self.caption_template,
+            "caption_explicit": self.caption_explicit,
+            "caption_original": self.caption_original,
+            "frame_path": self.frame_path,
             "frame_source": self.frame_source, "ts": self.ts, "deleted_at": self.deleted_at,
             "items": list(self.items),
         }
@@ -195,12 +204,13 @@ class PostStore:
             """INSERT OR IGNORE INTO posts
                (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
                 kind, media_type, caption, caption_mode, frame_source, ts,
-                caption_l, file_names_l)
-               VALUES (?,?,?,?,?,?,?,?,'keep','none',?,?,?)
+                caption_l, file_names_l, caption_original)
+               VALUES (?,?,?,?,?,?,?,?,'keep','none',?,?,?,?)
                ON CONFLICT(source_id, origin_msg_id) DO NOTHING""",
             (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
              kind, media, caption, ts,
-             norm_search_text(caption), norm_search_text(file_name)),
+             norm_search_text(caption), norm_search_text(file_name),
+             caption),
         )
         # Store the real media metadata as a single item so the Mini App can
         # show the actual asset (thumbnail / file), not a decorative icon.
@@ -255,10 +265,10 @@ class PostStore:
                 """INSERT OR IGNORE INTO posts
                    (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
                     kind, media_type, caption, caption_mode, frame_source, ts,
-                    caption_l, file_names_l)
-                   VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?,?,?)""",
+                    caption_l, file_names_l, caption_original)
+                   VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?,?,?,?)""",
                 (source_id, account_id, origin_chat, anchor_msg_id, grouped_id,
-                 caption, ts, norm_search_text(caption), item_names),
+                 caption, ts, norm_search_text(caption), item_names, caption),
             )
             post_id = int(self.conn.execute(
                 "SELECT id FROM posts WHERE source_id=? AND origin_msg_id=?",
@@ -344,7 +354,10 @@ class PostStore:
             origin_chat=r["origin_chat"], origin_msg_id=r["origin_msg_id"],
             grouped_id=r["grouped_id"], kind=r["kind"], media_type=r["media_type"],
             caption=r["caption"], caption_mode=r["caption_mode"] or "keep",
-            caption_template=r["caption_template"], frame_path=r["frame_path"],
+            caption_template=r["caption_template"],
+            caption_explicit=int(r["caption_explicit"] or 0) if "caption_explicit" in r.keys() else 0,
+            caption_original=r["caption_original"] if "caption_original" in r.keys() else None,
+            frame_path=r["frame_path"],
             frame_source=r["frame_source"] or "none", ts=r["ts"],
             deleted_at=r["deleted_at"], items=item_dicts,
         )
@@ -471,13 +484,17 @@ class PostStore:
 
     # -- mutate ------------------------------------------------------------
     def set_caption(self, post_id: int, *, caption: str, mode: str,
-                    template: str | None = None) -> Post:
+                    template: str | None = None,
+                    explicit: bool = True) -> Post:
         # 3.12.0: the normalized search column follows the caption on every
         # edit, so the index can never drift from the displayed text.
+        # 3.13.0 T1.1: caption_explicit marks an operator-edited caption
+        # (auto-send delivers it as-is); caption_original is never touched.
         self.conn.execute(
             """UPDATE posts SET caption=?, caption_mode=?, caption_template=?,
-               caption_l=? WHERE id=?""",
-            (caption, mode, template, norm_search_text(caption), post_id),
+               caption_explicit=?, caption_l=? WHERE id=?""",
+            (caption, mode, template, 1 if explicit else 0,
+             norm_search_text(caption), post_id),
         )
         self.conn.commit()
         p = self.get(post_id)

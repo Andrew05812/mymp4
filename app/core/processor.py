@@ -47,7 +47,7 @@ ALBUM_WINDOW = 60       # message-id window used to collect an album
 class VideoProcessor:
     def __init__(self, *, resolver, is_sent, mark_sent, events, target_chat,
                  category_of, category_topic, category_name, source_info,
-                 sink, topics_provider=None):
+                 sink, topics_provider=None, post_store=None):
         self.resolver = resolver
         self.is_sent = is_sent
         self.mark_sent = mark_sent
@@ -63,6 +63,35 @@ class VideoProcessor:
         # Topics; otherwise (None or "legacy") the historical single-target path
         # below runs UNCHANGED.
         self.topics_provider = topics_provider
+        # 3.13.0 T1.1: optional PostStore. When present, a post whose caption
+        # the operator edited explicitly (caption_explicit=1) is delivered
+        # with THAT caption (its own mode/template rendering) — the rules and
+        # Topic policies never re-render it (FR-05.4). Absent/None: the
+        # legacy rules path runs unchanged.
+        self.post_store = post_store
+
+    def _explicit_post_caption(self, msg, source_id: int, category_id, ctx) -> str | None:
+        """Return the operator's explicit caption for this message, or None.
+
+        None means "no explicit caption" — the caller falls back to the
+        rules/Topic-policy rendering (default behaviour, byte-for-byte).
+        """
+        if self.post_store is None:
+            return None
+        msg_id = getattr(msg, "id", None)
+        if not msg_id:
+            return None
+        try:
+            p = self.post_store.get_by_origin(source_id, int(msg_id))
+        except Exception:
+            return None
+        if p is None or not getattr(p, "caption_explicit", 0):
+            return None
+        from app.core import post_render
+        try:
+            return post_render.render_post_caption(p, vars_=ctx).text
+        except Exception:
+            return None
 
     def _emit(self, etype, **kw):
         try:
@@ -200,6 +229,10 @@ class VideoProcessor:
         original_text = text
         topic_by_id = {t.id: t for t in topics}
         fallback_caption = self._caption(msg, source_id, category_id)
+        # 3.13.0 T1.1: an explicit post caption wins over per-Topic policies
+        # (the operator edited THIS post's description on purpose).
+        explicit_caption = self._explicit_post_caption(msg, source_id,
+                                                       category_id, ctx)
 
         already = set(queue.get_delivered_dests(tid))
         to_send = [d for d in dests
@@ -214,7 +247,9 @@ class VideoProcessor:
             chat = d["chat_id"] or self.target_chat
             reply_to = d["topic_forum_id"]
             t = topic_by_id.get(d["topic_id"])
-            if t is not None:
+            if explicit_caption is not None:
+                caption = explicit_caption
+            elif t is not None:
                 caption = topics_mod.preview_caption(t, original_text, vars_=ctx)
             else:
                 caption = fallback_caption
@@ -274,9 +309,12 @@ class VideoProcessor:
             category=cname or "", source_link=link)
 
     def _caption(self, msg, source_id: int, category_id: int | None) -> str:
+        ctx = self._caption_context(msg, source_id, category_id)
+        explicit = self._explicit_post_caption(msg, source_id, category_id, ctx)
+        if explicit is not None:
+            return explicit
         cfg = self.resolver.effective(source_id, category_id)
-        return rules.apply_caption(cfg, getattr(msg, "text", "") or "",
-                                   self._caption_context(msg, source_id, category_id))
+        return rules.apply_caption(cfg, getattr(msg, "text", "") or "", ctx)
 
     async def _send_single(self, client, queue, task, msg, source_id,
                            category_id, topic_id) -> str:

@@ -212,7 +212,8 @@ _tg_processor = VideoProcessor(
     resolver=rule_resolver, is_sent=db.is_sent, mark_sent=db.mark_sent,
     events=event_log, target_chat=TARGET_CHAT, category_of=_category_of,
     category_topic=_category_topic, category_name=_category_name,
-    source_info=_source_info, sink=_sink, topics_provider=_topics_provider)
+    source_info=_source_info, sink=_sink, topics_provider=_topics_provider,
+    post_store=post_store)
 
 
 def _route_exists(chat_id):

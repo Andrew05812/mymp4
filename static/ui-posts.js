@@ -572,7 +572,9 @@
   function openEditor(postId) {
     api('/api/posts/' + postId).then(function (d) {
       var hasTpl = !!(d.caption_template && String(d.caption_template).trim());
-      var original = d.rendered_caption.text;
+      // 3.13.0 T1.1: "Оригинал" restores the CAPTURE-TIME original caption
+      // (caption_original, preserved across edits) — not the last-saved text.
+      var original = d.caption_original || d.caption || (d.rendered_caption && d.rendered_caption.text) || '';
       var caption = hasTpl ? d.caption_template : (d.caption || original);
       var sheet = byId('editorSheet');
       sheet.innerHTML =
@@ -582,6 +584,7 @@
         '  <button type="button" class="btn" data-mode="replace">Заменить</button>' +
         '  <button type="button" class="btn" data-mode="original">Оригинал</button>' +
         '  <button type="button" class="btn" data-mode="tpl">Маска</button>' +
+        '  <button type="button" class="btn" id="edRules" title="Вернуть авто-описание по правилам канала/источника">По правилам</button>' +
         '</div>' +
         '<p id="edTplHint" style="display:none;font-size:12px;color:var(--hint);margin:6px 0">' +
         'Переменные: {source_title} {source_username} {date} {time} {category} {original_caption} {source_link}. Рендерится тем же механизмом, что и отправка.</p>' +
@@ -629,6 +632,14 @@
           .catch(function (e) { toast(e.message, 'error'); });
       };
       byId('edCancel').onclick = closeEditor;
+      // 3.13.0 T1.1: return the post to the rules (caption_explicit=0) —
+      // auto-send re-renders the caption from the source/category rules.
+      byId('edRules').onclick = function () {
+        api('/api/posts/' + d.id + '/caption', 'PUT',
+            { caption: original, mode: 'keep', template: null, reset_to_rules: true })
+          .then(function () { toast('Описание снова по правилам'); closeEditor(); if (state.sourceId) refreshPosts(); })
+          .catch(function (e) { toast(e.message, 'error'); });
+      };
       sheet.querySelector('[data-close]').onclick = closeEditor;
       setMode('replace');
     }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });

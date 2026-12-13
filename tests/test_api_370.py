@@ -491,3 +491,41 @@ def test_forward_check_reports_existing_duplicates(env):
     r3 = env["client"].post("/api/forward-check", headers=H(), json={
         "post_ids": [post.id], "dest_channel": -2004, "mode": "custom"})
     assert r3.json()["duplicates"] == []
+
+
+# -- 3.13.0 T1.1: preview == send for post descriptions ----------------------
+# A non-explicit post's preview shows what AUTO-SEND will deliver (the rules
+# rendering); an explicit post shows the operator's text; reset returns to
+# the rules. The original caption (caption_original) survives edits.
+
+def test_post_preview_reflects_rules_for_non_explicit(env):
+    post = _seed_post(env, msg_id=6101, kind="video", caption="orig")
+    res = RuleResolver(env["conn"])
+    res.save_source_rules(post.source_id, {"caption_mode": "append",
+                                           "caption_template": "(src)"})
+    g = env["client"].get(f"/api/posts/{post.id}", headers=H())
+    assert g.status_code == 200
+    assert g.json()["rendered_caption"]["text"] == "orig\n(src)"
+
+
+def test_post_preview_uses_explicit_caption_and_reset(env):
+    post = _seed_post(env, msg_id=6102, kind="video", caption="orig")
+    res = RuleResolver(env["conn"])
+    res.save_source_rules(post.source_id, {"caption_mode": "append",
+                                           "caption_template": "(src)"})
+    r = env["client"].put(f"/api/posts/{post.id}/caption", headers=H(),
+                          json={"caption": "MY CAP", "mode": "replace"})
+    assert r.status_code == 200
+    j = env["client"].get(f"/api/posts/{post.id}", headers=H()).json()
+    assert j["rendered_caption"]["text"] == "MY CAP"
+    assert j["caption_explicit"] == 1
+    assert j["caption_original"] == "orig"
+    # reset to rules: the preview returns to the rules rendering
+    r2 = env["client"].put(f"/api/posts/{post.id}/caption", headers=H(),
+                           json={"caption": "orig", "mode": "keep",
+                                 "reset_to_rules": True})
+    assert r2.status_code == 200
+    j2 = env["client"].get(f"/api/posts/{post.id}", headers=H()).json()
+    assert j2["rendered_caption"]["text"] == "orig\n(src)"
+    assert j2["caption_explicit"] == 0
+    assert j2["caption_original"] == "orig"

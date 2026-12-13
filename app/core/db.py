@@ -289,6 +289,15 @@ class Database:
                 #    Default 0 = legacy rule rendering (byte-for-byte).
                 self._ensure_column("posts", "caption_explicit",
                                     "INTEGER NOT NULL DEFAULT 0")
+                # caption_original — the capture-time caption, preserved
+                # across edits (the editor's "Оригинал" button). Legacy rows
+                # are backfilled from the current caption (idempotent; rows
+                # that were already edited before 3.13.0 keep their edited
+                # text as the best available original).
+                self._ensure_column("posts", "caption_original", "TEXT")
+                conn.execute(
+                    "UPDATE posts SET caption_original=caption "
+                    "WHERE caption_original IS NULL AND caption IS NOT NULL")
                 # 2) source_accounts — which account captured which source
                 #    channel (FR-11: per-account import + media fallback).
                 # 3) forwarded — manual-forward ledger (FR-09.3): duplicate
