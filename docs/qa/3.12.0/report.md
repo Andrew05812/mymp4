@@ -26,14 +26,15 @@
 - `app/api/ops.py`: `GET /api/posts/{id}/media` для video/animation/video-note/document — стримит из оригинального файла Telegram только запрошенный слайс; `HEAD`-роут; MIME по расширению `file_name`; фото — прежний путь (ограниченный кэш 3.11.0); «JPEG вместо видео» удалён; фоновый генератор кадра сам качает через LRU-кэш. Тикет прежний (HMAC, TTL 900 с, привязан к `(post,pos)`, проверено: чужой pos → 401).
 - `static/ui-posts.js`: одна авторе-выдача тикета при истечении; ручная кнопка повторной загрузки сохранена; debounce/AbortController не тронуты.
 
-## 2. Проверки (до деплоя)
+## 2. Проверки (локальные до деплоя + production после)
 
 | Слой | Команда | Результат |
 |---|---|---|
 | Backend (Windows) | `.venv -m pytest -p no:warnings` | **493 passed, 2 skipped** (371 базовых + 122 новых/обновлённых) |
 | Backend (Linux) | docker `mp4linux-base` `pytest -q` | **exit 0** |
 | Frontend | `node --test tests/frontend/` | **23/23** |
-| Browser E2E (новый) | `tests/e2e/e2e_3120_search_stream.py` (Playwright, живой сервер + реальные Range-замеры) | **18/18 ok:true** — поиск (частичный номер «42421»→№424211 первый, ЗАГЛАВНЫЕ = строчные, середина слова, no-match, без stale-мигания), видео decode+playback, **seek → Range bytes=1540096-**, album 2-е вложение сыграно **без полного скачивания** (transport-счётчик: только запрошенные байты), close/reopen — новый тикет |
+| Browser E2E (фикстура) | `tests/e2e/e2e_3120_search_stream.py` (Playwright, живой сервер + реальные Range-замеры) | **18/18 ok:true** — поиск (частичный номер «42421»→№424211 первый, ЗАГЛАВНЫЕ = строчные, середина слова, no-match, без stale-мигания), видео decode+playback, **seek → Range bytes=1540096-**, album 2-е вложение сыграно **без полного скачивания** (transport-счётчик: только запрошенные байты), close/reopen — новый тикет |
+| **Browser E2E (PRODUCTION)** | `tests/e2e/e2e_3120_prod_browser.py` — реальный фронтенд + реальный API + реальные данные (467 постов) через SSH-туннель, auth = валидный initData штатной подписью (Telegram.WebApp stub, SDK-скрипт блокируется) | **12/12 ok:true** — поиск: «58837» → пост 360 первым, «8837» → находит, «СКИДЫВАЕ» == «скидывае» (3 == 3); видео №58837 (13.88 МБ): decode + playback, **seek 75% → Range `bytes=10256384-`**, стриминг 206, capability-probe (200) клиентом не дособран (92 КБ из 13.88 МБ — первый байт не ждал полное скачивание), 0 JS-ошибок |
 | E2E-регресс | `e2e_390/391/392/393` + `e2e_media_playback_20261211` | **ALL PASS / 0 failed** |
 | Миграция v11→v12 | на КОПИИ prod-бэкапа (`/tmp/mig-test-3120`) | schema 12, integrity ok, 467 постов, `caption_l NULL: 0`, кириллица `'ВСЕ ОГРАНИЧЕНИЯ СНЯТЫ'→'все ограничения сняты'`, count==list |
 
