@@ -1906,6 +1906,18 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     log.warning(
                         "forward original delivery_unknown post=%s dest=%s: %s: %s",
                         p.id, dest_peer, type(e).__name__, e)
+                    # 3.13.0 T8.4: an honest audit row for the UNKNOWN outcome
+                    # (the success audit is below; without this one an operator
+                    # auditing the trail sees the attempt only in app logs).
+                    try:
+                        database.audit(
+                            "post.forward.unknown",
+                            target=f"post {p.id} -> {payload.dest_channel}"
+                                   + (f":{reply_to}" if reply_to else ""),
+                            detail=f"mode={payload.mode}, "
+                                   f"error={type(e).__name__}")
+                    except Exception:
+                        pass
                     return {"ok": False, "status": "delivery_unknown", "mode": "original",
                             "detail": ("Состояние пересылки неизвестно: сообщение могло уже "
                                        "быть доставлено. Автоповтор не выполняется, чтобы не "
@@ -2270,6 +2282,15 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
             log.warning(
                 "forward custom delivery_unknown post=%s dest=%s reply_to=%s: %s: %s",
                 post.id, dest_peer, reply_to, type(e).__name__, e)
+            # 3.13.0 T8.4: honest audit row for the UNKNOWN outcome.
+            try:
+                database.audit(
+                    "post.forward.unknown",
+                    target=f"post {post.id} -> {dest_channel}"
+                           + (f":{reply_to}" if reply_to else ""),
+                    detail=f"mode=custom, error={type(e).__name__}")
+            except Exception:
+                pass
             return {"ok": False, "status": "delivery_unknown", "mode": "custom",
                     "detail": ("Состояние отправки неизвестно: сообщение могло уже "
                                "быть доставлено. Автоповтор не выполняется, чтобы не "
