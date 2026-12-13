@@ -348,3 +348,67 @@ def test_single_video_transient_still_retry(db):
     assert st == "retry_wait"
     assert len(ev.query(etype="video.retry", source_id=1001)) == 1
     assert len(ev.query(etype="video.delivery_failed", source_id=1001)) == 0
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T2.1: an AMBIGUOUS single-send error (timeout / dropped connection /
+# RPC 5xx) cannot prove Telegram's verdict — the request may have been
+# delivered and only the ack was lost. Such tasks must go to
+# delivery_unknown (operator confirms via verify-retry), NOT to retry_wait
+# with a blind re-send (duplicate). Safe rejections stay retry_wait.
+# (The album path already behaves this way — D-357-2; now the single path
+# and the per-topic destination path match it.)
+# ---------------------------------------------------------------------------
+
+def test_single_video_timeout_marks_unknown_no_auto_reclaim(db):
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink(raise_exc=TimeoutError("read timed out"))
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 5)
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "delivery_unknown"
+    assert q.get(1)["status"] == "delivery_unknown"
+    # No blind re-send: claim() must never auto-reclaim delivery_unknown.
+    assert q.claim(limit=5) == []
+    # Operator confirms the destination is clean -> explicit verify-retry.
+    assert q.verify_and_retry(1) is True
+    assert q.get(1)["status"] == "pending"
+    clean = _AlbumSink()
+    st2 = _run(make_processor(db, clean), FakeClient(_msg(duration=60)), q)
+    assert st2 == "succeeded"
+    assert clean.delivery_counts.get("media") == 1
+
+
+def test_single_video_connection_error_marks_unknown(db):
+    """Builtin ConnectionError (telethon raises it on drop/reset) ->
+    delivery_unknown. (TimeoutError is tested separately — it is NOT a
+    subclass of ConnectionError; the classifier lists both.)"""
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink(raise_exc=ConnectionError("disconnected mid-send"))
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 5)
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "delivery_unknown"
+
+
+def test_single_video_rpc_server_error_marks_unknown(db):
+    """RPC 5xx: the server may have processed the request -> unknown."""
+    from telethon.errors import ServerError
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink(raise_exc=ServerError(500, "server error"))
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 5)
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "delivery_unknown"
+
+
+def test_single_video_floodwait_still_retry(db):
+    """FloodWait proves the request was NOT delivered -> retry_wait."""
+    from telethon.errors import FloodWaitError
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    sink = _AlbumSink(raise_exc=FloodWaitError(7))
+    proc, q, ev = _album_proc(db, sink)
+    q.enqueue(1001, 5)
+    st = _run(proc, FakeClient(_msg(duration=60)), q)
+    assert st == "retry_wait"
+    assert q.get(1)["status"] == "retry_wait"

@@ -287,9 +287,20 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     if it.get("queue_task_id")}
         if task_ids and database is not None:
             qm = ",".join("?" * len(task_ids))
-            pmap = dict(database.conn.execute(
-                f"SELECT id, post_id FROM queue WHERE id IN ({qm})",
-                tuple(task_ids)).fetchall())
+            qrows = database.conn.execute(
+                f"SELECT id, post_id, source_id, tg_msg_id FROM queue "
+                f"WHERE id IN ({qm})", tuple(task_ids)).fetchall()
+            pmap = {r["id"]: r["post_id"] for r in qrows}
+            # 3.13.0 FR-01/FR-02: queue.post_id is historically NULL — resolve
+            # the missing ones through the post's origin coordinates.
+            if post_store is not None:
+                for r in qrows:
+                    if r["post_id"] is not None:
+                        continue
+                    p = post_store.get_by_origin(int(r["source_id"]),
+                                                 int(r["tg_msg_id"]))
+                    if p is not None:
+                        pmap[r["id"]] = p.id
             for it in items:
                 tid = it.get("queue_task_id")
                 if tid in pmap:
@@ -314,8 +325,21 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     @app.get("/api/queue", dependencies=[Depends(auth_dep)])
     def queue_view(status: str | None = None, limit: int = Query(50, ge=1, le=500),
                    offset: int = Query(0, ge=0)):
-        return {"items": queue.list(status=status, limit=limit, offset=offset),
-                "counts": queue.counts(), "paused": queue.is_paused()}
+        items = queue.list(status=status, limit=limit, offset=offset)
+        # 3.13.0 FR-01/FR-02: "Открыть пост" from queue rows. queue.post_id was
+        # never populated by enqueue(), so resolve the post through its origin
+        # coordinates — works for existing rows without a backfill migration.
+        if post_store is not None:
+            for it in items:
+                if it.get("post_id") is None:
+                    try:
+                        p = post_store.get_by_origin(
+                            int(it["source_id"]), int(it["tg_msg_id"]))
+                    except (KeyError, TypeError, ValueError):
+                        p = None
+                    it["post_id"] = p.id if p is not None else None
+        return {"items": items, "counts": queue.counts(),
+                "paused": queue.is_paused()}
 
     @app.post("/api/queue/pause", dependencies=[Depends(auth_dep)])
     def queue_pause():
@@ -339,17 +363,26 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     @app.post("/api/queue/retry", dependencies=[Depends(auth_dep)])
     def queue_retry(r: RetryIn = Body(...)):
         if r.task_ids:
-            n = queue.retry_many(r.task_ids)
-        else:
-            n = queue.retry_all()
+            # 3.13.0 T2.2: per-task verdicts — refused tasks are reported,
+            # never silently skipped or blindly reset.
+            res = queue.retry_many(r.task_ids)
+            return {"ok": True, "retried": len(res["applied"]),
+                    "rejected": res["rejected"]}
+        n = queue.retry_all()
         return {"ok": True, "retried": n}
 
     @app.post("/api/queue/{task_id}/retry", dependencies=[Depends(auth_dep)])
     def queue_retry_one(task_id: int):
-        ok = queue.retry(task_id)
-        if not ok:
-            raise HTTPException(status_code=404, detail="task not found or not retryable")
-        return {"ok": True}
+        # 3.13.0 T2.2: guard — an active/unknown/succeeded task is refused
+        # with an actionable reason (409), not blindly reset.
+        refusal = queue.retry_refusal(task_id)
+        if refusal is not None:
+            code = 404 if refusal == "task not found" else 409
+            raise HTTPException(status_code=code, detail=refusal)
+        if not queue.retry(task_id):
+            raise HTTPException(status_code=404,
+                                detail="task not found or status changed")
+        return {"ok": True, "task_id": task_id}
 
     @app.post("/api/queue/{task_id}/cancel", dependencies=[Depends(auth_dep)])
     def queue_cancel_one(task_id: int):

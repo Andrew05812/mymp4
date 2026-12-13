@@ -10,12 +10,35 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from telethon.errors import FloodWaitError
+from telethon.errors import FloodWaitError, ServerError
 
 from app.core import rules
 from app.core.events import Ev
 
 log = logging.getLogger("tg-video.processor")
+
+# 3.13.0 T2.1: after a send error we cannot always know Telegram's verdict.
+# FloodWait / rejection RPC errors (4xx) PROVE the request was not delivered
+# -> a retry is safe. A timeout, a dropped connection, or a 5xx server error
+# do NOT prove it: the request may have been delivered and only the ack was
+# lost. Re-sending blindly in that case duplicates the video (the 3.7.x
+# album-dup incident, D-357-2). Such errors mark the task delivery_unknown:
+# the operator checks the destination and explicitly re-runs (verify-retry),
+# the same contract the album path already uses.
+def _ambiguous_send_error(exc: BaseException) -> bool:
+    """True when a send failure cannot prove Telegram's verdict."""
+    if isinstance(exc, FloodWaitError):
+        return False
+    # Network-level ambiguity: builtin TimeoutError (including
+    # asyncio.TimeoutError on 3.11+) and builtin ConnectionError (Telethon
+    # 1.45 raises it on disconnect; also covers resets/refusals). NOTE:
+    # TimeoutError is NOT a subclass of ConnectionError (both are OSError).
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    # RPC 5xx: the server may have processed the request.
+    if isinstance(exc, ServerError):
+        return True
+    return False
 
 ALBUM_SETTLE = 1.5      # seconds to wait for album siblings to arrive
 ALBUM_WINDOW = 60       # message-id window used to collect an album
@@ -207,6 +230,14 @@ class VideoProcessor:
                 queue.fail(tid, error=f"FloodWait {exc.seconds}")
                 return "retry_wait"
             except Exception as exc:
+                if _ambiguous_send_error(exc):
+                    log.warning("topic send to %s:%s unconfirmed (%s); "
+                                "marking delivery_unknown (no blind re-send)",
+                                chat, reply_to, exc)
+                    queue.mark_unknown(
+                        tid, reason=f"topic send unconfirmed "
+                                    f"({chat}:{reply_to}): {str(exc)[:140]}")
+                    return "delivery_unknown"
                 queue.fail(tid, error=str(exc)[:300])
                 return "retry_wait"
             already.add(queue._dest_key(d["chat_id"], d["topic_forum_id"]))
@@ -263,10 +294,23 @@ class VideoProcessor:
             queue.fail(tid, error=f"FloodWait {exc.seconds}")
             return "retry_wait"
         except Exception as exc:
-            # A transient send error is a RETRY, not a delivery failure. queue.fail()
-            # emits the single video.retry event. Emitting video.delivery_failed here
-            # (status retry_wait) made one transient attempt look like a permanent
-            # failure in History, so we rely on queue.fail's event only.
+            # 3.13.0 T2.1: an AMBIGUOUS error (timeout / connection drop / 5xx)
+            # cannot prove Telegram's verdict — the send may have gone through
+            # and only the ack was lost. A blind retry_wait re-send duplicated
+            # videos (the album path learned this in D-357-2); mark
+            # delivery_unknown and let the operator confirm via verify-retry.
+            if _ambiguous_send_error(exc):
+                log.warning(
+                    "single send unconfirmed (%s); marking delivery_unknown "
+                    "(no blind re-send)", exc)
+                queue.mark_unknown(tid, reason=f"send unconfirmed: "
+                                    f"{str(exc)[:180]}")
+                return "delivery_unknown"
+            # A transient send error that PROVES no delivery (4xx RPC, etc.)
+            # is a RETRY, not a delivery failure. queue.fail() emits the single
+            # video.retry event; we do not emit video.delivery_failed here
+            # (status retry_wait) — that made one transient attempt look like a
+            # permanent failure in History.
             queue.fail(tid, error=str(exc)[:300])
             return "retry_wait"
         delivered_id = getattr(res, "id", None)

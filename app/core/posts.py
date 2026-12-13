@@ -281,6 +281,15 @@ class PostStore:
                FROM posts p WHERE p.id=?""", (post_id,)).fetchone()
         return self._hydrate(r) if r else None
 
+    def get_by_origin(self, source_id: int, origin_msg_id: int) -> Post | None:
+        """Look up a post by its origin Telegram coordinates.
+
+        3.13.0 FR-01/FR-02: queue rows carry (source_id, tg_msg_id) but
+        queue.post_id was never populated by enqueue(), so queue/history
+        navigation resolves the post through its origin coordinates.
+        """
+        return self._row(source_id, origin_msg_id)
+
     def _hydrate(self, r, items=None) -> Post:
         if items is None:
             items = list(self.conn.execute(

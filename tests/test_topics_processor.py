@@ -213,3 +213,56 @@ def test_topics_album_sent_intact_to_each_destination(db):
     # the SAME full 3-media album went to every destination (intact)
     for _chat, media in sink.albums:
         assert media == ["m5", "m6", "m7"]
+
+
+# ---------------------------------------------------------------------------
+# 3.13.0 T2.1: multi-Topic send — an ambiguous error (timeout) on destination
+# N must not silently re-run the whole batch: task -> delivery_unknown,
+# already-delivered destinations are recorded, operator verify-retry re-sends
+# ONLY what was not confirmed.
+# ---------------------------------------------------------------------------
+
+class _DestFailingSink:
+    """Succeeds on every destination except fail_chat (fail_chat=None: all OK)."""
+
+    def __init__(self, fail_chat=None, exc=None):
+        self.fail_chat = fail_chat
+        self.exc = exc
+        self.chats = []
+
+    async def send_file(self, chat, media, *, caption, reply_to):
+        if chat == self.fail_chat:
+            raise self.exc
+        self.chats.append(chat)
+        return True
+
+    async def send_album(self, chat, media, *, caption, reply_to):
+        if chat == self.fail_chat:
+            raise self.exc
+        self.chats.append(chat)
+        return True
+
+
+def test_topics_dest_timeout_marks_unknown_partial_kept(db):
+    db.set_routing_mode("topics")
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    db.insert_topic(name="T1", chat_id=-1001, forum_topic_id=11,
+                    policy={"allow_video": True})
+    db.insert_topic(name="T2", chat_id=-1002, forum_topic_id=22,
+                    policy={"allow_video": True})
+    q = Queue(db.conn)
+    q.enqueue(1001, 5)
+    sink = _DestFailingSink(fail_chat=-1002, exc=TimeoutError("ack lost"))
+    st = _run(make_topics_proc(db, sink), FakeClient(_msg(duration=60)), q)
+    assert st == "delivery_unknown"
+    got = q.get_delivered_dests(1)
+    assert Queue._dest_key(-1001, 11) in got        # first dest recorded
+    assert Queue._dest_key(-1002, 22) not in got    # second dest unconfirmed
+    assert q.claim(limit=5) == []                   # never auto-reclaimed
+    # Operator verify-retry: only the unconfirmed destination is re-sent.
+    assert q.verify_and_retry(1) is True
+    clean = _DestFailingSink(fail_chat=None)
+    st2 = _run(make_topics_proc(db, clean), FakeClient(_msg(duration=60)), q)
+    assert st2 == "succeeded"
+    assert clean.chats == [-1002]
+    assert db.is_sent(1001, 5) is True

@@ -28,6 +28,24 @@ _ACTIVE = {STATUS_PENDING, STATUS_PROCESSING, STATUS_SENDING, STATUS_RETRY}
 # Statuses from which a task may be reset back to pending.
 _RECLAIMABLE = {STATUS_FAILED, STATUS_DEAD_LETTER, STATUS_CANCELLED, STATUS_UNKNOWN}
 
+# 3.13.0 T2.2: the statuses a MANUAL retry may reset. Everything else is
+# refused with a reason (retry_refusal):
+#   - processing / sending — the worker owns the task right now; resetting it
+#     under the worker races into a duplicate send;
+#   - delivery_unknown — the outcome is unproven; the operator must check the
+#     destination and use the explicit verify_and_retry();
+#   - succeeded — re-running a delivered task is a duplicate request.
+RETRY_SAFE = (STATUS_PENDING, STATUS_RETRY, STATUS_FAILED,
+              STATUS_DEAD_LETTER, STATUS_CANCELLED)
+
+_RETRY_REASONS = {
+    STATUS_PROCESSING: "task is processing right now",
+    STATUS_SENDING: "task is sending (delivery in progress)",
+    STATUS_UNKNOWN: ("delivery is unconfirmed; check the destination and "
+                     "use verify-retry"),
+    STATUS_SUCCEEDED: "task already succeeded (do not re-send)",
+}
+
 
 class Queue:
     def __init__(self, conn, *, eventlog=None, worker_id: str = "w1",
@@ -292,23 +310,55 @@ class Queue:
         return [self.delete(t, force=force) for t in task_ids]
 
     def retry(self, task_id: int) -> bool:
+        """Reset ONE task to pending, but ONLY from a RETRY_SAFE status.
+
+        The status guard is part of the UPDATE itself, so a concurrent worker
+        that moves the task into processing/sending between the check and the
+        reset wins — the update touches nothing. See retry_refusal() for the
+        human-readable refusal reason.
+        """
+        q = ",".join("?" * len(RETRY_SAFE))
         cur = self.conn.execute(
-            "UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
-            "last_error=NULL, lease_until=NULL, lease_owner=NULL WHERE id=?",
-            (STATUS_PENDING, self._now_ts(), task_id))
+            f"UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
+            f"last_error=NULL, lease_until=NULL, lease_owner=NULL "
+            f"WHERE id=? AND deleted_at IS NULL AND status IN ({q})",
+            [STATUS_PENDING, self._now_ts(), task_id, *RETRY_SAFE])
         self.conn.commit()
         return cur.rowcount > 0
 
-    def retry_many(self, task_ids) -> int:
-        if not task_ids:
-            return 0
-        q = ",".join("?" * len(task_ids))
-        cur = self.conn.execute(
-            f"UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
-            f"last_error=NULL WHERE id IN ({q})",
-            [STATUS_PENDING, self._now_ts()] + task_ids)
-        self.conn.commit()
-        return cur.rowcount
+    def retry_refusal(self, task_id: int) -> str | None:
+        """3.13.0 T2.2: None if a manual retry is allowed, else the reason.
+
+        Call it before retry()/retry_many() to give the operator (and the UI
+        toast) an actionable message instead of a silent no-op or a blind
+        reset.
+        """
+        row = self.get(task_id)
+        if row is None or row.get("deleted_at") is not None:
+            return "task not found"
+        status = row.get("status")
+        if status in RETRY_SAFE:
+            return None
+        return _RETRY_REASONS.get(status, f"task is {status}")
+
+    def retry_many(self, task_ids) -> dict:
+        """Bulk manual retry with per-task verdicts (3.13.0 T2.2).
+
+        Returns {"applied": [ids...], "rejected": [{"id", "reason"}, ...]} —
+        refused tasks are reported, never silently skipped or blindly reset.
+        """
+        applied, rejected = [], []
+        for tid in (int(t) for t in (task_ids or [])):
+            reason = self.retry_refusal(tid)
+            if reason is None:
+                if self.retry(tid):
+                    applied.append(tid)
+                else:
+                    rejected.append({"id": tid,
+                                     "reason": "status changed during operation"})
+            else:
+                rejected.append({"id": tid, "reason": reason})
+        return {"applied": applied, "rejected": rejected}
 
     def retry_all(self, statuses=(STATUS_FAILED, STATUS_DEAD_LETTER)) -> int:
         cur = self.conn.execute(
