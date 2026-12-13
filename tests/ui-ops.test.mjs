@@ -289,3 +289,20 @@ test("history shows the time to the second so rows stay distinguishable", () => 
   const html = els["ops-history"].innerHTML;
   assert.match(html, /\d{2}:\d{2}:\d{2}/);
 });
+
+// 3.13.0 T1.2: the topic form must offer the SERVER's caption-mode lexicon
+// (keep/replace/prepend/append/remove). The 3.10 form offered
+// none/original/template, which the rules engine silently treated as keep —
+// the operator's "template" choice was never applied.
+test('topic form uses the server caption-mode lexicon (3.13.0 T1.2)', () => {
+  const html = u.tgvTopicFormHtml();
+  for (const v of ['keep', 'replace', 'prepend', 'append', 'remove']) {
+    assert.match(html, new RegExp('value="' + v + '"'));
+  }
+  assert.doesNotMatch(html, /value="none"/);
+  assert.doesNotMatch(html, /value="original"/);
+  assert.doesNotMatch(html, /value="template"/);
+  // Russian labels, not raw enum values
+  assert.match(html, /Заменить/);
+  assert.match(html, /Удалить подпись/);
+});

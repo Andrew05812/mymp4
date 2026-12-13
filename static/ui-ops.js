@@ -1113,8 +1113,12 @@ function tgvTopicFormHtml() {
       (val == null ? '' : val) + '"></label>';
   }
   function sel(k, label, opts, cur) {
+    // opts: flat values or [value, label] pairs (e.g. TGV_CAP_MODES).
     return '<label>' + label + ' <select data-tpf="' + k + '">' + opts.map(function (m) {
-      return '<option value="' + m + '"' + ((cur == null ? m : cur) === m ? ' selected' : '') + '>' + m + '</option>';
+      var v = Array.isArray(m) ? m[0] : m;
+      var t = Array.isArray(m) ? m[1] : m;
+      var def = Array.isArray(opts[0]) ? opts[0][0] : opts[0];
+      return '<option value="' + v + '"' + ((cur == null ? def : cur) === v ? ' selected' : '') + '>' + t + '</option>';
     }).join('') + '</select></label>';
   }
   return '<form id="topicForm" class="tgv-form">' +
@@ -1139,7 +1143,7 @@ function tgvTopicFormHtml() {
     '<label>Ключевые слова (включать) <input data-tpf="include_keywords" value="' + tgvEsc(p.include_keywords || '') + '"></label>' +
     '<label>Ключевые слова (исключать) <input data-tpf="exclude_keywords" value="' + tgvEsc(p.exclude_keywords || '') + '"></label>' +
     sel('keyword_mode', 'Режим ключевых слов', ['any', 'all'], p.keyword_mode) +
-    sel('caption_mode', 'Подпись', ['none', 'original', 'template'], p.caption_mode) +
+    sel('caption_mode', 'Подпись', TGV_CAP_MODES, p.caption_mode) +
     '<label>Шаблон подписи <input data-tpf="caption_template" value="' + tgvEsc(p.caption_template || '') + '"></label>' +
     '<label class="tgv-chk"><input type="checkbox" data-tpf="enabled"' +
       (e.enabled == null || e.enabled ? ' checked' : '') + '> Включён</label>' +
@@ -1461,6 +1465,7 @@ if (typeof module !== 'undefined' && module.exports) {
     tgvRenderMonitor: tgvRenderMonitor, tgvRenderBackup: tgvRenderBackup,
     tgvRenderRules: tgvRenderRules, tgvShow: tgvShow, tgvLoad: tgvLoad,
     tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel,
+    tgvTopicFormHtml: tgvTopicFormHtml,
     tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead,
     tgvErrorText: tgvErrorText, tgvRestore: tgvRestore,
     tgvDownload: tgvDownload, tgvImportFile: tgvImportFile,

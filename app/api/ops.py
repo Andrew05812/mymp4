@@ -490,7 +490,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         include_keywords: str | None = None
         exclude_keywords: str | None = None
         keyword_mode: str | None = None
-        caption_mode: str | None = None
+        # 3.13.0 T1.2: validate against the rules engine's lexicon. Before
+        # this the API accepted anything (the 3.10 topic form offered
+        # none/original/template, silently treated as "keep").
+        caption_mode: str | None = Field(
+            default=None, pattern="^(keep|replace|prepend|append|remove)$")
         caption_template: str | None = None
         inherit_rules: bool | None = None
 
@@ -585,7 +589,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         include_keywords: str | None = None
         exclude_keywords: str | None = None
         keyword_mode: str | None = None
-        caption_mode: str | None = None
+        # 3.13.0 T1.2: same lexicon validation as RulesIn.
+        caption_mode: str | None = Field(
+            default=None, pattern="^(keep|replace|prepend|append|remove)$")
         caption_template: str | None = None
 
     def _topic_policy(t: TopicIn) -> dict:

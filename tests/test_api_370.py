@@ -23,6 +23,7 @@ from app.core.events import EventLog
 from app.core.password_auth import Access
 from app.core.posts import PostStore
 from app.core.queue import Queue
+from app.core.rules import RuleResolver
 
 BOT = "TEST:BOT"
 OWNER = 123
@@ -104,7 +105,7 @@ def env(tmp_path):
     tg = FakeClient()
     from app.api import build_app
     app = build_app(database=db, auth=auth, tg_client=tg, events=el,
-                    queue=queue, pause_store=None, rule_resolver=None,
+                    queue=queue, pause_store=None, rule_resolver=RuleResolver(conn),
                     source_cache=None, refresher=None,
                     post_store=post_store, access=access, account_store=account_store,
                     frame_dir=tmp_path / "frames", auth_required=False)
@@ -394,3 +395,34 @@ def test_media_endpoint_404_without_file_id(env):
     p = _seed_post(env, msg_id=7002, kind="text", caption="no media here")
     r = c.get(f"/api/posts/{p.id}/media?pos=1", headers=H())
     assert r.status_code == 404
+
+
+# -- 3.13.0 T1.2: caption_mode lexicon validation -----------------------------
+# The 3.10 topic form offered none/original/template; the rules engine only
+# understands keep/replace/prepend/append/remove (anything else silently fell
+# through to "keep"). The API must reject the wrong lexicon with 422.
+
+def test_topic_caption_mode_accepts_server_lexicon(env):
+    r = env["client"].post("/api/topics", headers=H(), json={
+        "name": "LexOk", "chat_id": -9001, "caption_mode": "replace",
+        "caption_template": "{source_title}"})
+    assert r.status_code == 200
+
+
+def test_topic_caption_mode_rejects_wrong_lexicon(env):
+    for bad in ("none", "original", "template"):
+        r = env["client"].post("/api/topics", headers=H(), json={
+            "name": f"LexBad{bad}", "chat_id": -9002,
+            "caption_mode": bad})
+        assert r.status_code == 422, bad
+
+
+def test_rules_caption_mode_rejects_wrong_lexicon(env):
+    cid = env["db"].create_category("LexCat", topic_id=5, min_seconds=0)
+    r = env["client"].put(f"/api/rules/category/{cid}", headers=H(),
+                          json={"caption_mode": "original"})
+    assert r.status_code == 422
+    r2 = env["client"].put(f"/api/rules/category/{cid}", headers=H(),
+                           json={"caption_mode": "prepend",
+                                 "caption_template": "X"})
+    assert r2.status_code == 200
