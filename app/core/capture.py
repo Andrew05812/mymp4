@@ -85,10 +85,19 @@ class PostCapture:
         if any(int(getattr(m, "id", 0)) == mid for m in buf):
             return None
         buf.append(message)
-        # Enforce the Telegram media-group cap (defensive).
+        # Telegram media groups are hard-capped at 10 items SERVER-SIDE, so a
+        # larger buffer is impossible in practice; the guard is defensive and
+        # now HONEST: a 3.13.0 T3.2 warning makes the (impossible) case
+        # diagnosable instead of silently dropping a tail item.
         if len(buf) > MAX_ALBUM_ITEMS:
             buf.sort(key=lambda m: int(getattr(m, "id", 0)))
+            dropped = len(buf) - MAX_ALBUM_ITEMS
             del buf[MAX_ALBUM_ITEMS:]
+            log.warning(
+                "album source=%s grouped=%s exceeded the Telegram 10-item "
+                "media-group cap; keeping the first %d, dropping %d tail "
+                "item(s) (should never happen)",
+                source_id, grouped_id, MAX_ALBUM_ITEMS, dropped)
         self._arm_timer(key, account_id)
         return None
 

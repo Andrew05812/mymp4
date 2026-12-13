@@ -256,6 +256,14 @@ class VideoProcessor:
             try:
                 if album:
                     media = [m.media for m in album if m.media is not None]
+                    # 3.13.0 T3.2: Telegram media groups hold at most 10
+                    # items (server-side cap); truncate defensively + log so
+                    # an impossible >10 group can never 502 the delivery.
+                    if len(media) > 10:
+                        log.warning("album grouped=%s has %d media items; "
+                                    "sending the first 10 (Telegram cap)",
+                                    grouped_id, len(media))
+                        media = media[:10]
                     await self.sink.send_album(chat, media, caption=caption,
                                                reply_to=reply_to)
                 else:
@@ -367,6 +375,12 @@ class VideoProcessor:
         tid = int(task["id"])
         caption = self._caption(anchor, source_id, category_id)
         media = [m.media for m in album if m.media is not None]
+        # 3.13.0 T3.2: defensive Telegram media-group cap (10) — see the
+        # Topics path for the rationale.
+        if len(media) > 10:
+            log.warning("album (msg %s) has %d media items; sending the "
+                        "first 10 (Telegram cap)", int(anchor.id), len(media))
+            media = media[:10]
         queue.start_delivery(tid)
         try:
             await self.sink.send_album(self.target_chat, media,

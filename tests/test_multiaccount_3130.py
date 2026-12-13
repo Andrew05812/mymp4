@@ -102,3 +102,60 @@ def test_remove_reassigns_queue_tasks(store):
     # the source row was reassigned too (existing behaviour)
     assert conn.execute(
         "SELECT account_id FROM sources WHERE channel_id=301").fetchone()[0] == DEFAULT_ACCOUNT_ID
+
+
+def test_album_over_cap_is_honest_not_silent(tmp_path):
+    """T3.2: the 10-item cap (a Telegram SERVER-SIDE limit) must never drop a
+    tail item silently — a warning is logged and exactly the first 10 are
+    kept, so the catalog and the delivery stay consistent."""
+    import asyncio
+    import logging
+
+    from app.core.capture import MAX_ALBUM_ITEMS, PostCapture
+    from app.core.db import Database
+    from app.core.posts import PostStore
+
+    conn = sqlite3.connect(str(tmp_path / "c.db"), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    Database(conn)
+    store = PostStore(conn)
+
+    class M:
+        def __init__(s, mid, grouped):
+            s.id = mid
+            s.chat_id = -2000
+            s.grouped_id = grouped
+            s.photo = 1
+            s.video = None
+            s.gif = False
+            s.video_note = None
+            s.document = None
+            s.animation = None
+            s.text = ""
+
+    cap = PostCapture(store, album_timeout=0)
+    msgs = [M(100 + i, 77) for i in range(MAX_ALBUM_ITEMS + 2)]
+    records = []
+
+    class _H(logging.Handler):
+        def emit(s, rec):
+            records.append(rec.getMessage())
+
+    logger = logging.getLogger("app.core.capture")
+    logger.setLevel(logging.DEBUG)
+    h = _H()
+    logger.addHandler(h)
+    try:
+        async def run():
+            for m in msgs:
+                await cap.on_message(m, source_id=10, account_id=None)
+        asyncio.run(run())
+    finally:
+        logger.removeHandler(h)
+    # the (impossible) over-cap case was logged, not swallowed
+    assert any("10-item" in r for r in records), records
+    # the catalog holds exactly the first 10, in order
+    posts = store.list_posts(source_id=10)
+    assert len(posts) == 1
+    assert len(posts[0].items) == MAX_ALBUM_ITEMS
+    assert [it["origin_msg_id"] for it in posts[0].items][:3] == [100, 101, 102]
