@@ -6,11 +6,15 @@
 (реальный UI через браузер). Тексты отчётов ранее не принимались как доказательство —
 все ключевые пункты перепроверены фактическим запуском.
 
+> **ОБНОВЛЕНИЕ 14.12 (вечер):** в ходе closeout-мониторинга production найден и
+> **исправлен один реальный дефект 3.13.0** (500 на `GET /api/events` при legacy
+> queue-задачах без поста) → **3.13.1** (hotfix, задеплоен). Подробности: §4.1 и §12.
+
 ## 1. Реальное текущее состояние
 
 | Факт | Значение | Проверено |
 |---|---|---|
-| GitHub `origin/main` | `87cf941` | git log |
+| GitHub `origin/main` | **`3.13.1`-коммит (hotfix: None-safe `_row` + регресс-тест)** поверх `64f01e4` | git log |
 | Production HEAD (mysw) | `87cf941` | git log на сервере, 14.12 |
 | `tg-video.service` | `active`, перезапусков после деплоя 0 | systemctl |
 | healthz | `{"status":"ok","telegram_connected":true}` | curl 127.0.0.1:8080 |
@@ -91,9 +95,34 @@
 | каталог не обновлялся после edit; удаление поста без учёта активных задач | T10.2/T10.3 (`3070fbb`) | workflow E2E (catalog refresh after save); test_api_370 (delete+queue-tasks) |
 | template preview рекурсия (`{original_caption}` → бесконечный ре-рендер) | fix `9858ebc` (`caption_original`) | test_posts; e2e-регрессия |
 
+## 4.1 Дефект, найденный в ходе closeout (hotfix 3.13.1)
+
+**Симптом (14.12 20:57 MSK, production):** `GET /api/events` (вкладка «История»)
+→ 500, `TypeError: 'NoneType' object is not subscriptable` (`app/core/posts.py:348`).
+5 сбоев за 24 ч.
+
+**Корневая причина:** обогащение `/api/events` и `/api/queue` «Открыть пост»
+(FR-01/FR-02, `e5ecdb8`) решает пост по координатам `(source_id, tg_msg_id)` через
+`PostStore.get_by_origin → _row`. `_row` передавал `None`-строку прямо в `_hydrate`,
+когда поста по координатам нет. В production это **729 из 933** legacy queue-задач
+(исторические задачи на сообщения без строки в `posts`) — любой запрос `/api/events`,
+падающий на такую задачу, ронял весь ответ (вкладка «История» = 500).
+`/api/queue` был защищён try/except, `/api/events` — нет.
+
+**Фикс (3.13.1):** `PostStore._row` → `Post | None` (None-safe, 2 строки + комментарий);
+все три вызывающие стороны уже обрабатывают None (degrade до «нет ссылки на пост» —
+честное поведение для legacy-задач). Регрессионный тест
+`tests/test_3101.py::test_events_enrichment_tolerates_missing_post` — до фикса
+воспроизводил точный traceback из production-лога.
+
+**Проверки:** pytest **553 passed, 2 skipped** (Windows) + Linux Docker **EXIT=0**;
+production после деплоя: `/api/events` → 200, `journalctl` — 0 новых traceback,
+`active`, healthz ok, telegram_connected.
+
 ## 5. Тесты и результаты (ссылки)
 
-- Windows pytest: **552 passed, 2 skipped** (exit 0) — `tests/` (ключевые: `test_queue.py` 21,
+- Windows pytest: **553 passed, 2 skipped** (exit 0, после hotfix 3.13.1; было 552)
+  — `tests/` (ключевые: `test_queue.py` 21,
   `test_queue_retry_guard.py`, `test_capture.py`, `test_posts.py` 31, `test_api_370.py` 37,
   `test_search_3120.py` 29, `test_media_stream_3120.py`, `test_password_auth.py` 21,
   `test_miniapp_bot.py` 17, `test_multiaccount_3130.py`, `test_migration_v13.py`,
@@ -187,14 +216,19 @@ Funnel-оригин подтверждён работоспособным, Worke
 
 ## 12. Рекомендация по hotfix
 
-**Hotfix НЕ требуется.**
+**Hotfix 3.13.1 ПРименён 14.12 (вечер)** — единственный реальный дефект, найденный
+в ходе closeout (500 на `/api/events` для legacy queue-задач без поста, §4.1):
+None-safe `PostStore._row` + регрессионный тест, 553 passed / Docker EXIT=0,
+задеплоен и проверен в production (`/api/events` → 200).
 
-- Критичных дефектов в 3.13.0 не обнаружено: 552+2 автотеста, Linux Docker exit 0,
+Дальнейших hotfix-ов не требуется:
+
+- Критичных дефектов в 3.13.0 нет: 553 автотеста, Linux Docker EXIT=0,
   48/48 frontend, E2E 21/21 (fixture), 12/12 (prod-стриминг), 19/19 (prod-workflow),
   26/26 (prod-smoke), 0 JS-ошибок в трёх браузерных прогонах.
 - Все P0 (двойные отправки, race альбомов, сломанная маска, утечка session_path,
   кнопка до авторизации) закрыты и подтверждены доказательствами (§4).
 - Единственный действующий инцидент (Worker B / Cloudflare TLS) — внешний, не требует
-  изменений кода mymp4; действие = периодическая перепроверка публичного пути.
-- Следующий осмысленный шаг — не hotfix, а владелец-приёмка (§11) и, при её успешном
-  завершении, закрытие релиза 3.13.0.
+  изменений кода mymp4; действие = периодическая перепроверка публичного пути
+  (14.12 вечер: Worker B всё ещё недоступен — rc=7 на 2 IPv6-edges; Funnel-оригин
+  200 с публичного edge — публичный путь работает).

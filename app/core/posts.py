@@ -312,14 +312,17 @@ class PostStore:
         return self.get(post_id)
 
     # -- read --------------------------------------------------------------
-    def _row(self, source_id: int, origin_msg_id: int) -> Post:
+    def _row(self, source_id: int, origin_msg_id: int) -> Post | None:
         r = self.conn.execute(
             """SELECT p.*, (SELECT COUNT(*) FROM post_items pi
                             WHERE pi.post_id=p.id) AS nitems
                FROM posts p WHERE p.source_id=? AND p.origin_msg_id=?""",
             (source_id, origin_msg_id),
         ).fetchone()
-        return self._hydrate(r)
+        # None-safe: callers (queue/history enrichment, explicit-caption
+        # lookup) must degrade to "no post" for origin coordinates without a
+        # captured post row (e.g. legacy queue tasks) — not crash.
+        return self._hydrate(r) if r is not None else None
 
     def get(self, post_id: int) -> Post | None:
         r = self.conn.execute(

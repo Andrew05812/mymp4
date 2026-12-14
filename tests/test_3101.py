@@ -671,3 +671,30 @@ def test_events_expose_post_id_for_history_navigation(tmp_path):
     bare = next(x for x in r2.json()["items"] if x.get("queue_task_id") is None)
     assert "post_id" not in bare
     env["conn"].close()
+
+
+def test_events_enrichment_tolerates_missing_post(tmp_path):
+    """Regression (prod 14.12.2026): queue tasks whose (source_id, tg_msg_id)
+    has no matching post row (729/933 legacy rows in production) used to crash
+    GET /api/events with 500: PostStore._row passed the None row straight to
+    _hydrate -> TypeError: 'NoneType' object is not subscriptable.
+    Enrichment must degrade to "no post link" and return 200."""
+    env = _env(tmp_path)
+    queue, c = env["queue"], env["client"]
+    p = _seed_post(env["posts"], kind="video", source_id=500)
+    tid_ok, _ = queue.enqueue(source_id=500, tg_msg_id=77, post_id=p.id)
+    # orphaned legacy task: no post exists for these origin coordinates
+    tid_orphan, _ = queue.enqueue(source_id=999, tg_msg_id=12345)
+    r = c.get("/api/events", headers=H())
+    assert r.status_code == 200, r.text
+    by_task = {x.get("queue_task_id"): x for x in r.json()["items"]
+               if x.get("queue_task_id")}
+    assert by_task[tid_ok]["post_id"] == p.id
+    assert by_task[tid_orphan].get("post_id") is None
+    # the queue view uses the same enrichment path (defensive) — 200 as well
+    rq = c.get("/api/queue", headers=H())
+    assert rq.status_code == 200, rq.text
+    rows = {x["id"]: x for x in rq.json()["items"]}
+    assert rows[tid_orphan]["post_id"] is None
+    assert rows[tid_ok]["post_id"] == p.id
+    env["conn"].close()
