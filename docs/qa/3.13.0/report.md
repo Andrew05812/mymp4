@@ -57,7 +57,19 @@ T7.3 keyword modes, T8.2 route-preview, T9.x контракты).
 
 Итог E2E: **OK: true, 21/21 checks, 0 console_errors.**
 
-### 2.4 Найденные и починенные дефекты 3.13.0 (запоздалая находка на E2E)
+### 2.4 Production browser E2E (реальный prod, через SSH-туннель)
+
+`tests/e2e/e2e_3120_prod_browser.py` против **production** (mysw, реальный
+index.html v=3.13.0, реальный API, 544 реальных поста; SSH-туннель
+127.0.0.1:18080→8080; auth = валидный signed initData, удалён после запуска):
+**12/12 OK, RC=0** — `search_full_number_first`, `search_partial_number`,
+`search_upper_cyrillic_parity`, `album_video_decoded`, `album_video_played`,
+`seek_issued_new_range_start_gt_0` (seek 75% → новый Range со стартом > 0),
+`streaming_used_206`, `probe_not_fully_downloaded` (200-проба не докачана),
+`no_page_errors`, `preview_closed`. Контрольный пост №58837 (альбом,
+видео pos=2, 13.88 МБ). → регрессия 3.12.0 на живом production подтверждена.
+
+### 2.5 Найденные и починенные дефекты 3.13.0 (запоздалая находка на E2E)
 
 1. **Рекурсивный рендер шаблона в preview** (`9858ebc`): `_caption_vars` подставлял
    `post.caption` как `{original_caption}`; для explicit-поста это САМ шаблон —

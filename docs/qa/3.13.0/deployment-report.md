@@ -56,24 +56,32 @@
 
 - Funnel ingress (true external observer, VPS 84.54.56.81, текущие публичные
   edge 185.40.234.55/.75/.198 через DNS 1.1.1.1): **200 на всех трёх edges**,
-  SPA отдаёт `ui-logic.js?v=3.13.0`. Monitor: state OK.
-- ⚠️ **Worker B** (`tg-video-proxy.…workers.dev`): **TLS handshake HANG**
-  (TCP open, TLS 0 байтов; одинаково с VPS и с mysw; контрольный запрос к
-  api.cloudflare.com с того же узла — 301 за 75 ms). Это **внешняя
-  Cloudflare-инцидент**, не mymp4 (Worker-код не тронут). Мини-App
-  доступен напрямую по Funnel `https://mysw.taildbba3c.ts.net/` — 200.
-  Повторная проверка Worker B — при первой возможности.
+  SPA отдаёт `ui-logic.js?v=3.13.0`. Monitor: state OK. **Публичный путь
+  полностью работает.**
+- ⚠️ **Worker B** (`tg-video-proxy.…workers.dev`): **TLS handshake HANG/EOF**
+  (TCP open; TLS `unexpected eof`; одинаково с VPS и с mysw; контрольные
+  запросы к api.cloudflare.com и cloudflare.com с тех же узлов — 301/200 за
+  <1 c). Внешний Cloudflare-инцидент по этому Worker-имени (повторяется с
+  12–13.12), не mymp4 (Worker-код не тронут; Funnel-origin отвечает).
+  Повторная проверка Worker B — в ближайшей сессии.
 
 ## 6. Ongoing-состояние
 
 - `tg-video.service` active, NRestarts=0, `telegram_connected=true` (09:10 UTC).
-- **Production browser E2E**: НЕ выполнялся в эту сессию — публичный путь через
-  Worker B недоступен (TLS hang, внешний Cloudflare-инцидент, §5), а прямое
-  прохождение по Funnel из-за тейлнет-хейраспина не доказывает публичную
-  доступность (ловушка мастер-документа §6). Публичный Funnel-origin проверен
-  (200 + `v=3.13.0`). Запуск production browser E2E (как в 3.12.0: реальный
-  index.html + реальный API + реальные данные, initData-материал оператора)
-  — первый шаг ближайшей сессии, когда Worker B восстановится.
+- **Production browser E2E: ВЫПОЛНЕНО (12/12 OK, RC=0)** — реальный
+  production index.html (v=3.13.0) + реальный API + реальные данные (544 поста)
+  через SSH-туннель 127.0.0.1:18080 → mysw; auth = валидный signed initData
+  (TTL, удалён с сервера и локально после запуска, в репозиторий не попадал):
+  `app_loaded`, `search_full_number_first`, `search_partial_number`,
+  `search_upper_cyrillic_parity`, `album_video_decoded`, `album_video_played`,
+  `seek_issued_new_range_start_gt_0` (seek 75% → новый Range со стартом > 0),
+  `player_used_range_protocol`, `streaming_used_206`,
+  `probe_not_fully_downloaded` (200-проба НЕ докачана полностью),
+  `no_page_errors`, `preview_closed`. Контрольный пост №58837 (альбом,
+  видео pos=2, 13.88 МБ).
+  Публичный путь через Worker B в эту сессию недоступен (внешний инцидент),
+  поэтому browser E2E шёл напрямую к origin — это сильнее: реальные данные и
+  реальный стриминг, без прокси.
 - Flowseal `tg-ws-proxy` — общий компонент, НЕ тронут (лог стабильный:
   1 active, cf=70 pool, err=0); tg-video к TG подключён.
 - Journal: ошибок нет; media stream-метрики пишутся по-новому

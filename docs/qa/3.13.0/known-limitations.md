@@ -30,12 +30,13 @@ entities оригинала (bold/italic/links) не переносятся. О�
 живой текст (msg.text), а preview показывает `caption_original` (текст на момент
 захвата). Расхождение возможно только в этом узком случае.
 
-## 7. Worker B (Cloudflare) — внешний инцидент
-14.12.2026 ~08:50 UTC: TLS handshake HANG на `tg-video-proxy.…workers.dev`
-(оба внешних наблюдателя: VPS 84.54.56.81 и mysw; TCP open, TLS 0 байтов;
-контрольный Cloudflare-запрос с тех же узлов — ок). Не mymp4. Mini-App
-доступен по Funnel `https://mysw.taildbba3c.ts.net/`. Повторная проверка —
-в ближайшей сессии.
+## 7. Worker B (Cloudflare) — внешний инцидент (повторяется с 12–13.12)
+14.12.2026 ~08:50–11:00 UTC: TLS handshake HANG/EOF на
+`tg-video-proxy.…workers.dev` (оба внешних наблюдателя: VPS 84.54.56.81 и
+mysw; TCP open; TLS `unexpected eof`; контрольные Cloudflare-запросы с тех
+же узлов — ок). Mini-App полностью доступен по Funnel
+`https://mysw.taildbba3c.ts.net/` (200 на всех публичных edges). Повторная
+проверка Worker B — в ближайшей сессии.
 
 ## 8. Поиск: производительность
 Скорость поиска гарантирована на масштабе production (544 поста: 1–3 ms).
