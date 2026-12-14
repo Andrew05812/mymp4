@@ -107,7 +107,8 @@ initData-запрос от OWNER (секреты не логируются), с�
 | FR-01 ссылки | PASS | PASS (item_links 1:1, честный fallback) | PASS (реальный альбом 58837) | — (визуально подтверждено в E2E-скринах) | **PASS** |
 | FR-02 очередь | PASS | PASS (контракт, bulk-toggle, история 200) | PASS | ⚠ **Факт-delete НЕ выполнялся в prod** (только affordance + контракт; фактическое удаление проверено только на fixture-средах) | **PASS (с уточнением)** |
 | FR-03 альбомы | PASS | PASS (fixture merge) | PASS (58837: фото+видео в одной карточке) | BLOCKED_OWNER (Android) | **PASS (auto)** |
-| FR-04 кадры | PASS | PASS (fixture: инвалидация thumb, 409) | ⚠ **Регенерация кадра в prod НЕ выполнялась** (read-only верификация) | PENDING | **PASS (auto); prod-регенерация — owner trial** || FR-05–07 подписи | PASS | PASS (**точное** preview==send, точный restore) | PASS (roundtrip на реальном посте 360) | PENDING (owner trial explicit+forward) | **PASS** |
+| FR-04 кадры | PASS | PASS (fixture: инвалидация thumb, 409) | ⚠ **Регенерация кадра в prod НЕ выполнялась** (read-only верификация) | PENDING | **PASS (auto); prod-регенерация — owner trial** |
+| FR-05–07 подписи | PASS | PASS (**точное** preview==send, точный restore) | PASS (roundtrip на реальном посте 360) | PENDING (owner trial explicit+forward) | **PASS** |
 | FR-08 топиков | PASS | PASS (CRUD, preview, активность) | ⚠ **Prod в режиме legacy, оба топика disabled** — фича работает как механика, но в проде не включена | PENDING (включение — решение владельца) | **PASS (auto); prod-включение — owner** |
 | FR-09 каталог | PASS | PASS (поиск частичным номером, пагинация) | PASS (590+ постов, поиск 8837) | — | **PASS** |
 | FR-10 пароль | PASS | PASS (21+17 автотестов; auth-gate prod: 401 без initData) | PASS (gate работает) | ⚠ **Ручной сценарий Telegram (grant по личке) — PENDING/BLOCKED_OWNER** | **PASS (auto); manual PENDING** |
