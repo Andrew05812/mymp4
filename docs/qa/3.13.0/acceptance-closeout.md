@@ -15,7 +15,7 @@
 | Факт | Значение | Проверено |
 |---|---|---|
 | GitHub `origin/main` | **`3.13.1`-коммит (hotfix: None-safe `_row` + регресс-тест)** поверх `64f01e4` | git log |
-| Production HEAD (mysw) | `87cf941` | git log на сервере, 14.12 |
+| Production HEAD (mysw) | `dd50813` (= origin/main = local; сверено 15.12 в ходе post-hotfix верификации) | git log на сервере, 15.12 |
 | `tg-video.service` | `active`, перезапусков после деплоя 0 | systemctl |
 | healthz | `{"status":"ok","telegram_connected":true}` | curl 127.0.0.1:8080 |
 | Схема БД | **v13** (аддитивная миграция v12→v13, откат = 3.12.0-код поверх v13) | meta-таблица |

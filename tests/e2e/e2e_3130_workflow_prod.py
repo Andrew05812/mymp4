@@ -1,34 +1,47 @@
-"""3.13.0 PRODUCTION workflow browser E2E — real UI, real data, full user path.
+"""3.13.1 PRODUCTION workflow browser E2E — real UI, real data, full user path.
 
 Complements e2e_3120_prod_browser.py (search + album streaming) with the parts
 a real operator actually does in the Mini App, exercised through the REAL
-interface (Playwright clicks/fills, no API shortcuts):
+interface (Playwright clicks/fills, no API shortcuts for UI claims).
 
-  catalog ("Предыдущие посты") -> search by partial number -> preview ->
-  origin/item links (FR-01) -> caption edit in mask mode (FR-05/06/07) ->
-  preview==send rendered caption (FR-06) -> restore to rules -> queue tab
-  (dest topic, bulk-delete affordances, read-only; FR-02) -> topics tab with
-  activity panel (FR-08) -> console errors.
+Audit-hardened version (3.13.1 post-hotfix audit, 14.12):
+  - browser caption is compared to the server rendered_caption with EXACT
+    (stripped) equality — never a prefix check;
+  - the restore is verified against the PRE-EDIT server render (exact or
+    whitespace-normalized, which one passed is recorded);
+  - the private-source fallback is verified as the EXACT honest UI text
+    ("Оригинал: приватный — только в приложении") and the ABSENCE of the
+    "Открыть оригинал" link — not merely "source has no username";
+  - every album cell link is compared 1:1 with the server-computed
+    item_links[i] (href == url, or the honest no-link with the API reason);
+  - bulk selection is exercised for real: checking a box SHOWS the
+    "Удалить выбранные (1)" button, unchecking HIDES it (pure UI state —
+    no delete is ever sent);
+  - the History tab check captures the /api/events HTTP STATUS (must be 200)
+    and verifies the legacy-row contract in the rendered UI: rows with a
+    resolved post get the "Открыть пост #N" button, legacy rows (no post)
+    get none — matching the API split on the same page;
+  - the finally-guard restore failing now forces a NON-ZERO exit code.
 
 Safe by construction: the ONLY production mutation is a caption roundtrip on
 one post (edit to a {date} template, verify render, restore via the UI's
-"По правилам" button); the restored state is asserted (explicit=0, rendered
-caption == rules render). Queue/topics actions are strictly read-only.
+"По правилам" button); the finally-guard restores state on ANY crash path.
 
 Auth: the same production mechanism — window.Telegram.WebApp.initData stub
 (valid signed initData, TTL, passed via --init-data-file, never stored).
 
-Usage (repo root; SSH tunnel 127.0.0.1:18080 -> mysw 127.0.0.1:8080 up):
-    python tests/e2e/e2e_3130_workflow_prod.py --base http://127.0.0.1:18080 \
+Usage (repo root; SSH tunnel 127.0.0.1:18091 -> mysw 127.0.0.1:8080 up):
+    python tests/e2e/e2e_3130_workflow_prod.py --base http://127.0.0.1:18091 \
         --init-data-file /tmp/prod-e2e-initdata --post 360
 
-Exit 0 = all checks green (JSON verdict on stdout).
+Exit 0 = all checks green AND the post left clean (JSON verdict on stdout).
 """
 from __future__ import annotations
 
 import argparse
 import json
 import re
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -50,9 +63,23 @@ def _put(base: str, path: str, initdata: str, body: dict):
         return json.loads(r.read().decode())
 
 
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "")).strip()
+
+
+PRIVATE_FALLBACK_TEXT = "Оригинал: приватный — только в приложении"
+
+
 def main() -> int:
+    # the harness console is cp1251; the UI contains ✗/✓ — never crash the
+    # verdict print on encoding
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default="http://127.0.0.1:18080")
+    ap.add_argument("--base", default="http://127.0.0.1:18091")
     ap.add_argument("--init-data-file", required=True)
     ap.add_argument("--post", type=int, default=360,
                     help="production post id used for the caption roundtrip (album 58837)")
@@ -65,8 +92,11 @@ def main() -> int:
     checks: dict = {}
     verdict: dict = {"ok": False, "checks": checks, "base": base}
     console_errors: list[str] = []
-    api_calls: list[str] = []   # /api/ paths the PAGE itself made
+    api_calls: list[str] = []       # /api/ paths the PAGE itself made
+    events_status: list[int] = []   # HTTP statuses of /api/events responses
+    caption_puts: list[dict] = []   # PUT /caption: status + body (diagnostics)
     page = None
+    rc = 1
 
     before = _api(base, f"/api/posts/{post_id}", initdata)
     origin = before["origin_msg_id"]
@@ -74,6 +104,7 @@ def main() -> int:
     orig_mode = before.get("caption_mode") or "keep"
     orig_template = before.get("caption_template")
     explicit_before = before.get("caption_explicit", 0)
+    before_rc = (before.get("rendered_caption") or {}).get("text", "")
     src_username = (before.get("source") or {}).get("username")
     print(f"[workflow] post={post_id} origin={origin} source={src_username} "
           f"explicit_before={explicit_before}", flush=True)
@@ -92,6 +123,44 @@ def main() -> int:
         page = ctx.new_page()
         page.on("pageerror", lambda e: console_errors.append(str(e)))
         page.on("request", lambda r: api_calls.append(r.url) if "/api/" in r.url else None)
+        page.on("response", lambda r: events_status.append(r.status)
+                if "/api/events" in r.url else None)
+        page.on("response", lambda r: _capture_put(r))
+
+        def _capture_put(r) -> None:
+            if r.request.method == "PUT" and "/caption" in r.url:
+                try:
+                    body = r.text()[:300]
+                except Exception:
+                    body = "(unavailable)"
+                caption_puts.append({"status": r.status, "body": body})
+
+        def toasts() -> list:
+            return page.evaluate(
+                """() => [...document.querySelectorAll('.toast, [class*=toast]')]
+                    .map(e => e.textContent)""")
+
+        def open_tab(tab_id: str, ready_sel: str, tries: int = 3) -> None:
+            """Click a tab and wait for its content. A blip in the SSH tunnel
+            (the same tunnel streams 13MB videos) makes a pane show the honest
+            'Не удалось загрузить' state with a real 'Повторить' button —
+            retry through THAT button instead of failing the run."""
+            for i in range(tries):
+                page.click(tab_id)
+                try:
+                    page.wait_for_selector(ready_sel, timeout=30000)
+                    return
+                except Exception:
+                    if i == tries - 1:
+                        raise
+                    verdict.setdefault("tab_retries", {})[tab_id] = \
+                        verdict.get("tab_retries", {}).get(tab_id, 0) + 1
+                    btn = page.locator('[data-oprefresh]')
+                    if btn.count():
+                        btn.first.click()          # the pane's own retry
+                        page.wait_for_timeout(3000)
+                    else:
+                        page.wait_for_timeout(2000)
 
         def search(q: str, timeout_s: float = 25.0) -> list:
             qenc = urllib.parse.quote(q, safe='')
@@ -149,7 +218,6 @@ def main() -> int:
             found = search(partial)
             checks["search_partial_number_finds_post"] = str(post_id) in found
 
-            # ---- 3. preview: links + rendered caption (FR-01, FR-06) --------
             target = f'.postcard[data-post="{post_id}"]'
 
             def scroll_to_post():
@@ -171,6 +239,7 @@ def main() -> int:
                         page.wait_for_timeout(1000)
                 return page.locator(target).count() > 0
 
+            # ---- 3. preview: links + rendered caption (FR-01, FR-06) --------
             if str(post_id) in found:
                 page.click(target)
             else:
@@ -188,44 +257,53 @@ def main() -> int:
             page.wait_for_selector("#previewModal.open .pcaption", timeout=25000)
 
             # origin link: public source -> exact t.me/<u>/<msg> URL;
-            # private source -> the HONEST "no link" affordance (never a
-            # dead link). Must not abort the run.
-            try:
-                link = page.locator("#previewModal.open a",
-                                    has_text="Открыть оригинал").first
-                link.wait_for(timeout=5000)
-                href = link.get_attribute("href") or ""
-                if src_username:
-                    checks["origin_link_correct_public"] = (
-                        href == f"https://t.me/{src_username}/{origin}")
-                else:
-                    checks["origin_link_private_honest"] = True
+            # private source -> the EXACT honest fallback text and NO link.
+            detail = _api(base, f"/api/posts/{post_id}", initdata)
+            api_link = detail.get("link") or {}
+            api_item_links = detail.get("item_links") or []
+            n_origin_links = page.locator(
+                "#previewModal.open a", has_text="Открыть оригинал").count()
+            if api_link.get("url"):
+                href = page.locator(
+                    "#previewModal.open a", has_text="Открыть оригинал").first.get_attribute("href") or ""
+                checks["origin_link_matches_api"] = (href == api_link["url"])
                 verdict["origin_href"] = href
-            except Exception:
-                n_nolink = page.locator("#previewModal.open", has_text="приват").count()
-                checks["origin_link_private_honest"] = bool(n_nolink) or not src_username
-                verdict["origin_href"] = "(no link affordance — private)"
+            else:
+                modal_text = page.locator("#previewModal.open").inner_text()
+                checks["origin_private_honest_fallback"] = (
+                    n_origin_links == 0
+                    and PRIVATE_FALLBACK_TEXT in modal_text)
+                verdict["origin_href"] = "(no link; api reason: %s)" % api_link.get("reason")
+            verdict["origin_link_api"] = api_link
 
-            # album item links: every video/photo cell of the album carries ↗
-            # (or the honest ✉ for private) — never a dead href
-            n_cells = page.locator("#previewModal.open .acell").count()
-            n_links = page.locator("#previewModal.open .acell .alitem-link").count()
-            n_nolink = page.locator("#previewModal.open .acell .alitem-nolink").count()
-            bad_href = page.evaluate(
-                """() => [...document.querySelectorAll(
-                    '#previewModal.open .alitem-link')].filter(a =>
-                    !a.href || !a.href.startsWith('https://t.me/')).length""")
-            checks["album_item_links_honest"] = (
-                n_cells > 0 and (n_links + n_nolink) == n_cells and bad_href == 0)
-            verdict["album_cells"] = [n_cells, n_links, n_nolink, bad_href]
+            # album item links: every cell must match the server-computed
+            # item_links[i] 1:1 — href == url, or the honest no-link with the
+            # API reason in the title (never a dead/foreign href).
+            cells = page.evaluate(
+                """() => [...document.querySelectorAll('#previewModal.open .acell')].map(c => {
+                    const a = c.querySelector('.alitem-link');
+                    if (a) return {kind: 'link', href: a.href || null};
+                    const s = c.querySelector('.alitem-nolink');
+                    return {kind: 'nolink', reason: s ? (s.title || '') : null};
+                })""")
+            if len(cells) != len(api_item_links):
+                checks["album_item_links_match_api"] = False
+                verdict["album_mismatch"] = "count %d vs %d" % (len(cells), len(api_item_links))
+            else:
+                bad = []
+                for i, (cell, il) in enumerate(zip(cells, api_item_links)):
+                    if il.get("url"):
+                        if cell["kind"] != "link" or cell["href"] != il["url"]:
+                            bad.append([i, "expected link " + str(il["url"]), cell])
+                    else:
+                        if cell["kind"] != "nolink" or (il.get("reason") and cell["reason"] != il.get("reason")):
+                            bad.append([i, "expected nolink " + str(il.get("reason")), cell])
+                checks["album_item_links_match_api"] = len(cells) > 0 and not bad
+                verdict["album_mismatch"] = bad[:3]
+            verdict["album_cells"] = len(cells)
 
             cap0 = page.locator("#previewModal.open .pcaption").inner_text()
             verdict["preview_caption_before"] = cap0[:120]
-            if src_username:
-                verdict["preview_has_tme_link"] = "t.me/" in page.locator(
-                    "#previewModal.open").inner_html()
-                verdict["preview_has_nolink"] = page.locator(
-                    "#previewModal.open .alitem-nolink").count() > 0
 
             # ---- 4. caption edit: MASK mode, preview==send (FR-05/06/07) ----
             page.click('#previewModal.open [data-act="edit"]')
@@ -253,9 +331,7 @@ def main() -> int:
             page.click("#edSave")
             page.wait_for_selector("#editorModal.open", state="detached", timeout=20000)
 
-            # the CATALOG card now shows the saved (template) caption and the
-            # post list was refreshed in place (T10.2 refreshCatalog) — the
-            # detail endpoint below is the ground truth for the saved state.
+            # ground truth for the saved state + the server render
             detail = _api(base, f"/api/posts/{post_id}", initdata)
             checks["caption_saved_explicit"] = detail.get("caption_explicit") == 1
             rc = (detail.get("rendered_caption") or {}).get("text", "")
@@ -266,9 +342,8 @@ def main() -> int:
                 r"Closeout \d{2}\.\d{2}\.\d{4}", rc))
             verdict["rendered_after_edit"] = rc[:120]
 
-            # the browser preview shows the SAME server-rendered text (UI
-            # level). refreshCatalog() may still be re-rendering — wait for
-            # the card to come back before clicking.
+            # the browser preview must show the SAME server-rendered text —
+            # EXACT (stripped) equality, not a prefix.
             for _ in range(40):
                 if page.locator(f'.postcard[data-post="{post_id}"]').count():
                     break
@@ -281,19 +356,56 @@ def main() -> int:
             page.click(f'.postcard[data-post="{post_id}"]')
             page.wait_for_selector("#previewModal.open .pcaption", timeout=25000)
             cap1 = page.locator("#previewModal.open .pcaption").inner_text()
-            checks["browser_preview_equals_server"] = cap1.strip().startswith("Closeout ")
+            exact = cap1.strip() == rc.strip()
+            checks["browser_preview_equals_server_exact"] = exact
             verdict["browser_preview_after_edit"] = cap1[:120]
+            if not exact:
+                verdict["preview_diff"] = {
+                    "exact": False, "norm_equal": _norm(cap1) == _norm(rc),
+                    "browser": _norm(cap1)[:200], "server": _norm(rc)[:200]}
 
             # ---- 5. restore via the UI ("По правилам") + verify (FR-07) -----
-            page.click('#previewModal.open [data-act="edit"]')
-            page.wait_for_selector("#editorModal.open #edText", timeout=20000)
+            # the SSH tunnel behind this E2E can blip for a second; a detail
+            # fetch that fails during such a blip shows an honest error toast
+            # and the editor simply does not open. Retry once with
+            # diagnostics before calling it a defect.
+            for attempt in (1, 2):
+                page.click('#previewModal.open [data-act="edit"]')
+                try:
+                    page.wait_for_selector("#editorModal.open #edText", timeout=20000)
+                    break
+                except Exception:
+                    if attempt == 2:
+                        verdict["edopen_debug"] = {
+                            "toasts": toasts()[:5],
+                            "last_api": api_calls[-10:]}
+                        raise
+                    verdict["edopen_retry"] = {
+                        "attempt": attempt,
+                        "toasts": toasts()[:5],
+                        "last_api": api_calls[-10:]}
+                    # let any error toast settle and reopen the preview if
+                    # the failed attempt closed it
+                    page.wait_for_timeout(1500)
+                    if page.locator("#previewModal.open").count() == 0:
+                        page.click(f'.postcard[data-post="{post_id}"]')
+                        page.wait_for_selector(
+                            "#previewModal.open .pcaption", timeout=25000)
+            puts_before = len(caption_puts)
             page.click("#edRules")
+            # the UI closes the editor ONLY after the reset PUT resolves; a
+            # failed PUT leaves it open with an error toast — capture WHY.
             for _ in range(40):
                 if page.locator("#editorModal.open").count() == 0:
                     break
                 page.wait_for_timeout(500)
             if page.locator("#editorModal.open").count():
-                raise RuntimeError("editor did not close after edRules")
+                verdict["edrules_debug"] = {
+                    "puts": caption_puts[puts_before:],
+                    "toasts": toasts()[:5]}
+                raise RuntimeError(
+                    "editor did not close after edRules — PUT failed/hung "
+                    "(see edrules_debug)")
             after = _api(base, f"/api/posts/{post_id}", initdata)
             checks["caption_restored_to_rules"] = (
                 after.get("caption_explicit", 1) == 0
@@ -301,8 +413,12 @@ def main() -> int:
                 and after.get("caption_mode") == orig_mode
                 and after.get("caption_template") == orig_template)
             rc_after = (after.get("rendered_caption") or {}).get("text", "")
-            checks["restored_render_matches_rules"] = bool(rc_after)
-            verdict["rendered_after_restore"] = rc_after[:120]
+            exact_r = rc_after.strip() == before_rc.strip()
+            norm_r = _norm(rc_after) == _norm(before_rc)
+            checks["restored_render_equals_before_edit"] = bool(before_rc) and (exact_r or norm_r)
+            verdict["restore_render_compare"] = {
+                "exact": exact_r, "whitespace_normalized": norm_r,
+                "before": before_rc[:100], "after": rc_after[:100]}
 
             # "edit" closes the preview before opening the editor, and
             # closeEditor leaves the preview closed — assert that state.
@@ -310,8 +426,7 @@ def main() -> int:
                 page.locator("#previewModal.open").count() == 0)
 
             # ---- 6. queue tab (FR-02/T9.3 — read-only) ----------------------
-            page.click("#tab-queue")
-            page.wait_for_selector('[data-testid="queue-row"]', timeout=30000)
+            open_tab("#tab-queue", '[data-testid="queue-row"]')
             n_rows = page.locator('[data-testid="queue-row"]').count()
             checks["queue_rows_render"] = n_rows > 0
             # every deletable row offers a bulk-select checkbox; no delete is
@@ -338,11 +453,29 @@ def main() -> int:
             # destination topic links, if routing produced them (T9.3)
             n_qtopic = page.locator('#ops-queue .qtopic').count()
             verdict["queue_dest_topic_links"] = n_qtopic
+            # REAL bulk-selection state change (pure UI, no delete sent):
+            # check a box -> the bulk button appears with the count;
+            # uncheck -> it hides again.
+            first_box = page.locator('#ops-queue [data-qsel]').first
+            bulk = page.locator('#ops-queue [data-qbulkdel]')
+            hidden_before = bulk.evaluate("el => el.style.display === 'none'")
+            first_box.check()
+            shown_after = bulk.evaluate("el => el.style.display !== 'none'")
+            bulk_label = bulk.text_content() or ""
+            first_box.uncheck()
+            hidden_again = bulk.evaluate("el => el.style.display === 'none'")
+            checks["queue_bulk_selection_toggles"] = (
+                hidden_before and shown_after and "(1)" in bulk_label and hidden_again)
+            verdict["queue_bulk_toggle"] = [hidden_before, shown_after,
+                                            bulk_label, hidden_again]
 
             # ---- 7. topics tab + activity panel (FR-08/T7.1) ----------------
-            page.click("#tab-topics")
-            page.wait_for_selector('[data-testid^="topic-card-"]', timeout=30000)
+            open_tab("#tab-topics", '[data-testid^="topic-card-"]')
             checks["topics_render"] = True
+            # the routing mode is surfaced in the UI (prod runs legacy — the
+            # honest label, not a silent claim of topics routing)
+            mode_text = page.locator("#ops-topics").inner_text()
+            verdict["topics_mode_label_shows_legacy"] = "legacy" in mode_text
             # open the first topic's preview -> activity panel appears
             page.click('[data-testid^="topic-card-"] [data-topics-preview]')
             page.wait_for_selector('[data-testid="topic-activity"]', timeout=15000)
@@ -355,23 +488,41 @@ def main() -> int:
             checks["topic_activity_panel"] = "Доставлено:" in act_text
             verdict["topic_activity"] = act_text[:120]
 
-            # ---- 8. history tab renders (FR-02 navigation) ------------------
-            page.click("#tab-history")
-            page.wait_for_function(
-                """() => { const el = document.getElementById('ops-history');
-                           return el && el.innerText.trim().length > 0; }""",
-                timeout=20000)
-            checks["history_renders"] = True
+            # ---- 8. history tab (FR-02 navigation, incl. legacy rows) ------
+            open_tab("#tab-history", '[data-testid="history-row"]')
+            h_rows = page.locator('[data-testid="history-row"]').count()
+            gopost_rows = page.evaluate(
+                """() => [...document.querySelectorAll(
+                    '[data-testid="history-row"] [data-gopost]')]
+                    .map(b => b.getAttribute('data-gopost'))""")
+            legacy_rows = h_rows - len(gopost_rows)
+            checks["history_api_200"] = bool(events_status) and all(
+                s == 200 for s in events_status)
+            checks["history_rows_render"] = h_rows > 0
+            # legacy contract in the rendered UI: resolved rows have the
+            # button with a numeric post id; legacy rows simply have none
+            # (never a broken/empty link)
+            checks["history_legacy_contract"] = (
+                len(gopost_rows) > 0 and legacy_rows > 0
+                and all(re.fullmatch(r"\d+", g) for g in gopost_rows))
+            verdict["history"] = {"rows": h_rows, "with_post": len(gopost_rows),
+                                  "legacy_no_post": legacy_rows,
+                                  "api_statuses": events_status[:5]}
 
             checks["no_page_errors"] = len(console_errors) == 0
             verdict["console_errors"] = console_errors[:5]
+            # every caption mutation the page made must have been accepted
+            checks["caption_puts_all_200"] = bool(caption_puts) and all(
+                p["status"] == 200 for p in caption_puts)
+            verdict["caption_puts"] = caption_puts
 
             verdict["ok"] = all(checks.values())
+            rc = 0 if verdict["ok"] else 1
             print(json.dumps(verdict, ensure_ascii=False, indent=1), flush=True)
-            return 0 if verdict["ok"] else 1
         except Exception as e:
             verdict["error"] = repr(e)
             verdict["console_errors"] = console_errors[:5]
+            rc = 1
             try:
                 page.screenshot(path="/tmp/workflow_fail.png")
                 verdict["screenshot"] = "/tmp/workflow_fail.png"
@@ -382,11 +533,11 @@ def main() -> int:
             except Exception:
                 pass
             print(json.dumps(verdict, ensure_ascii=False, indent=1), flush=True)
-            return 1
         finally:
             # SAFETY GUARD: the ONLY production mutation in this test is the
             # caption roundtrip on --post. Whatever happened above, if the
             # post was left in explicit/template state, restore it to rules.
+            # A failed restore (or a post still not clean) fails the run.
             try:
                 st = _api(base, f"/api/posts/{post_id}", initdata)
                 if st.get("caption_explicit") == 1:
@@ -394,17 +545,26 @@ def main() -> int:
                         "caption": st.get("caption_original") or st.get("caption") or "",
                         "mode": "keep", "template": None, "reset_to_rules": True})
                     verdict["final_restore"] = "restored in finally"
-                    st2 = _api(base, f"/api/posts/{post_id}", initdata)
-                    verdict["final_state"] = {
-                        "explicit": st2.get("caption_explicit"),
-                        "mode": st2.get("caption_mode"),
-                        "cap_eq_orig": st2.get("caption") == st.get("caption_original")}
+                st2 = _api(base, f"/api/posts/{post_id}", initdata)
+                clean = (st2.get("caption_explicit") == 0
+                         and st2.get("caption") == st2.get("caption_original")
+                         and st2.get("caption_template") is None)
+                verdict["final_state"] = {
+                    "explicit": st2.get("caption_explicit"),
+                    "mode": st2.get("caption_mode"),
+                    "cap_eq_orig": st2.get("caption") == st2.get("caption_original"),
+                    "clean": clean}
+                if not clean:
+                    rc = 1
+                    verdict["final_state_error"] = "post left NOT clean"
             except Exception as e:
+                rc = 1
                 verdict["final_restore_error"] = repr(e)
             try:
                 browser.close()
             except Exception:
                 pass
+    return rc
 
 
 if __name__ == "__main__":
