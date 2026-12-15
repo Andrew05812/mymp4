@@ -68,7 +68,7 @@ class FakeClient:
         ids = list(ids) if ids else []
         return [self._Msg(i, media=object()) for i in ids]
 
-    async def send_file(self, chat, media, *, caption, reply_to=None):
+    async def send_file(self, chat, media, *, caption, reply_to=None, **kw):
         self.sends.append(("file", media, caption))
         class R:
             id = 900000 + len(self.sends)
