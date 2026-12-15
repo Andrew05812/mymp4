@@ -10,12 +10,63 @@ import time
 from pathlib import Path
 
 from fastapi import Body, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.core import importexport
 from app.core import rules as rulesmod
 
+try:  # 3.14.3 fail-closed password policy (defined even if argon2 missing)
+    from app.core.password_auth import PasswordHashingUnavailable
+except Exception:  # pragma: no cover -- defensive; module is stdlib-only
+    class PasswordHashingUnavailable(RuntimeError):  # type: ignore
+        pass
+
 log = logging.getLogger(__name__)
+
+
+class TimedStreamingResponse(StreamingResponse):
+    """StreamingResponse + `asgi_send` stage instrumentation (3.14.3).
+
+    Wraps the ASGI ``send`` callable and records, once per response, the
+    moment the first NON-EMPTY ``http.response.body`` message is handed to
+    the real send -- the actual first byte leaving the app toward the
+    client. Distinct from `first_yield` (generator hand-off to this
+    response) and from `first_telegram_chunk` (Telethon round-trip done).
+
+    A plain StreamingResponse subclass: response semantics (status, headers,
+    ranges, disconnect handling) are exactly Starlette's; only ``send`` is
+    observed.
+    """
+
+    def __init__(self, content, *, stages=None, t_route=None, sem_ms=0.0,
+                 log_ctx="", **kwargs):
+        super().__init__(content, **kwargs)
+        self._stages = stages
+        self._t_route = t_route
+        self._sem_ms = sem_ms
+        self._log_ctx = log_ctx
+
+    async def __call__(self, scope, receive, send):
+        st, t_route = self._stages, self._t_route
+        if st is not None and t_route is not None and "asgi_send" not in st:
+            real_send = send
+
+            async def _send(message):
+                if ("asgi_send" not in st
+                        and message.get("type") == "http.response.body"
+                        and message.get("body")):
+                    st["asgi_send"] = (time.perf_counter() - t_route) * 1000
+                    if self._log_ctx:
+                        log.info(
+                            "media STREAM first byte %s after %.0fms stages=%s",
+                            self._log_ctx, st["asgi_send"] - self._sem_ms,
+                            _fmt_stages(st))
+                await real_send(message)
+
+            send = _send
+        await super().__call__(scope, receive, send)
+
 
 # Background single-video frame tasks (post_id -> Task), 2026-12-11.
 _frame_tasks: "dict[int, asyncio.Task]" = {}
@@ -1057,8 +1108,15 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             info = _parse_user(x_init_data)
             full_name = " ".join(x for x in (info.get("first_name"),
                                               info.get("last_name")) if x).strip() or None
-            res = access.verify(uid, r.password, username=info.get("username"),
-                                name=full_name)
+            try:
+                res = access.verify(uid, r.password, username=info.get("username"),
+                                    name=full_name)
+            except PasswordHashingUnavailable:
+                # 3.14.3: argon2id hash exists but argon2-cffi is missing --
+                # algorithm-unavailable state, NOT 'wrong password'. No grant,
+                # no lockout escalation, controlled server error.
+                raise HTTPException(status_code=503,
+                                    detail="password hashing unavailable")
             # Never echo the password back or include it in any detail.
             if res["ok"]:
                 # 3.9.0 / FR-10 §5: the embedded launcher bot (when enabled)
@@ -1096,15 +1154,25 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             safely set the FIRST password (bootstrap) or reset a forgotten one
             even while locked out. This is the controlled admin path and the
             only way to establish the password without hand-editing the DB.
-            The password is hashed (argon2id/PBKDF2), never stored or logged in
-            plaintext, and setting it clears any active lockout.
+            The password is hashed with Argon2id ONLY (3.14.3 fail-closed --
+            503 'password hashing unavailable' if argon2-cffi is missing,
+            never a PBKDF2 downgrade), never stored or logged in plaintext,
+            and setting it clears any active lockout.
             """
             auth.verify(x_init_data)
             uid = _parse_uid(x_init_data)
             if uid != auth.owner_id:
                 raise HTTPException(status_code=403, detail="not owner")
             was_configured = access.has_password()
-            access.set_password(r.password)
+            try:
+                # 3.14.3 fail-closed: raises BEFORE any SQL write when
+                # argon2-cffi is missing, so the old password stays intact.
+                access.set_password(r.password)
+            except PasswordHashingUnavailable:
+                database.audit("auth.set-password", target="owner", user_id=uid,
+                               detail="refused:hashing-unavailable")
+                raise HTTPException(status_code=503,
+                                    detail="password hashing unavailable")
             database.audit("auth.set-password", target="owner", user_id=uid,
                            detail="bootstrap" if not was_configured else "reset")
             return {"ok": True, "password_configured": True,
@@ -1248,7 +1316,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if r.new_password != r.confirm:
                 raise HTTPException(status_code=400,
                                     detail="confirmation does not match")
-            res = access.change_password(r.old_password, r.new_password)
+            try:
+                res = access.change_password(r.old_password, r.new_password)
+            except PasswordHashingUnavailable:
+                # 3.14.3 fail-closed: nothing was written (hash refused).
+                raise HTTPException(status_code=503,
+                                    detail="password hashing unavailable")
             if not res.get("ok"):
                 code = 403 if res.get("error") == "wrong old password" else 400
                 raise HTTPException(status_code=code, detail=res["error"])
@@ -1694,7 +1767,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # 3.14.2 (task 5): monotonic stage timeline for TTFB diagnosis.
             # Numeric offsets only — never ticket values, headers or bodies.
             t_route = time.perf_counter()
-            stages: dict = {"route": 0.0}
+            # 3.14.3: stage names state WHAT is measured (see
+            # docs/qa/3.14.3/ttfb-stage-semantics.md): route_entry ->
+            # auth_done -> resolve_done -> sem_acquired -> iter_created ->
+            # first_await_start -> first_telegram_chunk -> first_yield ->
+            # asgi_send (the real first HTTP body byte).
+            stages: dict = {"route_entry": 0.0}
             # Auth: valid initData runs the FULL gate (signature + freshness +
             # allow-list + grant — exactly auth_dep); a valid short-lived
             # ticket (issued to an authorized caller) is accepted instead so a
@@ -1704,7 +1782,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 if not x_init_data:
                     raise HTTPException(status_code=401, detail="missing init data")
                 auth_dep(x_init_data)  # raises 401/403 with the precise reason
-            stages["auth"] = (time.perf_counter() - t_route) * 1000
+            stages["auth_done"] = (time.perf_counter() - t_route) * 1000
             if post_store is None or tg_client is None:
                 raise HTTPException(status_code=503, detail="media unavailable")
             p = post_store.get(post_id)
@@ -1730,7 +1808,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 log.warning("media 410 post=%s pos=%s: %s", post_id, pos, e)
                 raise HTTPException(status_code=410,
                                     detail="media source deleted") from None
-            stages["resolve"] = (time.perf_counter() - t_route) * 1000
+            stages["resolve_done"] = (time.perf_counter() - t_route) * 1000
             if msg is None:
                 reasons = "; ".join(f"account {a}: {r}" for a, r in tried)
                 log.warning("media 502 post=%s pos=%s: no account can resolve "
@@ -1780,7 +1858,6 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
             # ---- TRUE STREAMING of the original Telegram file -------------
             from fastapi.responses import Response as _Resp
-            from fastapi.responses import StreamingResponse as _Stream
 
             mime = _mime_for(item)
             base_headers = {
@@ -1821,9 +1898,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(
                     status_code=503, detail="media stream capacity reached")
 
-            stages["sem"] = (time.perf_counter() - t_route) * 1000
-            t0 = time.perf_counter()
-            first = {"t": None}
+            stages["sem_acquired"] = (time.perf_counter() - t_route) * 1000
+            t_sem = time.perf_counter()
+            t0 = t_sem
+            sem_ms = stages["sem_acquired"]
 
             async def _gen():
                 try:
@@ -1832,16 +1910,6 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                             file_size=int(size),
                             log_id=f"post={post_id} pos={pos} size={size}",
                             stages=stages, t_route=t_route):
-                        if first["t"] is None:
-                            first["t"] = time.perf_counter()
-                            stages["first_http"] = (first["t"] - t_route) * 1000
-                            log.info(
-                                "media STREAM first byte post=%s pos=%s "
-                                "size=%d range=%d-%d after %.0fms "
-                                "stages=%s",
-                                post_id, pos, size, start, end,
-                                (first["t"] - t0) * 1000,
-                                _fmt_stages(stages))
                         yield chunk
                 except media_cache.SourceGone as e:
                     log.warning("media stream source gone post=%s pos=%s: %s",
@@ -1862,15 +1930,25 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     log.warning("media stream aborted post=%s pos=%s: %s: %s",
                                 post_id, pos, type(e).__name__, e)
                 else:
+                    # first_byte is measured at the ASGI send (asgi_send),
+                    # not at generator yield -- the honest HTTP TTFB.
+                    _fb = stages.get("asgi_send", stages.get("first_yield"))
                     log.info("media stream COMPLETE post=%s pos=%s bytes=%d "
-                             "total=%.0fms first_byte=%.0fms",
+                             "total=%.0fms first_byte=%.0fms stages=%s",
                              post_id, pos, end - start + 1,
                              (time.perf_counter() - t0) * 1000,
-                             ((first["t"] or time.perf_counter()) - t0) * 1000)
+                             ((_fb if _fb is not None else
+                               (time.perf_counter() - t_route) * 1000)
+                              - sem_ms),
+                             _fmt_stages(stages))
                 finally:
                     sem.release()
 
-            return _Stream(_gen(), status_code=status, headers=headers)
+            return TimedStreamingResponse(
+                _gen(), status_code=status, headers=headers,
+                stages=stages, t_route=t_route, sem_ms=sem_ms,
+                log_ctx=(f"post={post_id} pos={pos} size={size} "
+                         f"range={start}-{end}"))
 
         # HEAD variant (probing without the body): identical auth/accounting,
         # zero Telegram fetch (the request never reaches the streaming body).

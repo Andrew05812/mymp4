@@ -2,9 +2,14 @@
 
 Design
 ------
-- The password is NEVER stored in plaintext and NEVER logged. Only a salted
-  hash is kept (argon2id via `argon2-cffi` when available, otherwise a
-  PBKDF2-HMAC-SHA256 with 250k iterations as a stdlib fallback).
+- The password is NEVER stored in plaintext and NEVER logged. NEW hashes are
+  created EXCLUSIVELY with argon2id via `argon2-cffi` (3.14.3 fail-closed
+  policy): if the library is unavailable, hash creation raises
+  `PasswordHashingUnavailable` — there is NO silent PBKDF2 fallback for new
+  passwords. Legacy PBKDF2-HMAC-SHA256 (250k) hashes created by older
+  versions are still VERIFIED (stdlib), but never re-created. Verifying an
+  argon2id hash without the library raises `PasswordHashingUnavailable`
+  (a distinct "algorithm unavailable" state, never a silent wrong-password).
 - Access state lives in SQLite (`access`, `access_attempts`), so it survives a
   bot restart and is shared across all workers/requests (no in-memory state a
   restart would wipe).
@@ -62,6 +67,18 @@ def lock_level_for(fails: int) -> int:
 
 
 # -- hashing ---------------------------------------------------------------
+class PasswordHashingUnavailable(RuntimeError):
+    """Raised when the hashing algorithm required for an operation is not
+    available in this process (3.14.3 fail-closed policy).
+
+    - NEW password hashing without argon2-cffi: REFUSED (no PBKDF2 downgrade).
+    - Verifying an argon2id hash without argon2-cffi: a distinct
+      'algorithm unavailable' state — NOT silently 'wrong password'.
+
+    The message never contains the password, the hash, or any key material.
+    """
+
+
 def _argon2():
     try:
         import argon2
@@ -74,31 +91,55 @@ _PH = _argon2()
 
 
 def hash_password(password: str) -> str:
-    """Return a storage-ready hash string. Never raises on empty (uses salt)."""
-    if _PH is not None:
-        return _PH.hash(password or "")
-    # PBKDF2 fallback:  iterations$salt$digest (hex)
+    """Return a storage-ready Argon2id hash. FAILS CLOSED (3.14.3):
+    raises PasswordHashingUnavailable when argon2-cffi is unavailable --
+    there is no PBKDF2 fallback for NEW passwords."""
+    if _PH is None:
+        raise PasswordHashingUnavailable(
+            "argon2-cffi unavailable; refusing to create a non-Argon2id hash")
+    return _PH.hash(password or "")
+
+
+def make_legacy_pbkdf2_hash(password: str) -> str:
+    """Create a LEGACY-format hash (pbkdf2$iterations$salt$digest, hex).
+
+    Only for backwards-compatibility test fixtures and one-off migration
+    tooling; production password operations must use hash_password().
+    Kept here (stdlib-only) so old PBKDF2 hashes remain verifiable after
+    upgrades from 3.7.x/3.14.2-era installations."""
     salt = os.urandom(16)
     dk = hashlib.pbkdf2_hmac("sha256", (password or "").encode("utf-8"), salt, 250_000)
     return f"pbkdf2$250000${salt.hex()}${dk.hex()}"
 
 
 def verify_password(password: str, stored: str | None) -> bool:
-    """Constant-time compare. Returns False on any mismatch / malformed hash."""
+    """Constant-time compare. Returns False on mismatch / malformed hash.
+
+    Legacy pbkdf2$ hashes: always verifiable (stdlib), independent of
+    argon2-cffi. An argon2id hash WITHOUT the library raises
+    PasswordHashingUnavailable (algorithm-unavailable state, not False).
+    """
     if not stored:
         return False
-    try:
-        if stored.startswith("pbkdf2$"):
+    if stored.startswith("pbkdf2$"):
+        try:
             _algo, it, salt_hex, digest_hex = stored.split("$")
             salt = bytes.fromhex(salt_hex)
             dk = hashlib.pbkdf2_hmac("sha256", (password or "").encode("utf-8"),
                                      salt, int(it))
             return hmac.compare_digest(dk.hex(), digest_hex)
-        if _PH is not None:
-            return _PH.verify(stored, password or "")
+        except Exception:
+            return False  # malformed legacy hash: reject, never crash
+    if _PH is None:
+        raise PasswordHashingUnavailable(
+            "argon2-cffi unavailable; cannot verify an Argon2id hash")
+    try:
+        return _PH.verify(stored, password or "")
     except Exception:
+        # argon2-cffi raises for wrong passwords AND for malformed input;
+        # both are 'not accepted'. The library-unavailable case is handled
+        # above (raised before this block), so nothing is masked here.
         return False
-    return False
 
 
 # -- access state ----------------------------------------------------------
