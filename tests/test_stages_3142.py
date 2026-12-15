@@ -1,9 +1,13 @@
 """3.14.2 (task 5) — stage-timeline diagnostics for TTFB diagnosis.
 
+3.14.3 NOTE: the stage names were made precise (route_entry/auth_done/
+resolve_done/sem_acquired/iter_created/first_await_start/
+first_telegram_chunk/first_yield/asgi_send) -- see test_stages_3143.py for
+the full semantic contract. This file keeps the 3.14.2 regression checks
+(populated + monotonic + numeric-only rendering) on the current names.
+
 telegram_range_stream accepts an optional `stages` dict + `t_route`
-monotonic origin and fills numeric offsets: iter_open_pre / iter_open /
-first_chunk. The HTTP route adds route/auth/resolve/sem/first_http. The
-contract tested here:
+monotonic origin and fills numeric offsets. The contract tested here:
 
 1. every stage is populated, in non-decreasing order, as a float ms offset
    measured from t_route;
@@ -43,21 +47,23 @@ def test_stage_offsets_are_populated_and_monotonic():
         file_size=len(payload), log_id="test", stages=stages,
         t_route=t_route))
     assert b"".join(chunks) == payload
-    for key in ("iter_open_pre", "iter_open", "first_chunk"):
+    for key in ("iter_created", "first_await_start", "first_telegram_chunk",
+                "first_yield"):
         assert key in stages, f"missing stage {key}: {stages}"
         assert isinstance(stages[key], float)
-    assert stages["iter_open_pre"] <= stages["iter_open"] <= stages["first_chunk"]
+    assert (stages["iter_created"] <= stages["first_await_start"]
+            <= stages["first_telegram_chunk"] <= stages["first_yield"])
     # offsets are measured from t_route -> they include the 50 ms lead-in
-    assert stages["iter_open"] >= 45.0
+    assert stages["iter_created"] >= 45.0
 
 
 def test_fmt_stages_renders_numeric_only():
-    stages = {"first_chunk": 123.4, "route": 0.0, "resolve": 45.6,
-              "sem": 46.0, "first_http": 130.0}
+    stages = {"first_telegram_chunk": 123.4, "route_entry": 0.0,
+              "resolve_done": 45.6, "sem_acquired": 46.0, "asgi_send": 130.0}
     line = opsmod._fmt_stages(stages)
     # keys are sorted by _fmt_stages (stable, greppable output)
-    assert line == ("first_chunk=+123 first_http=+130 resolve=+46 "
-                    "route=+0 sem=+46")
+    assert line == ("asgi_send=+130 first_telegram_chunk=+123 "
+                    "resolve_done=+46 route_entry=+0 sem_acquired=+46")
     # only "key=+int" pairs separated by spaces can appear for numeric input
     assert re.fullmatch(r"[a-z_]+=[+-]?\d+(\s+[a-z_]+=[+-]?\d+)*", line)
 

@@ -197,25 +197,44 @@ async def telegram_range_stream(client, msg, *, start: int, end: int,
     """
     total = end - start + 1
 
-    # 3.14.2 (task 5): stage timeline hooks. All offsets are monotonic ms
+    # 3.14.3 (task 3): precise stage timeline. All offsets are monotonic ms
     # from the HTTP handler entry (t_route); purely numeric, no secrets.
+    # Semantics (verified against the INSTALLED Telethon 1.45.0):
+    #   iter_created       -- _open_iter() returned the iterator object.
+    #                         client._iter_download() performs NO network I/O;
+    #                         creating it is NOT the start of GetFile.
+    #   first_await_start  -- the first `__anext__()` call begins here. THIS
+    #                         is when Telethon issues the first GetFile RPC.
+    #   first_telegram_chunk -- that first `__anext__()` returned a chunk,
+    #                         i.e. the first GetFile round-trip completed.
+    #                         telegram_latency = first_telegram_chunk -
+    #                         first_await_start.
+    #   first_yield        -- this generator handed its first (possibly
+    #                         truncated) chunk to the consumer. This is NOT
+    #                         the HTTP first byte: ASGI send happens after.
     def _stage(name: str) -> None:
         if stages is not None and t_route is not None:
             stages[name] = (time.perf_counter() - t_route) * 1000
 
-    _stage("iter_open_pre")
     it = _open_iter(client, msg, start=start, end=end, file_size=file_size)
-    _stage("iter_open")
+    _stage("iter_created")
     sent = 0
     chunks = 0
     exhausted_cleanly = False
+    first_iter_done = False
     try:
-        async for chunk in it:
-            # first chunk arrival == Telethon's first GetFile round-trip
-            # returned (the observable boundary without patching Telethon
-            # internals): getfile latency = first_chunk - iter_open
-            if chunks == 0:
-                _stage("first_chunk")
+        while True:
+            if not first_iter_done:
+                # explicit first __anext__: isolates the GetFile round-trip
+                _stage("first_await_start")
+            try:
+                chunk = await it.__anext__()
+            except StopAsyncIteration:
+                exhausted_cleanly = True
+                break
+            if not first_iter_done:
+                _stage("first_telegram_chunk")
+                first_iter_done = True
             if sent >= total:
                 break
             data = chunk if isinstance(chunk, (bytes, bytearray)) \
@@ -224,8 +243,9 @@ async def telegram_range_stream(client, msg, *, start: int, end: int,
             if take > 0:
                 chunks += 1
                 sent += take
+                if chunks == 1:
+                    _stage("first_yield")  # just before handing the chunk on
                 yield data[:take]
-        exhausted_cleanly = True
     finally:
         await _close(it)
         if log_id:
