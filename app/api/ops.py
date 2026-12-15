@@ -5,6 +5,7 @@ import functools
 import hashlib
 import hmac
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -133,6 +134,25 @@ def _thumb_headers() -> dict:
     useless without initData, and re-fetching a 20 KB thumb is cheap."""
     return {"Cache-Control": "private, max-age=3600",
             "Referrer-Policy": "no-referrer"}
+
+
+# -- 3.14.0: bounded concurrent Telegram streams -------------------------------
+# Each true-stream response holds ONE Telethon GetFile transfer (and a DC
+# sender) for its whole lifetime. Without a cap, a handful of simultaneous
+# viewers could exhaust the MTProxy connection pool and starve the rest of
+# the app (capture, queue). The cap is generous for a single-owner Mini App;
+# beyond it a request waits briefly for a free slot and then gets an honest
+# 503 the player can retry.
+STREAM_MAX_CONCURRENT = int(os.environ.get("MEDIA_STREAM_MAX", "6"))
+STREAM_ACQUIRE_TIMEOUT_S = 45
+_stream_sem: asyncio.Semaphore | None = None
+
+
+def _get_stream_sem() -> asyncio.Semaphore:
+    global _stream_sem
+    if _stream_sem is None:
+        _stream_sem = asyncio.Semaphore(max(1, STREAM_MAX_CONCURRENT))
+    return _stream_sem
 
 
 def _safe_under(base: "Path", candidate: "Path") -> "Path | None":
@@ -983,6 +1003,16 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         def auth_status(x_init_data: str = Header(default="", alias="X-Init-Data")):
             auth.verify(x_init_data)
             uid = _parse_uid(x_init_data)
+            # 3.14.0 / FR-10: with the shared-password gate disabled the
+            # allowed user's Telegram identity (valid signed initData,
+            # verified above) IS the authorization: grant directly, no
+            # password step. Revoked users and lockouts still apply — this
+            # cannot become a public unauthenticated entry.
+            if (not access.gate_enabled() and access.has_password()
+                    and access.owner_id is not None and uid != access.owner_id
+                    and not access.is_access_granted(uid)
+                    and access.lockout_remaining(uid) == 0):
+                access.grant_without_password(uid)
             granted = access.is_access_granted(uid)
             locked = access.lockout_remaining(uid) > 0
             is_owner = bool(auth.owner_id) and uid == auth.owner_id
@@ -992,6 +1022,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     # Lets the client skip the gate entirely when no password
                     # is configured (backward compatible / open access).
                     "password_configured": access.has_password(),
+                    # 3.14.0: is the shared-password step active at all?
+                    "gate_enabled": access.gate_enabled(),
                     # 3.7.5: allow-list state so the Mini App can show the right
                     # screen (app / login / bootstrap / "not allowed").
                     "is_owner": is_owner,
@@ -1147,6 +1179,90 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             access.reallow_user(user_id)
             database.audit("access.allow", target=str(user_id), user_id=owner)
             return {"ok": True, "user_id": user_id, "allowed": True}
+
+        # -- 3.14.0 / FR-10 §3.1: owner-facing password-gate management -----
+        # Every endpoint below is owner-identity-gated (same pattern as
+        # set-password): a non-owner gets 403 before anything is read/written.
+        # The shared password itself is only ever SENT to the server in a JSON
+        # body (never a URL, never logged); responses never contain hashes.
+        @app.get("/api/auth/settings")
+        @locked
+        def auth_settings(x_init_data: str = Header(default="", alias="X-Init-Data")):
+            _require_owner(x_init_data)
+            users = access.list_users()
+            return {
+                "gate_enabled": access.gate_enabled(),
+                "password_configured": access.has_password(),
+                "access_days": access._grant_days(),
+                "owner_id": auth.owner_id,
+                "user_count": len(users),
+                "active_grants": sum(1 for u in users if u["state"] == "allowed"),
+                "open_access": access.open_access,
+            }
+
+        class AuthGateIn(BaseModel):
+            enabled: bool
+            # Disabling the gate requires an explicit confirmation flag from
+            # the UI (a second, deliberate action) — guards against a stray
+            # tap silently removing the password step for everyone.
+            confirm: bool = False
+
+        @app.post("/api/auth/gate")
+        @locked
+        def auth_gate(r: AuthGateIn = Body(...),
+                      x_init_data: str = Header(default="", alias="X-Init-Data")):
+            owner = _require_owner(x_init_data)
+            if not r.enabled and not r.confirm:
+                raise HTTPException(
+                    status_code=400, detail="disabling the gate requires confirm")
+            res = access.set_gate_enabled(r.enabled)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=res.get("error"))
+            database.audit("auth.gate", target="on" if r.enabled else "off",
+                           user_id=owner)
+            return {"ok": True, "gate_enabled": bool(r.enabled)}
+
+        class AuthChangePasswordIn(BaseModel):
+            old_password: str = Field(min_length=1, max_length=256)
+            new_password: str = Field(min_length=8, max_length=256)
+            confirm: str = Field(min_length=8, max_length=256)
+            # When True (default) every other user's grant is revoked so all
+            # of them must re-authenticate with the NEW password — a lost or
+            # leaked old password cannot keep old sessions alive.
+            revoke_grants: bool = True
+
+        @app.post("/api/auth/change-password")
+        @locked
+        def auth_change_password(r: AuthChangePasswordIn = Body(...),
+                                 x_init_data: str = Header(default="", alias="X-Init-Data")):
+            owner = _require_owner(x_init_data)
+            if r.new_password != r.confirm:
+                raise HTTPException(status_code=400,
+                                    detail="confirmation does not match")
+            res = access.change_password(r.old_password, r.new_password)
+            if not res.get("ok"):
+                code = 403 if res.get("error") == "wrong old password" else 400
+                raise HTTPException(status_code=code, detail=res["error"])
+            revoked = access.revoke_all_grants(owner) if r.revoke_grants else 0
+            database.audit("auth.change-password", target="owner",
+                           user_id=owner, detail=f"revoked={revoked}")
+            return {"ok": True, "revoked_grants": revoked}
+
+        class AuthRevokeOthersIn(BaseModel):
+            confirm: bool = False
+
+        @app.post("/api/auth/revoke-others")
+        @locked
+        def auth_revoke_others(r: AuthRevokeOthersIn = Body(...),
+                               x_init_data: str = Header(default="", alias="X-Init-Data")):
+            owner = _require_owner(x_init_data)
+            if not r.confirm:
+                raise HTTPException(
+                    status_code=400, detail="confirm is required")
+            n = access.revoke_all_grants(owner)
+            database.audit("auth.revoke-others", target="all-but-owner",
+                           user_id=owner, detail=f"count={n}")
+            return {"ok": True, "revoked_grants": n}
 
     # -- posts / content management (3.7.0) -------------------------------
     if post_store is not None:
@@ -1676,6 +1792,20 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if request.method == "HEAD":
                 return _Resp(status_code=status, headers=headers)
 
+            # 3.14.0: bounded concurrency — each stream holds one Telethon
+            # GetFile transfer (and a DC sender). Wait briefly for a free
+            # slot; beyond that an honest 503 (the player retries).
+            sem = _get_stream_sem()
+            try:
+                await asyncio.wait_for(sem.acquire(),
+                                       timeout=STREAM_ACQUIRE_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                log.warning("media 503 post=%s pos=%s: stream capacity "
+                            "(%d) exhausted", post_id, pos,
+                            STREAM_MAX_CONCURRENT)
+                raise HTTPException(
+                    status_code=503, detail="media stream capacity reached")
+
             t0 = time.perf_counter()
             first = {"t": None}
 
@@ -1696,6 +1826,16 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 except media_cache.SourceGone as e:
                     log.warning("media stream source gone post=%s pos=%s: %s",
                                 post_id, pos, e)
+                except media_stream.StreamIncomplete as e:
+                    # 3.14.0: the Telegram transfer ended BEFORE the promised
+                    # Content-Length. RE-RAISE so the HTTP layer aborts the
+                    # connection — a silent stop leaves the player waiting
+                    # for bytes that never come (the freeze symptom). The
+                    # browser fires a network error and the player recovers
+                    # with a fresh Range request.
+                    log.warning("media stream INCOMPLETE post=%s pos=%s: %s",
+                                post_id, pos, e)
+                    raise
                 except Exception as e:
                     # already sent; stop the body, log, let the player resume
                     # with a fresh Range request.
@@ -1707,6 +1847,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                              post_id, pos, end - start + 1,
                              (time.perf_counter() - t0) * 1000,
                              ((first["t"] or time.perf_counter()) - t0) * 1000)
+                finally:
+                    sem.release()
 
             return _Stream(_gen(), status_code=status, headers=headers)
 

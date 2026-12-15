@@ -126,11 +126,18 @@ class FakeStreamClient:
                     raise self.stream_error
                 if limit is not None and s._pos >= int(limit):
                     raise StopAsyncIteration
+                start = offset + s._pos * chunk
                 end = min(n, offset + (s._pos + 1) * chunk)
                 if offset >= n or end <= offset:
                     raise StopAsyncIteration
                 s._pos += 1
-                return self.payload[offset:end]
+                # SEQUENTIAL slice — real Telethon yields the NEXT <=chunk
+                # bytes of the file, never a cumulative prefix. (The 3.12.0
+                # fixture returned payload[offset:end] prefixes; a full-range
+                # response then re-sent the first chunk's bytes and no test
+                # caught it because exact-content checks never spanned >1
+                # chunk. Found by the 3.14.0 streaming-reliability audit.)
+                return self.payload[start:end]
 
             def close(s):
                 self.stream_closed += 1

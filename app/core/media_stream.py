@@ -39,6 +39,19 @@ class RangeNotSatisfiable(Exception):
     (e.g. ``bytes=99-`` on a 100-byte file, ``bytes=5-4``) -> HTTP 416."""
 
 
+class StreamIncomplete(Exception):
+    """The Telegram transfer ENDED EARLY: fewer bytes arrived than the
+    requested range promised (connection closed by the Telegram side,
+    empty iterator, etc.).
+
+    The HTTP response headers (206 + full Content-Length) are already out,
+    so the only honest move is to RAISE — the server aborts the TCP
+    connection, the browser fires a media network error and can resume with
+    a fresh Range request. A silent early return would leave the player
+    waiting for bytes that will never come (the 2026-12 "video freezes at
+    N%" production symptom)."""
+
+
 def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
     """Parse an HTTP ``Range`` header against a representation of ``size``
     bytes. Returns ``(start, end)`` INCLUSIVE, or ``None`` when the client
@@ -182,6 +195,7 @@ async def telegram_range_stream(client, msg, *, start: int, end: int,
     it = _open_iter(client, msg, start=start, end=end, file_size=file_size)
     sent = 0
     chunks = 0
+    exhausted_cleanly = False
     try:
         async for chunk in it:
             if sent >= total:
@@ -193,8 +207,18 @@ async def telegram_range_stream(client, msg, *, start: int, end: int,
                 chunks += 1
                 sent += take
                 yield data[:take]
+        exhausted_cleanly = True
     finally:
         await _close(it)
         if log_id:
             log.info("media stream %s: sent=%d/%d chunks=%d", log_id,
                      sent, total, chunks)
+        if exhausted_cleanly and sent < total:
+            # 3.14.0: NEVER end a promised Content-Length silently — raise
+            # so the HTTP layer aborts the connection and the player gets a
+            # network error it can recover from (fresh Range request).
+            # ONLY on a clean exhaustion: an exception from the transfer
+            # itself must propagate UNMASKED (finally-raise would replace it).
+            raise StreamIncomplete(
+                f"telegram transfer ended early: {sent}/{total} bytes "
+                f"({chunks} chunks)")

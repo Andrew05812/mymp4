@@ -438,3 +438,99 @@ class Access:
                    username=COALESCE(?, username), name=COALESCE(?, name)
                    WHERE user_id=?""",
                 (now, username, name, user_id))
+
+    # -- 3.14.0 / FR-10 §3.1: gate management (owner-controlled) -------------
+    def gate_enabled(self, *, now: float | None = None) -> bool:
+        """Is the SHARED-PASSWORD gate enabled?
+
+        Default True (the 3.7.x behaviour: a configured password gates access).
+        The owner may switch it OFF from the Mini App; the password itself is
+        PRESERVED (never deleted) so switching back on is instant and does not
+        require re-entering it. Switching the gate off never disables the
+        Telegram initData verification, the owner check or the API gate -- it
+        only removes the shared-password step for allowed users (they still
+        need a valid, signed Telegram identity)."""
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key='auth.gate_enabled'").fetchone()
+        if row is None:
+            return True
+        return row["value"] != "0"
+
+    def set_gate_enabled(self, enabled: bool) -> dict:
+        """Enable/disable the shared-password gate (owner action, atomic).
+
+        Disabling is refused when no password exists (nothing to gate -- that
+        is the plain open mode). Enabling is refused when no password exists
+        too (there would be nothing to authenticate against). Returns
+        {ok, error?}."""
+        if not self.has_password():
+            return {"ok": False,
+                    "error": "password not configured — set one first"}
+        self.conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("auth.gate_enabled", "1" if enabled else "0"))
+        self.conn.commit()
+        return {"ok": True, "gate_enabled": bool(enabled)}
+
+    def grant_without_password(self, user_id: int, *, now: float | None = None,
+                               username: str | None = None,
+                               name: str | None = None) -> dict:
+        """Grant access WITHOUT the shared password (gate disabled mode).
+
+        Identity is still proven by a valid signed initData upstream and the
+        allow-list is still enforced (a 'revoked' user never passes), so this
+        cannot become a public unauthenticated entry. Mirrors the grant write
+        of verify() exactly (same expiry, same login recording)."""
+        now = now if now is not None else time.time()
+        if not self.is_allowed(user_id, now=now):
+            return {"ok": False, "status": "not_authorized", "remaining": 0,
+                    "expires_at": None}
+        if self.lockout_remaining(user_id, now=now) > 0:
+            return {"ok": False, "status": "locked",
+                    "remaining": self.lockout_remaining(user_id, now=now),
+                    "expires_at": None}
+        expires = now + self._grant_days() * 86400
+        self.conn.execute(
+            """INSERT INTO access(user_id, granted_at, expires_at, revoked)
+               VALUES (?,?,?,0)
+               ON CONFLICT(user_id) DO UPDATE SET
+                 granted_at=excluded.granted_at,
+                 expires_at=excluded.expires_at, revoked=0""",
+            (user_id, now, expires))
+        self._record_login(user_id, now, username=username, name=name)
+        self.conn.commit()
+        return {"ok": True, "status": "granted", "remaining": 0,
+                "expires_at": expires}
+
+    def change_password(self, old_password: str, new_password: str, *,
+                        min_length: int = 8) -> dict:
+        """Owner-initiated password change.
+
+        Requires the CURRENT password (a stolen Mini App session alone cannot
+        swap the password), rejects a new password equal to the old one and
+        enforces a minimum length. On success the new hash replaces the old
+        one and the lockout counter is cleared by set_password()."""
+        stored = self._stored_hash()
+        if stored is None:
+            return {"ok": False, "error": "password not configured"}
+        if not verify_password(old_password or "", stored):
+            return {"ok": False, "error": "wrong old password"}
+        if not new_password or len(new_password) < min_length:
+            return {"ok": False, "error": f"new password too short (min {min_length})"}
+        if verify_password(new_password, stored):
+            return {"ok": False, "error": "new password must differ from the old one"}
+        self.set_password(new_password)
+        return {"ok": True}
+
+    def revoke_all_grants(self, keep_user_id: int | None) -> int:
+        """Revoke every user grant except `keep_user_id` (the acting owner).
+
+        Returns the number of rows revoked. The owner themselves is implicit
+        and never needs a grant, so keeping their row is a no-op safety."""
+        cur = self.conn.execute(
+            "UPDATE access SET revoked=1 WHERE revoked=0 AND user_id IS NOT ? ",
+            (keep_user_id,))
+        n = cur.rowcount
+        self.conn.commit()
+        return n
