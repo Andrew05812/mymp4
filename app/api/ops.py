@@ -198,7 +198,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     # the issue endpoint) and are derived from a server-side key (domain-
     # separated HMAC of the bot token -- no new secret to manage). A leaked
     # URL stops working after the TTL and unlocks nothing else.
-    _TICKET_TTL = 900
+    # MEDIA_TICKET_TTL is an env knob (default 900 s) so browser E2E trials
+    # can exercise the REAL expired-ticket 403 path with a short TTL.
+    _TICKET_TTL = int(os.environ.get("MEDIA_TICKET_TTL") or 900)
 
     def _ticket_sig(post_id: int, pos: int, exp: int) -> "str | None":
         if media_ticket_key is None:
@@ -2350,9 +2352,36 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
         raise HTTPException(status_code=400, detail=f"destination not reachable: {e}") from None
 
     src = _source_meta(database, post.source_id, source_cache)
-    caption = post_render.render_post_caption(post, vars_=_caption_vars(post, src)).text
+    rendered = post_render.render_post_caption(post, vars_=_caption_vars(post, src))
+    caption = rendered.text
     src_client = src_client or client
     via_secondary = src_client is not client
+
+    # 3.14.1 entities passthrough: only meaningful when the caption was NOT
+    # user-edited and carries no template — then the rendered text can still
+    # be byte-identical to the source and the original entities (bold, code,
+    # links, ...) are passed through unchanged. Edited/templated captions are
+    # sent as literal plain text (parse_mode=None below).
+    _passthrough_possible = (not getattr(post, "caption_explicit", 0)
+                             and not (post.caption_template or "").strip())
+
+    async def _src_message():
+        """Best-effort source-message resolution for entity passthrough.
+        Never raises: a failure just degrades to plain text (honest)."""
+        if not _passthrough_possible:
+            return None
+        try:
+            return await _get_single_message(src_client, post.origin_chat,
+                                             post.origin_msg_id)
+        except Exception:
+            return None
+
+    def _ents(src_msg, src_text_attr):
+        if src_msg is None:
+            return None
+        orig = getattr(src_msg, src_text_attr, None)
+        return post_render.entities_for_send(
+            orig, getattr(src_msg, "entities", None), caption)
 
     async def _local_media(file_id: str, pos: int):
         """Secondary-account media: download locally through its own session;
@@ -2384,7 +2413,10 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                 local = local[:10]
                 if not local:
                     raise HTTPException(status_code=404, detail="album media no longer available")
+                sm = await _src_message()
                 delivered = await client.send_file(dest_peer, local, caption=caption,
+                                                   parse_mode=None,
+                                                   formatting_entities=_ents(sm, "caption"),
                                                    reply_to=reply_to)
             else:
                 msgs = await client.get_messages(post.origin_chat, ids=ids)
@@ -2393,11 +2425,22 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                 media = media[:10]
                 if not media:
                     raise HTTPException(status_code=404, detail="album media no longer available")
+                # the album caption lives on the first item that carries one
+                cap_src = next((m for m in (msgs or [])
+                                if m is not None and getattr(m, "caption", None)), None)
+                ents = None
+                if cap_src is not None:
+                    ents = post_render.entities_for_send(
+                        cap_src.caption, getattr(cap_src, "entities", None), caption)
                 delivered = await client.send_file(dest_peer, media, caption=caption,
+                                                   parse_mode=None, formatting_entities=ents,
                                                    reply_to=reply_to)
         elif post.kind in (KIND_TEXT, KIND_LINK):
+            sm = await _src_message()
             delivered = await client.send_message(dest_peer,
                                                   caption or (post.caption or ""),
+                                                  parse_mode=None,
+                                                  formatting_entities=_ents(sm, "message"),
                                                   reply_to=reply_to)
         else:
             if via_secondary:
@@ -2407,13 +2450,18 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                 pth = await _local_media(it0["file_id"], 1)
                 if pth is None:
                     raise HTTPException(status_code=404, detail="original media no longer exists")
+                sm = await _src_message()
                 delivered = await client.send_file(dest_peer, str(pth), caption=caption,
+                                                   parse_mode=None,
+                                                   formatting_entities=_ents(sm, "caption"),
                                                    reply_to=reply_to)
             else:
                 msg = await _get_single_message(client, post.origin_chat, post.origin_msg_id)
                 if msg is None or msg.media is None:
                     raise HTTPException(status_code=404, detail="original media no longer exists")
                 delivered = await client.send_file(dest_peer, msg.media, caption=caption,
+                                                   parse_mode=None,
+                                                   formatting_entities=_ents(msg, "caption"),
                                                    reply_to=reply_to)
     except HTTPException:
         raise

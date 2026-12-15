@@ -402,7 +402,7 @@ class _TgFake:
                 s2.messages = [_TgFake._Msg(rid, media=object())]
         return R()
 
-    async def send_file(self, chat, media, *, caption, reply_to=None):
+    async def send_file(self, chat, media, *, caption, reply_to=None, **kw):
         self.sends.append(("file", chat, media, caption, reply_to))
 
         class R:
@@ -541,7 +541,7 @@ def test_forward_custom_unknown_delivery_is_logged(tmp_path, caplog):
     env = _env(tmp_path)
     tg, c = env["tg"], env["client"]
 
-    async def _boom(dest, media, *, caption=None, reply_to=None):
+    async def _boom(dest, media, *, caption=None, reply_to=None, **kw):
         raise ConnectionError("connection reset")
     tg.send_file = _boom
 
