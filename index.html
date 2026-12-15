@@ -531,6 +531,22 @@ function toast(msg, kind) {
   toast._t = setTimeout(() => { el.className = 'toast'; }, 2200);
 }
 
+// 3.14.1 §4: bounded client-side diagnostics ring buffer. Records API
+// latency/errors and network transitions ONLY — paths, statuses, timings.
+// NEVER bodies, headers, initData, tokens or passwords.
+const tgvDiag = {
+  cap: 120,
+  buf: [],
+  push(ev) {
+    try {
+      this.buf.push(ev);
+      if (this.buf.length > this.cap) this.buf.shift();
+      if (typeof window.tgvDiagRefresh === 'function') window.tgvDiagRefresh();
+    } catch (e) { /* diagnostics must never break the app */ }
+  },
+};
+window.tgvDiag = tgvDiag;
+
 async function api(path, method = "GET", body, timeoutMs) {
   const ctl = typeof AbortController === "function" ? new AbortController() : null;
   const limit = timeoutMs || 20000;
@@ -541,8 +557,13 @@ async function api(path, method = "GET", body, timeoutMs) {
     body: body ? JSON.stringify(body) : undefined,
   };
   if (ctl) opts.signal = ctl.signal;
+  const t0 = Date.now();
+  // diagnostic path label: method + path only (no query values beyond the
+  // path itself, no bodies, no headers — the buffer is operator-visible)
+  const dpath = method + ' ' + String(path).split('?')[0];
   try {
     const r = await fetch(path, opts);
+    tgvDiag.push({ t: Date.now(), kind: 'api', d: dpath, s: r.status, ms: Date.now() - t0 });
     if (!r.ok) {
       let d = "HTTP " + r.status;
       try { d = (await r.json()).detail || d; } catch (e) {}
@@ -550,6 +571,7 @@ async function api(path, method = "GET", body, timeoutMs) {
     }
     return await r.json();
   } catch (e) {
+    tgvDiag.push({ t: Date.now(), kind: 'api', d: dpath, s: 'ERR', ms: Date.now() - t0 });
     throw new Error(explainError(e && e.message ? e.message : String(e)));
   } finally {
     clearTimeout(timer);
@@ -1345,6 +1367,7 @@ document.getElementById('btnArchive').addEventListener('click', () => {
 const _offRetry = document.getElementById('btnOfflineRetry');
 if (_offRetry) _offRetry.addEventListener('click', function () { hideOffline(); load(); });
 window.addEventListener('online', function () {
+  tgvDiag.push({ t: Date.now(), kind: 'net', d: 'online', s: '-', ms: 0 });
   hideOffline(); load();
   // 3.14.0: also refresh WHATEVER view is open (ops panes + catalog) — the
   // source list alone is not the whole UI; the active tab re-runs its own
@@ -1357,7 +1380,10 @@ window.addEventListener('online', function () {
     if (window.tgvPosts && tgvPosts.refreshCatalog) tgvPosts.refreshCatalog();
   } catch (e) {}
 });
-window.addEventListener('offline', showOffline);
+window.addEventListener('offline', function () {
+  tgvDiag.push({ t: Date.now(), kind: 'net', d: 'offline', s: '-', ms: 0 });
+  showOffline();
+});
 
 document.getElementById('btnAddCat').addEventListener('click', () => openCatModal(null));
 document.getElementById('btnClearFilters').addEventListener('click', () => {

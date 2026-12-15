@@ -464,8 +464,34 @@ function tgvRenderMonitor(d) {
     tgvStat(queuePending, 'в очереди') +
     tgvStat(d.categories || 0, 'категорий') +
     '</div>' +
-    (rows || tgvEmpty('Нет источников: сначала добавьте канал или группу.'));
+    (rows || tgvEmpty('Нет источников: сначала добавьте канал или группу.')) +
+    // 3.14.1 §4: client-side diagnostics view (bounded ring buffer; NEVER
+    // contains bodies, tokens or passwords — only method+path, status, ms).
+    '<div class="previewbox" style="margin-top:14px">' +
+    '<span>Диагностика клиента (последние события):</span>' +
+    '<div id="tgvDiagBox" data-testid="diag-box" style="font-size:12px;max-height:220px;overflow:auto"></div>' +
+    '</div>';
+  tgvRenderDiag();
 }
+
+// 3.14.1 §4 — renders the client ring buffer into the Монитор pane.
+function tgvRenderDiag() {
+  if (typeof window === 'undefined') return;
+  var box = document.getElementById('tgvDiagBox');
+  if (!box || !window.tgvDiag) return;
+  var evs = window.tgvDiag.buf.slice(-40).reverse();
+  if (!evs.length) { box.textContent = 'Событий пока нет'; return; }
+  box.innerHTML = evs.map(function (e) {
+    var ts = new Date(e.t);
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var when = pad(ts.getHours()) + ':' + pad(ts.getMinutes()) + ':' + pad(ts.getSeconds());
+    var slow = e.kind === 'api' && e.ms > 5000 ? ' ⚠️' : '';
+    return '<div data-testid="diag-row">' + tgvEsc(when) + ' · ' +
+      tgvEsc(e.kind) + ' · ' + tgvEsc(e.d) + ' · ' +
+      tgvEsc(String(e.s)) + (e.kind === 'api' ? ' · ' + tgvEsc(String(e.ms)) + ' мс' : '') + slow + '</div>';
+  }).join('');
+}
+if (typeof window !== 'undefined') window.tgvDiagRefresh = tgvRenderDiag;
 
 // -- backups ---------------------------------------------------------------
 function tgvIntegrity(text) {

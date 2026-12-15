@@ -253,6 +253,20 @@
       '<div class="vstate" style="display:none"></div>' +
       '</div>';
   }
+  // 3.14.1: ONE shared remount-with-resume path for every recovery route
+  // (ticket reissue, network auto-retry, manual «Повторить») — a Range GET
+  // is idempotent, so re-mounting never duplicates an operation, and the
+  // user's position survives every recovery.
+  function _remountResuming(v, at) {
+    v.removeAttribute('src');
+    v.load();
+    var resume = function () {
+      v.removeEventListener('loadedmetadata', resume);
+      try { if (at > 0 && isFinite(at)) v.currentTime = at; } catch (e) {}
+    };
+    v.addEventListener('loadedmetadata', resume);
+    mountVideoPlayer(v);
+  }
   function _vstate(v, text, retry) {
     var box = v.parentElement && v.parentElement.querySelector('.vstate');
     if (!box) return;
@@ -266,7 +280,12 @@
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = 'Повторить';
-      btn.onclick = function (ev) { ev.stopPropagation(); v.dataset.tRetry = ''; mountVideoPlayer(v); };
+      btn.onclick = function (ev) {
+        ev.stopPropagation();
+        var at = v.currentTime || 0;
+        v.dataset.tRetry = '';
+        _remountResuming(v, at);
+      };
       box.appendChild(btn);
     }
   }
@@ -303,9 +322,11 @@
           stallTimer = setTimeout(function () {
             stallTimer = null;
             if (v.readyState < 3 && v.isConnected) {
+              if (window.tgvDiag) window.tgvDiag.push(
+                { t: Date.now(), kind: 'media', d: 'post ' + v.getAttribute('data-post') + ' stall', s: '-', ms: 0 });
               _vstate(v, 'Поток остановлен — нет данных', true);
             }
-          }, 25000);
+          }, window.__tgvStallMs || 25000);  // test hook: browser trials shrink this
         }
       };
       v.onplaying = function () { clearStall(); _vstate(v, '', false); };
@@ -332,15 +353,9 @@
         // duplicate operation.
         if (!v.dataset.tNetRetry && v.isConnected) {
           v.dataset.tNetRetry = '1';
-          var resumeAt = v.currentTime || 0;
-          v.removeAttribute('src');
-          v.load();
-          var resume = function () {
-            v.removeEventListener('loadedmetadata', resume);
-            try { if (resumeAt > 0 && isFinite(resumeAt)) v.currentTime = resumeAt; } catch (e) {}
-          };
-          v.addEventListener('loadedmetadata', resume);
-          mountVideoPlayer(v);
+          if (window.tgvDiag) window.tgvDiag.push(
+            { t: Date.now(), kind: 'media', d: 'post ' + v.getAttribute('data-post') + ' error->recover', s: '-', ms: 0 });
+          _remountResuming(v, v.currentTime || 0);
           return;
         }
         _vstate(v, 'Не удалось загрузить видео', true);
@@ -722,10 +737,13 @@
         var text = textarea.value;
         var rendered = applyTemplate(text, d);
         byId('edPreview').textContent = rendered || '—';
-        var over = rendered.length > 4096;
-        byId('edLimit').textContent = rendered.length + ' / 4096 символов';
+        // 3.14.1: count CODE POINTS like the server (an emoji is 1 character);
+        // the old str.length counted UTF-16 units and over-reported emoji.
+        var len = Array.from(rendered).length;
+        var over = len > 4096;
+        byId('edLimit').textContent = len + ' / 4096 символов';
         byId('edLimit').classList.toggle('over', over);
-        return { rendered: rendered, over: over };
+        return { rendered: rendered, over: over, length: len };
       }
       textarea.addEventListener('input', compute);
       function setMode(m) { mode = m;
@@ -1138,7 +1156,7 @@
         '<div class="pactions" style="margin-top:8px">' +
         (s.password_configured
           ? '<button type="button" class="btn plain" data-pw="change">Сменить пароль</button>'
-          : '') +
+          : '<button type="button" class="btn" data-pw="set">Задать пароль</button>') +
         (s.password_configured
           ? (s.gate_enabled
             ? '<button type="button" class="btn plain" data-pw="off">Выключить защиту</button>'
@@ -1148,6 +1166,8 @@
         '</div></div></div>';
       box.innerHTML = html;
       var b;
+      b = box.querySelector('[data-pw="set"]');
+      if (b) b.onclick = function () { openSetPwdModal(); };
       b = box.querySelector('[data-pw="change"]');
       if (b) b.onclick = function () { openChangePwdModal(); };
       b = box.querySelector('[data-pw="off"]');
@@ -1174,6 +1194,36 @@
     }).catch(function (e) {
       box.innerHTML = '<div style="padding:12px 14px;color:var(--hint)">' + esc(e.message) + '</div>';
     });
+  }
+  function openSetPwdModal() {
+    // 3.14.1 §2: FIRST-TIME password set (or owner reset) straight from the
+    // settings — the server endpoint is owner-identity-gated (bootstrap or
+    // reset), hashes with argon2id, clears any active lockout.
+    var modal = el('<div class="modal" id="spwModal"><div class="sheet" style="max-width:380px">' +
+      '<div class="theader"><h3>Пароль доступа</h3><button type="button" class="x" data-close aria-label="Закрыть">✕</button></div>' +
+      '<div style="display:flex;flex-direction:column;gap:10px;padding:4px 2px 10px">' +
+      '<p style="font-size:12px;color:var(--hint);margin:0">Пароль станет общим ключом входа для всех разрешённых пользователей. Минимум 8 символов. Пароль хранится только в виде хеша.</p>' +
+      '<input type="password" id="spwNew" placeholder="Пароль" autocomplete="new-password" style="padding:10px">' +
+      '<input type="password" id="spwConfirm" placeholder="Повторите пароль" autocomplete="new-password" style="padding:10px">' +
+      '<div class="pactions"><button type="button" class="btn" id="spwGo">Задать пароль</button> <button type="button" class="btn plain" data-close>Отмена</button></div>' +
+      '</div></div></div>');
+    document.body.appendChild(modal);
+    modal.querySelectorAll('[data-close]').forEach(function (b) { b.onclick = function () { modal.remove(); }; });
+    modal.querySelector('#spwGo').onclick = function () {
+      var newP = modal.querySelector('#spwNew').value;
+      var conf = modal.querySelector('#spwConfirm').value;
+      if (newP.length < 8) { toast('Пароль: минимум 8 символов', 'error'); return; }
+      if (newP !== conf) { toast('Пароли не совпадают', 'error'); return; }
+      var go = modal.querySelector('#spwGo'); go.disabled = true;
+      api('/api/auth/set-password', 'POST', { password: newP })
+        .then(function () {
+          modal.remove();
+          toast('Пароль задан');
+          loadAccess();
+        })
+        .catch(function (e) { go.disabled = false; toast(e.message, 'error'); });
+    };
+    modal.querySelector('#spwNew').focus();
   }
   function openChangePwdModal() {
     var modal = el('<div class="modal" id="cpwModal"><div class="sheet" style="max-width:380px">' +
