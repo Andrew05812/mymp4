@@ -148,6 +148,13 @@ STREAM_ACQUIRE_TIMEOUT_S = 45
 _stream_sem: asyncio.Semaphore | None = None
 
 
+def _fmt_stages(stages: dict) -> str:
+    """3.14.2: compact "k=+ms" stage timeline (numeric only, no
+    secrets, no ids beyond what the caller already logs)."""
+    return " ".join("%s=+%.0f" % (k, v)
+                    for k, v in sorted(stages.items()))
+
+
 def _get_stream_sem() -> asyncio.Semaphore:
     global _stream_sem
     if _stream_sem is None:
@@ -1684,6 +1691,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                              exp: int = Query(0), ticket: str = Query(""),
                              x_init_data: str = Header(default="",
                                                        alias="X-Init-Data")):
+            # 3.14.2 (task 5): monotonic stage timeline for TTFB diagnosis.
+            # Numeric offsets only — never ticket values, headers or bodies.
+            t_route = time.perf_counter()
+            stages: dict = {"route": 0.0}
             # Auth: valid initData runs the FULL gate (signature + freshness +
             # allow-list + grant — exactly auth_dep); a valid short-lived
             # ticket (issued to an authorized caller) is accepted instead so a
@@ -1693,6 +1704,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 if not x_init_data:
                     raise HTTPException(status_code=401, detail="missing init data")
                 auth_dep(x_init_data)  # raises 401/403 with the precise reason
+            stages["auth"] = (time.perf_counter() - t_route) * 1000
             if post_store is None or tg_client is None:
                 raise HTTPException(status_code=503, detail="media unavailable")
             p = post_store.get(post_id)
@@ -1718,6 +1730,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 log.warning("media 410 post=%s pos=%s: %s", post_id, pos, e)
                 raise HTTPException(status_code=410,
                                     detail="media source deleted") from None
+            stages["resolve"] = (time.perf_counter() - t_route) * 1000
             if msg is None:
                 reasons = "; ".join(f"account {a}: {r}" for a, r in tried)
                 log.warning("media 502 post=%s pos=%s: no account can resolve "
@@ -1808,6 +1821,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(
                     status_code=503, detail="media stream capacity reached")
 
+            stages["sem"] = (time.perf_counter() - t_route) * 1000
             t0 = time.perf_counter()
             first = {"t": None}
 
@@ -1816,14 +1830,18 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     async for chunk in media_stream.telegram_range_stream(
                             client, msg, start=start, end=end,
                             file_size=int(size),
-                            log_id=f"post={post_id} pos={pos} size={size}"):
+                            log_id=f"post={post_id} pos={pos} size={size}",
+                            stages=stages, t_route=t_route):
                         if first["t"] is None:
                             first["t"] = time.perf_counter()
+                            stages["first_http"] = (first["t"] - t_route) * 1000
                             log.info(
                                 "media STREAM first byte post=%s pos=%s "
-                                "size=%d range=%d-%d after %.0fms",
+                                "size=%d range=%d-%d after %.0fms "
+                                "stages=%s",
                                 post_id, pos, size, start, end,
-                                (first["t"] - t0) * 1000)
+                                (first["t"] - t0) * 1000,
+                                _fmt_stages(stages))
                         yield chunk
                 except media_cache.SourceGone as e:
                     log.warning("media stream source gone post=%s pos=%s: %s",

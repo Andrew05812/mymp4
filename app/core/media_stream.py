@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import time
 from collections.abc import AsyncIterator
 
 log = logging.getLogger("tg-video.media-stream")
@@ -176,7 +177,10 @@ def _open_iter(client, msg, *, start: int, end: int, file_size: int):
 
 async def telegram_range_stream(client, msg, *, start: int, end: int,
                                 file_size: int,
-                                log_id: str = "") -> AsyncIterator[bytes]:
+                                log_id: str = "",
+                                stages: "dict | None" = None,
+                                t_route: "float | None" = None,
+                                ) -> AsyncIterator[bytes]:
     """Yield the bytes ``[start..end]`` (inclusive) of the Telegram file
     behind ``msg``, streaming chunk by chunk from Telegram.
 
@@ -192,12 +196,26 @@ async def telegram_range_stream(client, msg, *, start: int, end: int,
       browser can resume with a fresh Range request.
     """
     total = end - start + 1
+
+    # 3.14.2 (task 5): stage timeline hooks. All offsets are monotonic ms
+    # from the HTTP handler entry (t_route); purely numeric, no secrets.
+    def _stage(name: str) -> None:
+        if stages is not None and t_route is not None:
+            stages[name] = (time.perf_counter() - t_route) * 1000
+
+    _stage("iter_open_pre")
     it = _open_iter(client, msg, start=start, end=end, file_size=file_size)
+    _stage("iter_open")
     sent = 0
     chunks = 0
     exhausted_cleanly = False
     try:
         async for chunk in it:
+            # first chunk arrival == Telethon's first GetFile round-trip
+            # returned (the observable boundary without patching Telethon
+            # internals): getfile latency = first_chunk - iter_open
+            if chunks == 0:
+                _stage("first_chunk")
             if sent >= total:
                 break
             data = chunk if isinstance(chunk, (bytes, bytearray)) \
