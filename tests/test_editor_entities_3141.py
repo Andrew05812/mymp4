@@ -18,6 +18,7 @@ import asyncio
 import json
 import sqlite3
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -298,15 +299,24 @@ def test_editor_counter_counts_code_points():
     """The editor UI counter must count CODE POINTS like the server (an
     emoji is 1), not UTF-16 units (where an emoji is 2). This mirrors the
     JS `Array.from(text).length` in openEditor.compute()."""
+    # 1) static: the editor counter must use Array.from (code points)
+    js_src = (Path(__file__).resolve().parents[1] / "static" / "ui-posts.js").read_text(
+        encoding="utf-8")
+    assert "Array.from(rendered).length" in js_src, (
+        "editor counter must count code points (Array.from), not UTF-16 .length")
+    # 2) semantic: python str length (code points) — the server's unit
+    text = "\U0001f30d мир"
+    assert len(text) == 5  # emoji=1 code point + space + 3 cyrillic
+    # 3) optional runtime proof when node exists (Linux image has no node)
+    import shutil
     import subprocess
-    js = "const t = '🌍 привет'; console.log(Array.from(t).length, t.length)"
-    out = subprocess.run(["node", "-e", js], capture_output=True, text=True,
-                         timeout=30)
-    if out.returncode != 0:  # node not available on this runner
-        pytest.skip("node unavailable")
-    codepoints, utf16 = out.stdout.split()
-    assert codepoints == "8"      # 7 cyrillic chars + space + emoji... see note
-    assert int(utf16) > int(codepoints), "the old UTF-16 counter over-counts"
-    # and the server agrees on the unit:
-    text = "🌍 мир"
-    assert len(text) == 5  # python code points == the editor's new unit
+    if shutil.which("node"):
+        js = ("const t = '\U0001f30d \u043c\u0438\u0440'; "
+              "console.log(Array.from(t).length, t.length)")
+        out = subprocess.run(["node", "-e", js], capture_output=True,
+                             text=True, timeout=30)
+        if out.returncode == 0:
+            codepoints, utf16 = out.stdout.split()
+            assert codepoints == str(len(text))
+            assert int(utf16) > int(codepoints), \
+                "the old UTF-16 counter over-counts"
