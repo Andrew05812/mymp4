@@ -1,2 +1,2 @@
 """tg-video application package."""
-__version__ = "3.14.1"
+__version__ = "3.14.2"
