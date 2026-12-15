@@ -294,7 +294,7 @@ class FakeClient:
 
         class _It:
             def __init__(s):
-                s._pos = 0
+                s._pos = 0        # bytes consumed so far (within this download)
                 s.closed = False
 
             def __aiter__(s):
@@ -303,12 +303,34 @@ class FakeClient:
             async def __anext__(s):
                 if s.closed:
                     raise StopAsyncIteration
-                if limit is not None and s._pos >= int(limit):
+                i = s._pos                     # chunks emitted so far
+                if limit is not None and i >= int(limit):
                     raise StopAsyncIteration
-                end = min(len(payload), offset + (s._pos + 1) * chunk)
-                if offset >= len(payload) or end <= offset:
+                start = offset + i * chunk
+                if start >= len(payload):
                     raise StopAsyncIteration
-                data = payload[offset:end]
+                # 3.14.2 FIX: yield SEQUENTIAL chunks. The old fake returned a
+                # cumulative prefix (payload[offset : offset+(i+1)*chunk]) on
+                # every step, which let multi-chunk consumers pass without the
+                # generator ever seeing real chunk boundaries — the same class
+                # of bug the 3.14.0 FakeStreamClient audit found in product
+                # test fakes.
+                #
+                # ARGUMENT SEMANTICS (verified against the installed Telethon):
+                # app/core/media_stream.py::_open_iter calls this with
+                # limit=ceil(total/MAX_CHUNK) — i.e. a CHUNK COUNT, exactly
+                # Telethon's _iter_download/RequestIter convention ("limit is
+                # the total amount of items that the iterator should return").
+                # (The public client.iter_download's limit is bytes — a
+                # different method; this fake models the one the app actually
+                # exercises.) offset = absolute byte start; chunk_size = bytes
+                # per yielded chunk; chunk i covers
+                # [offset+i*chunk, offset+(i+1)*chunk), last one trimmed to EOF.
+                # The consumer (telegram_range_stream) additionally truncates
+                # the final chunk to the requested Range, as it must with real
+                # Telethon when a 512 KB GetFile overruns the range.
+                end = min(start + chunk, len(payload))
+                data = payload[start:end]
                 s._pos += 1
                 return data
 
