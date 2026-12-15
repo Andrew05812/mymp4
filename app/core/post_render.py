@@ -59,18 +59,46 @@ def render_post_caption(post: Post, *, vars_: dict | None = None) -> RenderedCap
                            original_length=len(original), limit=TG_TEXT_LIMIT)
 
 
+def _utf16_spans(text):
+    """UTF-16 code-unit layout of `text` (Telegram's entity unit).
+
+    Returns (starts, total) where `starts` is the set of UTF-16 positions at
+    which a code point BEGINS and `total` is the UTF-16 length. Positions
+    strictly inside a surrogate pair are neither a start nor `total`, so a
+    boundary check against this set rejects entities that begin or end
+    mid-pair. Characters outside the BMP (emoji, most symbols) occupy 2
+    units; all others occupy 1. Python `len()` counts code points and is
+    the WRONG unit for Telegram MessageEntity offsets.
+    """
+    pos = 0
+    starts = set()
+    for ch in text:
+        starts.add(pos)
+        pos += 2 if ord(ch) > 0xFFFF else 1
+    starts.add(pos)
+    return starts, pos
+
+
 def entities_for_send(original_text, entities, final_text):
-    """3.14.1: pass the SOURCE message's Telegram entities through to a
-    custom send — but ONLY when the final caption is byte-identical to the
-    source text, so every entity offset still points at the same characters.
+    """Pass the SOURCE message's Telegram entities through to a custom send
+    — but ONLY when the final caption is byte-identical to the source text,
+    so every entity offset still points at the same characters.
 
     Any edit, template substitution or truncation invalidates the offsets;
     in that case the caption goes as plain literal text (parse_mode=None at
     the call site so Telegram never re-parses `*_~` markup out of user text).
-    This is the documented resolution of the long-standing "entities lost on
-    custom send" limitation: unedited captions now keep bold/italic/code/
-    links in the destination channel; edited captions stay WYSIWYG-literal
-    instead of being silently re-parsed as Markdown.
+
+    3.14.2 CORRECTNESS: Telegram MessageEntity offsets/lengths are counted in
+    UTF-16 code units (Telethon follows the TL layer), NOT Python code
+    points. Validation therefore works in UTF-16 units and additionally
+    rejects an entity whose start/end falls strictly inside a surrogate pair
+    (an emoji is 2 units). 3.14.1 validated against `len(original_text)`
+    (code points), which both REJECTED legitimate entities whenever the
+    caption contained any non-BMP character (e.g. an emoji shifted every
+    later offset by +1 per emoji) and ACCEPTED bogus code-point offsets.
+
+    The entity objects themselves are passed through untouched — offsets are
+    already in the unit Telegram expects.
 
     Returns the entity list (as received from Telethon) or None.
     """
@@ -78,13 +106,19 @@ def entities_for_send(original_text, entities, final_text):
         return None
     if final_text != original_text:
         return None
+    starts, total = _utf16_spans(original_text)
     out = []
     for ent in entities:
         o = getattr(ent, "offset", None)
         ln = getattr(ent, "length", None)
-        if not isinstance(o, int) or not isinstance(ln, int):
+        if not isinstance(o, int) or not isinstance(ln, int) or isinstance(o, bool) \
+                or isinstance(ln, bool):
             return None
-        if o < 0 or ln <= 0 or o + ln > len(original_text):
+        if o < 0 or ln <= 0 or o + ln > total:
+            return None
+        # both boundaries must land on a code-point edge (or EOF) — never
+        # strictly inside a surrogate pair
+        if o not in starts or (o + ln) not in starts:
             return None
         out.append(ent)
     return out

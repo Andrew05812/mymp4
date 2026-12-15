@@ -88,11 +88,16 @@ def test_entities_invalid_offsets_rejected():
 
 
 def test_entities_utf8_emoji_offsets_ok():
-    # Python code points: emoji = 1 char, matching entities_for_send's unit.
-    # Layout: word = 0..5, space = 6, emoji = 7, space = 8, tail = 9..11
+    # 3.14.2 CORRECTION: Telegram/Telethon entity offsets are UTF-16 code
+    # units, NOT Python code points. For "Привет 🌍 мир" the emoji occupies
+    # units 7-8, so the REAL entities are: "Привет" (0,6), emoji (7,2),
+    # "мир" (10,3) — utf16 total 13. The old 3.14.1 expectation used code-
+    # point indexes (9,3) and a half-emoji (7,1); both are now rejected and
+    # the real UTF-16 set is accepted. Full matrix: test_entities_utf16_3142.
     text = "Привет 🌍 мир"
-    ents = [_Ent(0, 6), _Ent(7, 1), _Ent(9, 3)]
-    assert post_render.entities_for_send(text, ents, text) == ents
+    real = [_Ent(0, 6), _Ent(7, 2), _Ent(10, 3)]
+    assert post_render.entities_for_send(text, real, text) == real
+    assert post_render.entities_for_send(text, [_Ent(7, 1)], text) is None  # half emoji
 
 
 # ------------------------------------------------------- part 2: API level
