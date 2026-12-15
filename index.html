@@ -477,6 +477,7 @@ padding:10px;margin:8px 0;cursor:pointer;position:relative;min-width:0}
 </div>
 
 <div id="ops-access" role="tabpanel" aria-labelledby="tab-access" hidden>
+  <div id="accessPwd"></div>
   <div class="listbar" style="margin-top:8px">
     <input type="search" id="accessSearch" placeholder="Поиск: ID, имя, @username" class="asrc" aria-label="Поиск пользователей">
   </div>
@@ -1343,7 +1344,19 @@ document.getElementById('btnArchive').addEventListener('click', () => {
 });
 const _offRetry = document.getElementById('btnOfflineRetry');
 if (_offRetry) _offRetry.addEventListener('click', function () { hideOffline(); load(); });
-window.addEventListener('online', function () { hideOffline(); load(); });
+window.addEventListener('online', function () {
+  hideOffline(); load();
+  // 3.14.0: also refresh WHATEVER view is open (ops panes + catalog) — the
+  // source list alone is not the whole UI; the active tab re-runs its own
+  // loader (queue/history/topics/accounts/access all delegate correctly).
+  try {
+    var atab = document.querySelector('button[data-tab][aria-selected="true"]');
+    if (atab) atab.click();
+  } catch (e) {}
+  try {
+    if (window.tgvPosts && tgvPosts.refreshCatalog) tgvPosts.refreshCatalog();
+  } catch (e) {}
+});
 window.addEventListener('offline', showOffline);
 
 document.getElementById('btnAddCat').addEventListener('click', () => openCatModal(null));

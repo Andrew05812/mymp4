@@ -288,10 +288,30 @@
   function mountVideoPlayers(container) {
     if (!container) return;
     container.querySelectorAll('video.vplayer[data-post]').forEach(function (v) {
-      v.onwaiting = function () { if (v.readyState < 3) _vstate(v, 'Загрузка видео…', false); };
-      v.onplaying = function () { _vstate(v, '', false); };
-      v.oncanplay = function () { _vstate(v, '', false); };
+      // 3.14.0 stall watchdog: a server/Telegram transfer can die WITHOUT a
+      // media error event (the connection just stops) — the element then
+      // sits in `waiting` forever (the "video freezes" symptom). After 25s
+      // of no progress the state becomes honest + offers a retry.
+      var stallTimer = null;
+      function clearStall() {
+        if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+      }
+      v.onwaiting = function () {
+        if (v.readyState >= 3) return;
+        _vstate(v, 'Загрузка видео…', false);
+        if (!stallTimer) {
+          stallTimer = setTimeout(function () {
+            stallTimer = null;
+            if (v.readyState < 3 && v.isConnected) {
+              _vstate(v, 'Поток остановлен — нет данных', true);
+            }
+          }, 25000);
+        }
+      };
+      v.onplaying = function () { clearStall(); _vstate(v, '', false); };
+      v.oncanplay = function () { clearStall(); _vstate(v, '', false); };
       v.onerror = function () {
+        clearStall();
         // 3.12.0: the player keeps firing ordinary Range requests with the
         // ticket from setSrc; if that ticket has expired (a sheet open for
         // ~the 15-minute TTL) it is reissued EXACTLY ONCE automatically, then
@@ -302,6 +322,24 @@
           v.dataset.tRetry = '1';
           v.removeAttribute('src');
           v.load();
+          mountVideoPlayer(v);
+          return;
+        }
+        // 3.14.0: ONE automatic recovery for a plain network error (the
+        // server aborts a truncated stream on purpose so the player can
+        // resume): re-fetch a ticket and continue from the same position.
+        // Idempotent by construction — a GET Range is a read, never a
+        // duplicate operation.
+        if (!v.dataset.tNetRetry && v.isConnected) {
+          v.dataset.tNetRetry = '1';
+          var resumeAt = v.currentTime || 0;
+          v.removeAttribute('src');
+          v.load();
+          var resume = function () {
+            v.removeEventListener('loadedmetadata', resume);
+            try { if (resumeAt > 0 && isFinite(resumeAt)) v.currentTime = resumeAt; } catch (e) {}
+          };
+          v.addEventListener('loadedmetadata', resume);
           mountVideoPlayer(v);
           return;
         }
@@ -1056,6 +1094,7 @@
   var _accTimer = null;
   function loadAccess() {
     var box = byId('accessList'); if (!box) return;
+    renderAccessPwdBox();
     var q = (byId('accessSearch') || {}).value || '';
     box.innerHTML = '<div style="padding:16px;color:var(--hint)">Загрузка…</div>';
     api('/api/access/users' + (q ? '?q=' + encodeURIComponent(q) : ''))
@@ -1073,6 +1112,101 @@
     api('/api/access/users', 'POST', { user_id: id })
       .then(function () { input.value = ''; toast('Пользователь разрешён'); loadAccess(); })
       .catch(function (e) { toast(e.message, 'error'); });
+  }
+
+  // -- 3.14.0 / FR-10 §3.1: owner password-gate management (Mini App) --------
+  // Settings → Доступ → «Парольный доступ». Every destructive action asks
+  // for an explicit confirmation and explains the consequences BEFORE the
+  // request; the server independently requires confirm flags (defence in
+  // depth) and is owner-gated. The password is only ever sent in a JSON
+  // body, never a URL, never echoed back.
+  function renderAccessPwdBox() {
+    var box = byId('accessPwd'); if (!box) return;
+    box.innerHTML = '<div style="padding:12px 14px;color:var(--hint)">Загрузка…</div>';
+    api('/api/auth/settings').then(function (s) {
+      var gate = s.gate_enabled ? 'включена' : 'ОТКЛЮЧЕНА';
+      var pwd = s.password_configured ? 'задан' : 'НЕ задан';
+      var html = '<div class="accrow" style="align-items:flex-start">' +
+        '<div class="aic" aria-hidden="true">🔒</div>' +
+        '<div class="ainfo"><b>Парольный доступ</b>' +
+        '<div class="ameta">Защита: ' + esc(gate) + ' · пароль: ' + esc(pwd) +
+        ' · срок доступа: ' + esc(String(s.access_days)) + ' дн · пользовател: ' +
+        esc(String(s.user_count)) + ' (активных сесс: ' + esc(String(s.active_grants)) + ')</div>' +
+        '<div class="ameta" style="margin-top:4px">' + (s.gate_enabled
+          ? 'Новые пользователи входят по общему паролю.'
+          : 'ВНИМАНИЕ: все разрешённые пользователи входят без пароля (по идентичности Telegram). Авторизация Telegram и права владельца продолжают действовать.') + '</div>' +
+        '<div class="pactions" style="margin-top:8px">' +
+        (s.password_configured
+          ? '<button type="button" class="btn plain" data-pw="change">Сменить пароль</button>'
+          : '') +
+        (s.password_configured
+          ? (s.gate_enabled
+            ? '<button type="button" class="btn plain" data-pw="off">Выключить защиту</button>'
+            : '<button type="button" class="btn" data-pw="on">Включить защиту</button>')
+          : '') +
+        '<button type="button" class="btn plain" data-pw="revoke-others">Отозвать всех, кроме меня</button>' +
+        '</div></div></div>';
+      box.innerHTML = html;
+      var b;
+      b = box.querySelector('[data-pw="change"]');
+      if (b) b.onclick = function () { openChangePwdModal(); };
+      b = box.querySelector('[data-pw="off"]');
+      if (b) b.onclick = function () {
+        if (!confirm('Выключить парольную защиту?\n\nВсе разрешённые пользователи смогут входить БЕЗ пароля (по авторизации Telegram). Вы всегда сохраняете доступ. Пароль не удаляется — защиту можно вернуть в один шаг.')) return;
+        api('/api/auth/gate', 'POST', { enabled: false, confirm: true })
+          .then(function () { toast('Защита выключена'); loadAccess(); })
+          .catch(function (e) { toast(e.message, 'error'); });
+      };
+      b = box.querySelector('[data-pw="on"]');
+      if (b) b.onclick = function () {
+        if (!confirm('Включить парольную защиту? Новые и истёкшие сессии снова потребуют общий пароль.')) return;
+        api('/api/auth/gate', 'POST', { enabled: true, confirm: true })
+          .then(function () { toast('Защита включена'); loadAccess(); })
+          .catch(function (e) { toast(e.message, 'error'); });
+      };
+      b = box.querySelector('[data-pw="revoke-others"]');
+      if (b) b.onclick = function () {
+        if (!confirm('Отозвать доступ у ВСЕХ пользователей, кроме вас? Они должны будут войти заново.')) return;
+        api('/api/auth/revoke-others', 'POST', { confirm: true })
+          .then(function (r) { toast('Отозвано сессий: ' + (r.revoked_grants || 0)); loadAccess(); })
+          .catch(function (e) { toast(e.message, 'error'); });
+      };
+    }).catch(function (e) {
+      box.innerHTML = '<div style="padding:12px 14px;color:var(--hint)">' + esc(e.message) + '</div>';
+    });
+  }
+  function openChangePwdModal() {
+    var modal = el('<div class="modal" id="cpwModal"><div class="sheet" style="max-width:380px">' +
+      '<div class="theader"><h3>Смена пароля</h3><button type="button" class="x" data-close aria-label="Закрыть">✕</button></div>' +
+      '<div style="display:flex;flex-direction:column;gap:10px;padding:4px 2px 10px">' +
+      '<p style="font-size:12px;color:var(--hint);margin:0">Текущий пароль нужен для подтверждения. Новый пароль — минимум 8 символов, не должен совпадать со старым.</p>' +
+      '<input type="password" id="cpwOld" placeholder="Текущий пароль" autocomplete="current-password" style="padding:10px">' +
+      '<input type="password" id="cpwNew" placeholder="Новый пароль" autocomplete="new-password" style="padding:10px">' +
+      '<input type="password" id="cpwConfirm" placeholder="Повторите новый пароль" autocomplete="new-password" style="padding:10px">' +
+      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="cpwRevoke" checked style="margin-top:3px"> <span>Отозвать сессии всех остальных пользователей (войдут по новому паролю)</span></label>' +
+      '<div class="pactions"><button type="button" class="btn" id="cpwGo">Сменить</button> <button type="button" class="btn plain" data-close>Отмена</button></div>' +
+      '</div></div></div>');
+    document.body.appendChild(modal);
+    modal.querySelectorAll('[data-close]').forEach(function (b) { b.onclick = function () { modal.remove(); }; });
+    modal.querySelector('#cpwGo').onclick = function () {
+      var oldP = modal.querySelector('#cpwOld').value;
+      var newP = modal.querySelector('#cpwNew').value;
+      var conf = modal.querySelector('#cpwConfirm').value;
+      var revoke = modal.querySelector('#cpwRevoke').checked;
+      if (!oldP) { toast('Введите текущий пароль', 'error'); return; }
+      if (newP.length < 8) { toast('Новый пароль: минимум 8 символов', 'error'); return; }
+      if (newP !== conf) { toast('Пароли не совпадают', 'error'); return; }
+      var go = modal.querySelector('#cpwGo'); go.disabled = true;
+      api('/api/auth/change-password', 'POST',
+           { old_password: oldP, new_password: newP, confirm: conf, revoke_grants: revoke })
+        .then(function (r) {
+          modal.remove();
+          toast('Пароль изменён' + (r.revoked_grants ? ' · отозвано сессий: ' + r.revoked_grants : ''));
+          loadAccess();
+        })
+        .catch(function (e) { go.disabled = false; toast(e.message, 'error'); });
+    };
+    modal.querySelector('#cpwOld').focus();
   }
   function setAccessTabVisible(owner) {
     var tab = byId('tab-access'); if (tab) tab.hidden = !owner;
