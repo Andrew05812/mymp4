@@ -341,9 +341,13 @@
             Date.now() / 1000 > Number(v.dataset.texp) - 10 &&
             !v.dataset.tRetry) {
           v.dataset.tRetry = '1';
-          v.removeAttribute('src');
-          v.load();
-          mountVideoPlayer(v);
+          // 3.14.2: this branch used to re-mount manually and LOSE the
+          // playback position. It now shares the one resume-preserving path
+          // with the network-error and manual-retry branches (_remountResuming):
+          // reissue the ticket, then continue from the same currentTime.
+          if (window.tgvDiag) window.tgvDiag.push(
+            { t: Date.now(), kind: 'media', d: 'post ' + v.getAttribute('data-post') + ' ticket-expired->reissue', s: '-', ms: 0 });
+          _remountResuming(v, v.currentTime || 0);
           return;
         }
         // 3.14.0: ONE automatic recovery for a plain network error (the
