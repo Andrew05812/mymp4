@@ -190,8 +190,23 @@ class FakeClient:
             return _MsgMedia(id_="qa-media", size=len(video))
         return _MsgMedia(id_="qa-media", size=2048)
 
+    #: injected-message registry (msg_id -> _Msg) so get_messages(ids=[...])
+    #: can serve REAL album members (grouped_id/chat_id/media) for the
+    #: FR-02/FR-03 intake-recovery path — a synthetic reply without
+    #: grouped_id would make every recovery fail validation.
+    injected = None
+
+    async def remember_injected(self, msg):
+        if self.injected is None:
+            self.injected = {}
+        self.injected[int(msg.id)] = msg
+
     async def get_messages(self, chat, ids=None, limit=None):
         ids = list(ids) if ids else []
+        if self.injected:
+            out = [self.injected[i] for i in ids if i in self.injected]
+            if len(out) == len(ids):
+                return out
         class _Msg:
             def __init__(s, mid):
                 s.id = mid
@@ -662,6 +677,37 @@ def make_app(workdir: Path, *, auth_required: bool = False,
     fixture_intake = IntakeErrorStore(conn)
     post_capture = PostCapture(post_store, intake_store=fixture_intake)
 
+    async def _fixture_intake_readd(row: dict) -> None:
+        """Mirrors app.py _intake_readd: WHOLE-album atomic recovery for
+        capture failures with a recorded id list; album_overflow is refused."""
+        import json as _json
+        stage = row.get("stage")
+        src = row.get("source_id")
+        msg_id = row.get("tg_msg_id")
+        if not src or not msg_id:
+            raise RuntimeError("insufficient context to re-add this message")
+        if stage == "capture":
+            d = _json.loads(row.get("detail") or "{}")
+            ids = d.get("item_msg_ids") or []
+            gid = d.get("grouped_id")
+            if gid is not None and d.get("phase") == "flush" and ids:
+                await post_capture.recover_album(
+                    client, src, int(gid), ids,
+                    account_id=row.get("account_id"))
+                return
+            msg = await client.get_messages(src, ids=msg_id)
+            msg = (msg or [None])[0] if isinstance(msg, list) else msg
+            if msg is None:
+                raise RuntimeError("source message is no longer available")
+            await post_capture.on_message(msg, source_id=src,
+                                          account_id=row.get("account_id"))
+            return
+        if stage == "album_overflow":
+            raise RuntimeError(
+                "album group exceeds the Telegram 10-item cap; retry cannot "
+                "fix the anomaly")
+        raise RuntimeError(f"unknown intake stage: {stage}")
+
     def _qa_client_factory(session_name):
         return FakeClient()
 
@@ -702,7 +748,8 @@ def make_app(workdir: Path, *, auth_required: bool = False,
                      media_ticket_key=hmac.new(FIXTURE_TOKEN.encode("utf-8"),
                                                b"tg-video:media-ticket-v1",
                                                hashlib.sha256).digest(),
-                     intake_store=fixture_intake)
+                     intake_store=fixture_intake,
+                     intake_readd=_fixture_intake_readd)
 
     # QA-only: simulate an incoming Telegram message and drive it through the
     # REAL PostCapture (the isolated-transport boundary). Production has no such
@@ -731,6 +778,7 @@ def make_app(workdir: Path, *, auth_required: bool = False,
         m.document = _Media() if kind == "document" else None
         m.video = _Media() if kind == "video" else None
         m.photo = _Media() if kind in ("photo", "album") else None
+        await client.remember_injected(m)
         await post_capture.on_message(m, source_id=source_id,
                                       account_id=body.get("account_id"))
         return {"ok": True, "source_id": source_id, "msg_id": msg_id}

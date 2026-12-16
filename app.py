@@ -179,13 +179,29 @@ async def _intake_readd(row: dict) -> None:
             account_id=row.get("account_id"), correlation=d.get("correlation"))
         return
     if stage == "capture":
+        d = _json.loads(row.get("detail") or "{}")
+        ids = d.get("item_msg_ids") or []
+        gid = d.get("grouped_id")
         cl = account_manager.client_for(row.get("account_id"))
+        if gid is not None and d.get("phase") == "flush" and ids:
+            # FR-02/FR-03: an album-capture failure must be recovered WHOLE —
+            # re-feeding one message through on_message() could flush a
+            # partial composition. Atomic recovery by the recorded id list.
+            await post_capture.recover_album(
+                cl, src, int(gid), ids, account_id=row.get("account_id"))
+            return
         msg = await cl.get_messages(src, ids=msg_id)
         if msg is None:
             raise RuntimeError("source message is no longer available")
         await post_capture.on_message(msg, source_id=src,
                                       account_id=row.get("account_id"))
         return
+    if stage == "album_overflow":
+        # Defensive: the ops endpoint refuses this stage before re-add, but a
+        # direct call must not silently "recover" an over-cap group.
+        raise RuntimeError(
+            "album group exceeds the Telegram 10-item cap; retry cannot fix "
+            "the anomaly (hide the record or handle the post manually)")
     raise RuntimeError(f"unknown intake stage: {stage}")
 
 

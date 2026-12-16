@@ -375,6 +375,16 @@ function tgvIntakeRow(e) {
     : 'приём';
   var occ = Number(e.occurrences || 1) > 1
     ? ' · повторено раз: ' + tgvEsc(e.occurrences) : '';
+  // FR-02 (data-integrity pass): album_overflow is NOT retryable — Telegram's
+  // 10-item cap is a server-side limit; a retry could never repair it. No
+  // false «Повторить» button: explain, keep the record dismissible, and link
+  // the (kept whole) post so the operator can handle it manually.
+  var isOverflow = e.stage === 'album_overflow';
+  var acts = isOverflow
+    ? '<span class="hint" style="font-size:12px">Группа превышает лимит Telegram '
+      + '(10 элементов) — повтор невозможен; автоотправка группы отклоняется. '
+      + 'Все элементы сохранены в посте.</span>'
+    : '<button type="button" class="ghost" data-iretry="' + tgvEsc(e.id) + '">Повторить</button>';
   return '<div class="qrow" data-testid="intake-row" data-intake="' + tgvEsc(e.id) + '">' +
     '<div class="qtop"><span class="pill bad" title="' + tgvEsc(e.stage) + '">' +
     tgvEsc(tgvIntakeStageLabel(e.stage)) + '</span>' +
@@ -382,8 +392,7 @@ function tgvIntakeRow(e) {
     (when ? ' · ' + tgvEsc(when) : '') + occ + '</span></div>' +
     '<div class="qerr">' + tgvEsc(tgvHumanLine(e.error_text) || e.error_text || '') +
     (e.error_class ? ' (' + tgvEsc(e.error_class) + ')' : '') + '</div>' +
-    '<div class="qact">' +
-    '<button type="button" class="ghost" data-iretry="' + tgvEsc(e.id) + '">Повторить</button>' +
+    '<div class="qact">' + acts +
     '<button type="button" class="ghost" data-idismiss="' + tgvEsc(e.id) + '">Скрыть</button>' +
     '</div></div>';
 }

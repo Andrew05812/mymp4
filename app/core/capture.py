@@ -183,6 +183,65 @@ class PostCapture:
                     log.exception("album flush journal failed")
 
     # -- control -----------------------------------------------------------
+    async def recover_album(self, client, source_id: int, grouped_id: int,
+                            msg_ids, *, account_id=None):
+        """FR-02/FR-03: re-capture a WHOLE album from the intake journal's
+        recorded canonical id list.
+
+        The generic retry (`on_message` per message) cannot rebuild an album:
+        the settle timer could flush a partial composition between deliveries.
+        This path is atomic instead: fetch EVERY recorded id in one call,
+        verify existence / source membership / grouped_id / media, then a
+        SINGLE canonical ``capture_album()`` write, then verify the stored
+        result. Raises RuntimeError with exact diagnostics on any gap — the
+        caller keeps the intake error OPEN unless full verification passed.
+
+        Idempotent: capture_album() merges by (post_id, origin_msg_id), so a
+        retry after a success neither duplicates nor destroys the composition,
+        and a late sibling still merges into the canonical post.
+        """
+        ids = sorted({int(i) for i in (msg_ids or []) if i is not None})
+        if not ids:
+            raise RuntimeError("no item ids recorded for this album")
+        msgs = await client.get_messages(source_id, ids=ids)
+        by_id = {}
+        for m in (msgs or []):
+            if m is not None:
+                by_id[int(getattr(m, "id", 0))] = m
+        missing = [i for i in ids if i not in by_id]
+        if missing:
+            raise RuntimeError(
+                f"recovery impossible: message ids no longer available: "
+                f"{missing}")
+        bad_group = [i for i in ids
+                     if int(getattr(by_id[i], "grouped_id", 0) or 0)
+                     != int(grouped_id)]
+        if bad_group:
+            raise RuntimeError(
+                f"recovery impossible: ids no longer in group {grouped_id}: "
+                f"{bad_group}")
+        no_media = [i for i in ids
+                    if getattr(by_id[i], "media", None) is None]
+        if no_media:
+            raise RuntimeError(
+                f"recovery impossible: album items without media: {no_media}")
+        anchor = by_id[ids[0]]
+        self.store.capture_album(
+            source_id=source_id,
+            origin_chat=int(getattr(anchor, "chat_id", 0) or 0),
+            grouped_id=int(grouped_id),
+            messages=[by_id[i] for i in ids],
+            account_id=account_id)
+        canon = self.store.get_by_grouped_id(source_id, int(grouped_id))
+        have = {int(it["origin_msg_id"]) for it in (canon.items or [])} \
+            if canon else set()
+        gap = [i for i in ids if i not in have]
+        if gap:
+            raise RuntimeError(
+                f"post-store verification failed after write; still missing: "
+                f"{gap}")
+        return canon
+
     def pending_groups(self) -> list[tuple[int, int, int]]:
         """Currently-gathering groups as (source_id, grouped_id, item_count).
         Useful for UI status and tests."""

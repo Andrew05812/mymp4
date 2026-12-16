@@ -344,6 +344,25 @@ test('intake-errors block (FR-02 product-completion): labels, row, handlers', as
   assert.match(src, /intake-errors/, 'retry hits the journal endpoint');
 });
 
+test('album_overflow rows have NO fake retry button (FR-02 data-integrity)', async () => {
+  const u = await import('../static/ui-ops.js');
+  const row = u.tgvIntakeRow({
+    id: 9, stage: 'album_overflow', source_id: -100, source_title: 'Chan',
+    tg_msg_id: 7, error_text: 'album group has 11 items',
+    error_class: 'RuntimeError', occurrences: 1,
+    last_seen_at: Date.now() / 1000,
+  });
+  assert.doesNotMatch(row, /data-iretry/, 'a retry that cannot fix the anomaly must not be offered');
+  assert.match(row, /data-idismiss="9"/, 'dismissal stays available');
+  assert.match(row, /лимит Telegram/, 'the 10-item cap is explained');
+  // a normal capture error keeps its retry button
+  const row2 = u.tgvIntakeRow({
+    id: 10, stage: 'capture', source_id: -100, tg_msg_id: 8,
+    error_text: 'x', occurrences: 1, last_seen_at: Date.now() / 1000,
+  });
+  assert.match(row2, /data-iretry="10"/);
+});
+
 test('FR-01 (product-completion): source names in history/queue/intake are real links', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync('static/ui-ops.js', 'utf8');

@@ -551,6 +551,16 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         row = intake_store.get(error_id)
         if not row or row.get("status") != "open":
             raise HTTPException(status_code=404, detail="open intake error not found")
+        if row.get("stage") == "album_overflow":
+            # FR-02 (data-integrity pass): retry CANNOT repair an over-cap
+            # group (Telegram's 10-item server limit). Never pretend to
+            # "recover" it — tell the operator what to do instead.
+            raise HTTPException(
+                status_code=409,
+                detail=("группа превышает лимит Telegram в 10 элементов — "
+                        "повтор не исправит аномалию; скрыйте запись или "
+                        "обработайте пост вручную (автоотправка группы "
+                        "отклоняется)"))
         if intake_readd is None:
             raise HTTPException(status_code=409, detail="re-add unavailable")
         try:
