@@ -59,3 +59,21 @@ test('FR-04 (product-completion): frame regen re-renders visible thumbs', async 
   assert.match(src, /rehydratePostThumbs/, 'thumbs re-hydrate after regen');
   assert.match(src, /refreshPostCatalogs/, 'catalogs refresh after regen');
 });
+
+test('FR-09 (product-completion): full preview — no hidden cap, errors visible, send gated', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  // the hidden 50-cap and error-swallowing are GONE:
+  assert.doesNotMatch(src, /ids\.slice\(0, 50\)/, 'no silent slice(0,50) cap');
+  assert.doesNotMatch(src, /posts\.filter\(Boolean\)\.map/, 'no filter(Boolean) error-swallow');
+  // batched full loading + generation guard + per-entry retry/remove:
+  assert.match(src, /fwdEntries/, 'preview keeps an entry per selected post');
+  assert.match(src, /state\.fwdGen !== fwdGen/, 'stale-generation guard');
+  assert.match(src, /data-fwd-retry/, 'per-error retry action');
+  assert.match(src, /data-fwd-drop/, 'per-error remove-from-selection action');
+  assert.match(src, /fwd-preview-incomplete/, 'incomplete preview is visible');
+  // the send handler BLOCKS on unconfirmed posts and sends the PREVIEWED ids:
+  assert.match(src, /fwdPending\(\) > 0/, 'send gated on pending entries');
+  assert.match(src, /fwdEntries\.map\(function \(e\) \{ return e\.id; \}\)/,
+    'send uses the previewed id snapshot');
+});

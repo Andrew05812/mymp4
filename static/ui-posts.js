@@ -978,28 +978,106 @@
       });
     }).catch(function () { /* Topics tab optional; channels stay */ });
     byId('fwdCancel').onclick = closeForward;
-    // FR-08 (product-completion): the operator must SEE every selected post
-    // (type, caption excerpt, source) BEFORE sending — not just the first one.
-    (function loadSelectedPreview() {
+    // FR-09 (product-completion): the preview must cover EVERY selected post —
+    // no hidden cap, no swallowed load errors. Batched loading with a
+    // generation guard (a selection change can never render a stale result),
+    // visible per-post errors with retry/remove, and the send is blocked until
+    // every post's content is confirmed. The send loop uses the PREVIEWED ids
+    // (a snapshot), never a set that drifted from what the operator saw.
+    var fwdEntries = [];
+    state.fwdGen = (state.fwdGen || 0) + 1;
+    var fwdGen = state.fwdGen;
+
+    function fwdPending() {
+      return fwdEntries.filter(function (e) { return e.status !== 'ok'; }).length;
+    }
+    function fwdRenderPreview() {
+      var box = byId('fwdSelPreview');
+      if (!box || state.fwdGen !== fwdGen) return;
+      var okN = fwdEntries.length - fwdPending();
+      var head = '<b style="font-size:13px">Будут отправлены:</b> ' +
+        okN + ' из ' + fwdEntries.length + ' загружено';
+      var rows = fwdEntries.map(function (e) {
+        if (e.status === 'loading') {
+          return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)">' +
+            '<b>#' + e.id + '</b> · <span class="hint">загрузка…</span></div>';
+        }
+        if (e.status === 'error') {
+          return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)" data-fwd-entry="' + e.id + '">' +
+            '<b>#' + e.id + '</b> · <span style="color:var(--err,#e05555)">не загружено: ' + esc(e.err || 'ошибка') + '</span>' +
+            '<div class="pactions" style="margin-top:4px">' +
+            '<button type="button" class="ghost" data-fwd-retry="' + e.id + '">Повторить</button> ' +
+            '<button type="button" class="ghost" data-fwd-drop="' + e.id + '">Убрать из выборки</button></div></div>';
+        }
+        var p = e.post || {};
+        var cap = (p.rendered_caption && p.rendered_caption.text) || p.caption || '';
+        cap = String(cap);
+        var capShort = Array.from(cap).slice(0, 90).join('');
+        var src = (p.source && p.source.title) ? p.source.title : ('ID ' + (p.source_id || '?'));
+        var items = Array.isArray(p.items) ? p.items.length : 0;
+        var date = p.ts ? fmtDate(p.ts) : '';
+        var kind = p.kind || '?';
+        return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)" data-fwd-entry="' + e.id + '">' +
+          '<b>#' + p.id + '</b> · ' + esc(kind) +
+          (p.kind === 'album' && items ? ' · ' + items + ' эл.' : '') +
+          ' · ' + esc(src) + (date ? ' · ' + esc(date) : '') +
+          (capShort ? '<div class="hint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(capShort) + '</div>' : '') +
+          (cap.length > 90 ? '<details style="font-size:12px"><summary class="hint">полный текст</summary><div class="hint" style="white-space:pre-wrap">' + esc(cap) + '</div></details>' : '') +
+          '</div>';
+      }).join('');
+      var warn = fwdPending() > 0
+        ? '<div class="hint" style="color:var(--err,#e05555);margin-top:6px" data-testid="fwd-preview-incomplete">' +
+          'Предпросмотр не завершён: пересылка заблокирована, пока все посты не загружены.</div>'
+        : '<div class="hint" style="margin-top:6px" data-testid="fwd-preview-complete">Предпросмотр полный: ' + okN + ' пост(ов).</div>';
+      box.innerHTML = head + (rows || '<div class="hint">Нет выбранных постов</div>') + warn;
+    }
+    function fwdFetchEntry(e) {
+      return api('/api/posts/' + e.id).then(function (p) {
+        if (state.fwdGen !== fwdGen) return;
+        e.post = p; e.status = 'ok'; e.err = null;
+      }).catch(function (err) {
+        if (state.fwdGen !== fwdGen) return;
+        e.status = 'error'; e.err = (err && err.message) || 'ошибка загрузки';
+      });
+    }
+    (function loadAllSelected() {
       var box = byId('fwdSelPreview');
       if (!box) return;
-      var ids = Array.from(state.selected);
-      Promise.all(ids.slice(0, 50).map(function (pid) {
-        return api('/api/posts/' + pid).catch(function () { return null; });
-      })).then(function (posts) {
-        if (!byId('fwdSelPreview')) return; // dialog closed
-        var rows = posts.filter(Boolean).map(function (p) {
-          var cap = (p.rendered_caption && p.rendered_caption.text) || p.caption || '';
-          cap = Array.from(String(cap)).slice(0, 90).join('');
-          var src = (p.source && p.source.title) ? p.source.title : ('ID ' + p.source_id);
-          return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)">' +
-            '<b>#' + p.id + '</b> · ' + esc(p.kind || '?') + ' · ' + esc(src) +
-            (cap ? '<div class="hint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(cap) + '</div>' : '') +
-            '</div>';
-        }).join('');
-        var more = ids.length > 50 ? '<div class="hint">…и ещё ' + (ids.length - 50) + '</div>' : '';
-        box.innerHTML = '<b style="font-size:13px">Будут отправлены:</b>' +
-          (rows || '<div class="hint">Не удалось загрузить карточки постов</div>') + more;
+      fwdEntries = Array.from(state.selected).map(function (pid) {
+        return { id: pid, status: 'loading', err: null, post: null };
+      });
+      var BATCH = 15;
+      var i = 0;
+      function step() {
+        if (state.fwdGen !== fwdGen || !byId('fwdSelPreview')) return;
+        var chunk = fwdEntries.slice(i, i + BATCH);
+        i += BATCH;
+        if (!chunk.length) { fwdRenderPreview(); return; }
+        Promise.all(chunk.map(fwdFetchEntry)).then(function () {
+          fwdRenderPreview();
+          if (i < fwdEntries.length) step();
+        });
+      }
+      fwdRenderPreview();
+      step();
+      box.addEventListener('click', function (ev) {
+        var rb = ev.target.closest('[data-fwd-retry]');
+        if (rb) {
+          var e1 = fwdEntries.find(function (x) { return x.id === Number(rb.dataset.fwdRetry); });
+          if (e1) { e1.status = 'loading'; e1.err = null; fwdRenderPreview();
+            fwdFetchEntry(e1).then(fwdRenderPreview); }
+          return;
+        }
+        var dbtn = ev.target.closest('[data-fwd-drop]');
+        if (dbtn) {
+          var id = Number(dbtn.dataset.fwdDrop);
+          fwdEntries = fwdEntries.filter(function (x) { return x.id !== id; });
+          state.selected.delete(id);
+          var c = document.querySelector('[data-pcheck="' + id + '"]');
+          if (c) { c.textContent = ''; c.classList.remove('on'); }
+          try { updateForwardBar(); } catch (x) { /* noop */ }
+          fwdRenderPreview();
+        }
       });
     })();
     // 3.13.0 FR-09.3: warn BEFORE sending if the selected posts were already
@@ -1039,6 +1117,12 @@
     byId('fwdUseCaption').addEventListener('change', checkForwarded);
     checkForwarded();
     byId('fwdGo').onclick = function () {
+      // FR-09: the send is blocked until EVERY previewed post is confirmed —
+      // the operator may never send a set whose content was not seen.
+      if (fwdPending() > 0) {
+        toast('Предпросмотр не завершён: ' + fwdPending() + ' пост(ов) без подтверждения содержимого. Повторите загрузку или уберите проблемные посты.', 'error');
+        return;
+      }
       var raw = byId('fwdDest').value;
       if (!raw) { toast('Выберите назначение', 'error'); return; }
       var isTopic = raw.indexOf('tp:') === 0;
@@ -1056,8 +1140,11 @@
         byId('fwdGo').disabled = false;
         return;
       }
-      // forward each selected post to the destination via the API.
-      var ids = Array.from(state.selected);
+      // forward each SELECTED post to the destination via the API. FR-09:
+      // the ids are the PREVIEWED snapshot — exactly the set the operator
+      // saw in full, never a drifted state.selected.
+      var ids = fwdEntries.map(function (e) { return e.id; });
+      if (!ids.length) { toast('Нет выбранных постов', 'error'); return; }
       var results = []; // {id, state: ok|unknown|error, detail}
       (function next(i) {
         if (i >= ids.length) { byId('fwdGo').disabled = false; state.selected = new Set();
