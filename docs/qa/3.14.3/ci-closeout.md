@@ -75,12 +75,21 @@ topics-processor. Поведенческих изменений нет — то�
 account management, frontend — не затронуты (diff: ops.py/media_stream.py/
 processor.py — только форма; requirements.txt — комментарий; docs; tests).
 
-## §5 GitHub Actions — финальное состояние
+## §5 GitHub Actions — финальное состояние (ФАКТ)
 
-Заполняется после push merge (см. финальный отчёт closeout'а): CI-прогон
-для HEAD ветки closeout'а и для итогового main. Ожидание: Ruff SUCCESS →
-backend pytest РЕАЛЬНО запускается (650+2skip) → frontend success →
-workflow conclusion = success.
+Run [49699300359](https://github.com/Andrew05812/mymp4/actions/runs/49699300359)
+для SHA `04656de5eab6f7b482074467daec1e55c098b75c` (main, push 16.12.2026 02:11 UTC):
+
+| Элемент | Результат |
+|---|---|
+| Ruff (шаг) | **SUCCESS** — «All checks passed!» (02:11:53 UTC) |
+| Backend tests (шаг) | **реально запущен** (не skipped), 9×72+4 = **652 collected** = 650 passed + 2 skipped (совпадает с локальным прогоном), шаг exit 0 |
+| Frontend (job) | **success** (23/23 ui-logic + 20/20 ui-ops) |
+| Итог workflow | **conclusion = success** (оба job success) |
+
+Данный docs-коммит (§5 заполнен) создаёт ещё один прогон на обновлённом
+main — его статус подтверждён в финальном отчёте closeout'а; изменения
+cosметичны (docs-only) и на результат CI влиять не могут.
 
 ## §6 Оставшаяся production acceptance (отдельный пункт закрытия эксплуатации)
 
