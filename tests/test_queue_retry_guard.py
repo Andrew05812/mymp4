@@ -113,6 +113,37 @@ def test_retry_refuses_active_unknown_succeeded(q):
     assert queue.retry(ids[3]) is False
 
 
+def test_verify_and_retry_guard_rejects_non_unknown_states(q):
+    """P1 product-completion: verify_and_retry ONLY resets delivery_unknown.
+
+    Before the guard the bare UPDATE reset ANY state to pending — a stray
+    call on a succeeded/sending task would re-send a delivered video."""
+    queue, conn = q
+    ids = _mk(queue)
+
+    # sending task: refused, state untouched
+    queue.start_delivery(ids[0])
+    assert queue.verify_and_retry(ids[0]) is False
+    assert queue.get(ids[0])["status"] == STATUS_SENDING
+
+    # succeeded task: refused — this is the duplicate-send guard
+    queue.complete(ids[1])
+    assert queue.verify_and_retry(ids[1]) is False
+    assert queue.get(ids[1])["status"] == STATUS_SUCCEEDED
+
+    # pending task: refused (normal retry path owns those)
+    assert queue.verify_and_retry(ids[2]) is False
+    assert queue.get(ids[2])["status"] == STATUS_PENDING
+
+    # delivery_unknown: allowed (the operator's confirmed retry)
+    queue.mark_unknown(ids[3], reason="unconfirmed")
+    assert queue.verify_and_retry(ids[3]) is True
+    assert queue.get(ids[3])["status"] == STATUS_PENDING
+
+    # missing task: False, no crash
+    assert queue.verify_and_retry(99999) is False
+
+
 def test_retry_unknown_task_id(q):
     queue, conn = q
     assert queue.retry_refusal(99999) is not None

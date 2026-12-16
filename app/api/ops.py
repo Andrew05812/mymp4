@@ -504,10 +504,21 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
     @app.post("/api/queue/{task_id}/verify-retry", dependencies=[Depends(auth_dep)])
     def queue_verify_retry(task_id: int):
-        """Operator confirms a delivery_unknown task may be retried."""
+        """Operator confirms a delivery_unknown task may be retried.
+
+        Honest failure split (product-completion): 404 = task missing;
+        409 = task exists but is NOT delivery_unknown (e.g. succeeded or
+        still sending) and must not be reset — re-sending a delivered task
+        would be a duplicate."""
+        row = queue.get(task_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="task not found")
         ok = queue.verify_and_retry(task_id)
         if not ok:
-            raise HTTPException(status_code=404, detail="task not retryable")
+            raise HTTPException(
+                status_code=409,
+                detail=(f"only delivery_unknown tasks can be verified for retry "
+                        f"(current status: {row.get('status')})"))
         return {"ok": True}
 
     # -- source pause -----------------------------------------------------
