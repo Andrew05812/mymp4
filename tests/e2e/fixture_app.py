@@ -200,7 +200,10 @@ class FakeClient:
                 s.text = ""
         return [_Msg(i) for i in ids]
 
-    async def send_file(self, chat, media, *, caption, reply_to=None):
+    async def send_file(self, chat, media, *, caption=None, reply_to=None,
+                        parse_mode=None, **kw):
+        # 3.15.0: the custom-forward path sends with parse_mode/caption kwargs
+        # (FR-06 caption clamp); the fake must accept the real Telethon surface.
         if getattr(chat, "id", None) == 999999:
             raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
@@ -653,7 +656,11 @@ def make_app(workdir: Path, *, auth_required: bool = False,
     # delivery — see the /api/_qa/inject-message endpoint below).
     from app.core.account_manager import AccountManager
     from app.core.capture import PostCapture
-    post_capture = PostCapture(post_store)
+    # FR-02/FR-03 (product-completion): the fixture mirrors production wiring —
+    # capture failures and album anomalies are journalled in the intake store.
+    from app.core.intake import IntakeErrorStore
+    fixture_intake = IntakeErrorStore(conn)
+    post_capture = PostCapture(post_store, intake_store=fixture_intake)
 
     def _qa_client_factory(session_name):
         return FakeClient()
@@ -694,7 +701,8 @@ def make_app(workdir: Path, *, auth_required: bool = False,
                      # E2E exercises the real native <video> streaming flow.
                      media_ticket_key=hmac.new(FIXTURE_TOKEN.encode("utf-8"),
                                                b"tg-video:media-ticket-v1",
-                                               hashlib.sha256).digest())
+                                               hashlib.sha256).digest(),
+                     intake_store=fixture_intake)
 
     # QA-only: simulate an incoming Telegram message and drive it through the
     # REAL PostCapture (the isolated-transport boundary). Production has no such

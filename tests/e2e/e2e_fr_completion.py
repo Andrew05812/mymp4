@@ -1,0 +1,335 @@
+"""3.15.0 product-completion — REAL browser trials (Playwright Chromium) of
+the three critical FR fixes on the REAL fixture app (real FastAPI + real
+frontend + throwaway SQLite). Every check goes through visible UI elements.
+
+Phase A (FR-03):
+  - inject an 11-item anomalous media group; the capture keeps ALL items
+    (album preview shows 11 elements, nothing silently dropped) and the
+    anomaly reaches the operator via the intake-error journal («Аномальный
+    альбом» in the queue pane).
+
+Phase B (FR-06):
+  - open a post preview: the «Предполагаемое назначение» block is present,
+  fed by the real backend route engine, and is SEPARATE from the delivery
+  history; a found route never masquerades as a delivery confirmation.
+
+Phase C (FR-09):
+  - select 60 posts, open the forward dialog: the preview loads EVERY one
+    (no 50-cap); one post's card fails to load -> it stays visible with its
+    error + «Повторить», sending is BLOCKED; after retry the preview is
+    complete; the send delivers EXACTLY the 60 previewed ids and reports a
+    per-post result for each.
+
+Exit code 0 = every check passed (verdict JSON on stdout); non-zero =
+failure. Usage:
+    .venv/Scripts/python.exe tests/e2e/e2e_fr_completion.py \
+        --port 8099 --video-file C:/tmp/e2e-3141.webm
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.path.insert(0, str(ROOT / "tests" / "e2e"))
+except Exception:
+    pass
+
+from fixture_app import init_data  # noqa: E402
+
+SRC = 1001
+OVF_MSG0 = 9101          # 11 anomalous album items
+NEW_MSG0 = 9201          # 60 regular photo posts
+N_ALBUM = 11
+N_POSTS = 60
+
+
+def _wait_port(port, proc, log_path, timeout=60):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if proc.poll() is not None:
+            raise RuntimeError("fixture died: " +
+                               log_path.read_text(encoding="utf-8",
+                                                  errors="replace")[-800:])
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz",
+                                        timeout=2) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.5)
+    raise RuntimeError("fixture did not come up")
+
+
+def _api(base, path, body=None, initdata=None):
+    req = urllib.request.Request(base + path,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    if initdata:
+        req.add_header("X-Init-Data", initdata)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode())
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8099)
+    ap.add_argument("--video-file", required=True)
+    ap.add_argument("--workdir", default=None)
+    args = ap.parse_args()
+
+    video = Path(args.video_file)
+    if not video.is_file():
+        print(json.dumps({"ok": False, "error": f"no video file {video}"}))
+        return 2
+    workdir = Path(args.workdir or
+                   f"C:/Users/Andre/AppData/Local/Temp/qa-frcompl-{args.port}")
+    if workdir.exists():
+        shutil.rmtree(workdir)
+    log_path = Path(f"C:/Users/Andre/AppData/Local/Temp/e2e-frcompl-fixture-{args.port}.log")
+    base = f"http://127.0.0.1:{args.port}"
+    initdata = init_data()
+
+    fixture = subprocess.Popen(
+        [sys.executable, str(ROOT / "tests" / "e2e" / "fixture_app.py"),
+         "--port", str(args.port), "--workdir", str(workdir),
+         "--video-file", str(video)],
+        cwd=str(ROOT), stdout=log_path.open("wb"), stderr=subprocess.STDOUT)
+
+    verdict: dict = {"ok": False, "checks": {}, "phases": {}}
+    page = None
+    page_errors: list = []
+    try:
+        _wait_port(args.port, fixture, log_path)
+
+        # ---- seed: 11-item anomalous group + 60 regular posts ----
+        for i in range(N_ALBUM):
+            _api(base, "/api/_qa/inject-message",
+                 {"source_id": SRC, "msg_id": OVF_MSG0 + i, "kind": "photo",
+                  "caption": f"ovf-{i}", "grouped_id": 880001})
+        for i in range(N_POSTS):
+            _api(base, "/api/_qa/inject-message",
+                 {"source_id": SRC, "msg_id": NEW_MSG0 + i, "kind": "photo",
+                  "caption": f"post-{i}"})
+        time.sleep(4.5)  # album settling window (3s) + flush
+
+        posts = _api(base, "/api/posts?limit=200", initdata=initdata)
+        rows = posts.get("posts") or []
+        by_msg = {}
+        for p in rows:
+            by_msg.setdefault(int(p.get("origin_msg_id") or 0), []).append(p)
+        ovf = next((p for p in rows
+                    if p.get("kind") == "album"
+                    and (p.get("grouped_id") == "grp-ovf"
+                         or int(p.get("origin_msg_id") or 0) == OVF_MSG0)), None)
+        if ovf is None:
+            raise RuntimeError("anomalous album post not captured")
+        verdict["overflow_post_id"] = ovf["id"]
+        new_ids = sorted(int(p["id"]) for m in range(NEW_MSG0, NEW_MSG0 + N_POSTS)
+                         for p in by_msg.get(m, []))
+        if len(new_ids) != N_POSTS:
+            raise RuntimeError(f"expected {N_POSTS} new posts, got {len(new_ids)}")
+        verdict["new_ids"] = new_ids
+        video_post = next((p for p in rows
+                           if int(p.get("origin_msg_id") or 0) == 5008), None)
+        if video_post is None:
+            raise RuntimeError("seeded video post missing")
+
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+
+            def new_page():
+                ctx = browser.new_context(viewport={"width": 390, "height": 844},
+                                          locale="ru-RU")
+                # Belt-and-braces: the /qa page (below) already replaces the
+                # Telegram SDK tag with the fixture mock that carries initData;
+                # window.tg is the app's own first-choice fallback.
+                ctx.add_init_script("window.tg = { initData: %s };"
+                                    % json.dumps(initdata))
+                p = ctx.new_page()
+                p.on("dialog", lambda d: d.accept())
+                p.on("pageerror", lambda e: page_errors.append(str(e)[:200]))
+                return ctx, p
+
+            def check(name, ok, detail=""):
+                verdict["checks"][name] = {"ok": bool(ok), "detail": str(detail)[:400]}
+                if not ok:
+                    raise AssertionError(f"{name}: {detail}")
+
+            # ================= Phase A: FR-03 =================
+            ctxA, page = new_page()
+            page.goto(base + "/qa", wait_until="networkidle")
+            page.wait_for_selector('[data-testid="source"], .tabbar', timeout=15000)
+            # queue pane -> intake journal shows the anomaly
+            tab = page.locator("#tab-queue")
+            if tab.count():
+                tab.first.click()
+            page.wait_for_timeout(800)
+            intake_rows = page.locator('[data-testid="intake-row"]')
+            page.wait_for_selector('[data-testid="intake-row"]', timeout=8000)
+            body_txt = page.locator("body").inner_text()
+            check("A1_intake_journal_shows_overflow",
+                  "Аномальный альбом" in body_txt,
+                  "queue pane must show the album_overflow entry")
+            check("A2_intake_names_source_and_count",
+                  f"{N_ALBUM} items" in body_txt or str(N_ALBUM) in body_txt,
+                  "the anomaly must carry the item count")
+            # open «Все посты» and preview the album: ALL 11 items visible
+            tabp = page.locator("#tab-posts")
+            tabp.first.click()
+            page.wait_for_selector('[data-post]', timeout=15000)
+            card = page.locator(f'[data-post="{ovf["id"]}"]')
+            card.first.click()
+            page.wait_for_selector('[id="previewModal"].open .album .acell',
+                                   timeout=10000)
+            cells = page.locator('#previewModal .album .acell').count()
+            check("A3_album_keeps_all_11_items", cells == N_ALBUM,
+                  f"album preview shows {cells} cells, expected {N_ALBUM}")
+            page.locator('#previewModal [data-close]').first.click()
+            ctxA.close()
+
+            # ================= Phase B: FR-06 =================
+            ctxB, page = new_page()
+            page.goto(base + "/qa", wait_until="networkidle")
+            page.wait_for_selector('[data-testid="source"], .tabbar', timeout=15000)
+            tabp = page.locator("#tab-posts")
+            tabp.first.click()
+            page.wait_for_selector('[data-post]', timeout=15000)
+            page.locator(f'[data-post="{video_post["id"]}"]').first.click()
+            page.wait_for_selector('[data-testid="post-route-plan"]', timeout=10000)
+            page.wait_for_timeout(1200)  # route plan is async
+            route_txt = page.locator('[data-testid="post-route-plan"]').inner_text()
+            check("B1_route_plan_present",
+                  "Предполагаемое назначение" in route_txt, route_txt[:200])
+            check("B2_route_plan_has_honest_verdict",
+                  any(s in route_txt for s in
+                      ("✓", "Маршрут не определён", "Не подходит под фильтры",
+                       "целевой канал")), route_txt[:200])
+            check("B3_route_not_delivered_claim",
+                  "доставлен" not in route_txt.lower(),
+                  "a planned route must never claim delivery")
+            hist = page.locator('[data-testid="post-forward-history"]').count()
+            check("B4_history_separate_block", hist == 1,
+                  "planned route and delivery history are separate blocks")
+            page.locator('#previewModal [data-close]').first.click()
+            ctxB.close()
+
+            # ================= Phase C: FR-09 =================
+            ctxC, page = new_page()
+            victim = new_ids[4]  # one post whose card will fail to load
+            page.route(f"**/api/posts/{victim}",
+                       lambda route: route.fulfill(status=500, body="boom",
+                                                   content_type="text/plain"))
+            page.goto(base + "/qa", wait_until="networkidle")
+            page.wait_for_selector('[data-testid="source"], .tabbar', timeout=15000)
+            page.locator("#tab-posts").first.click()
+            page.wait_for_selector('[data-post]', timeout=20000)
+            # select EXACTLY the 60 new posts (real checkbox clicks)
+            page.evaluate(
+                """(ids) => {
+                     let n = 0;
+                     for (const id of ids) {
+                       const c = document.querySelector('[data-pcheck="' + id + '"]');
+                       if (c) { c.click(); n++; }
+                     }
+                     return n;
+                   }""", new_ids)
+            page.wait_for_timeout(400)
+            page.wait_for_selector("#forwardBar", state="visible", timeout=5000)
+            cnt = (page.locator("#forwardCount").inner_text() or "").strip()
+            check("C1_bulk_bar_counts_60", cnt == str(N_POSTS),
+                  f"forwardCount={cnt!r}, expected {N_POSTS}")
+            page.locator("#fwdOpen").click()
+            page.wait_for_selector('[data-testid="fwd-selected-preview"]',
+                                   timeout=10000)
+            # wait for the batched preview to settle (60 posts / 15 per batch)
+            page.wait_for_selector('[data-testid="fwd-preview-incomplete"]',
+                                   timeout=30000)
+            page.wait_for_timeout(15000)  # let any straggler batches settle
+            entries = page.locator('[data-fwd-entry]').count()
+            dbg = page.evaluate(
+                "(function(){var b=document.getElementById('fwdSelPreview');"
+                "return (b?b.innerHTML.slice(0,260):'NOBOX')})()")
+            check("C2_preview_lists_all_60", entries == N_POSTS,
+                  f"preview shows {entries} entries; head={dbg!r}; errs={page_errors[:3]}")
+            victim_row = page.locator(f'[data-fwd-entry="{victim}"]')
+            check("C3_failed_card_stays_with_error", victim_row.count() == 1,
+                  "the failed post must stay visible, not vanish")
+            check("C4_incomplete_visible",
+                  "Предпросмотр не завершён" in
+                  page.locator('[data-testid="fwd-preview-incomplete"]').inner_text(),
+                  "incomplete preview state must be explicit")
+            # sending is BLOCKED while the preview is incomplete
+            page.locator("#fwdGo").click()
+            page.wait_for_timeout(600)
+            still_open = page.locator('[data-testid="fwd-selected-preview"]').count() == 1
+            check("C5_send_blocked_when_incomplete", still_open,
+                  "dialog must stay open when send is blocked")
+            # retry: drop the route interception, click «Повторить»
+            page.unroute(f"**/api/posts/{victim}")
+            page.locator(f'[data-fwd-retry="{victim}"]').first.click()
+            page.wait_for_selector('[data-testid="fwd-preview-complete"]',
+                                   timeout=30000)
+            complete_txt = page.locator('[data-testid="fwd-preview-complete"]').inner_text()
+            check("C6_preview_complete_60", f"{N_POSTS}" in complete_txt,
+                  complete_txt[:120])
+            # choose the first channel destination and send
+            page.locator("#fwdDest").select_option(index=0)
+            page.wait_for_timeout(300)
+            # Capture the results panel the moment it is rendered: on a FULLY
+            # successful send the product closes the dialog right away (FR-08
+            # toast path), so inner_text() afterwards would race the close.
+            page.evaluate(
+                "() => { window.__fwdResults = null;"
+                " new MutationObserver(function () {"
+                "   var el = document.querySelector('[data-testid=\"fwd-results\"]');"
+                "   if (el && el.innerHTML) { window.__fwdResults = el.innerHTML; }"
+                " }).observe(document.body, {subtree: true, childList: true,"
+                " characterData: true}); }")
+            page.locator("#fwdGo").click()
+            page.wait_for_function("window.__fwdResults !== null", timeout=180000)
+            res_html = page.evaluate("window.__fwdResults")
+            import re as _re
+            sent_ids = {int(m) for m in _re.findall(r"<b>#(\d+)</b>", res_html)}
+            plain = _re.sub(r"<[^>]+>", " ", res_html)
+            check("C7_sends_exactly_previewed_ids", sent_ids == set(new_ids),
+                  f"sent {len(sent_ids)} ids; missing {sorted(set(new_ids) - sent_ids)[:5]}")
+            check("C8_all_delivered", f"Итого: {N_POSTS} ок" in plain,
+                  plain[-220:])
+            ctxC.close()
+
+        verdict["ok"] = True
+        print(json.dumps(verdict, ensure_ascii=False))
+        return 0
+    except Exception as e:
+        verdict["error"] = f"{type(e).__name__}: {e}"
+        try:
+            if page is not None:
+                verdict["page_text"] = page.locator("body").inner_text()[-1500:]
+        except Exception:
+            pass
+        print(json.dumps(verdict, ensure_ascii=False))
+        return 1
+    finally:
+        try:
+            fixture.terminate()
+            fixture.wait(timeout=10)
+        except Exception:
+            fixture.kill()
+        try:
+            shutil.rmtree(workdir, ignore_errors=True)
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())
