@@ -896,6 +896,7 @@
   function openForward() {
     var body = byId('forwardBody');
     body.innerHTML = '<p style="font-size:13px;color:var(--hint)">' + state.selected.size + ' пост(ов) выбрано. Выберите назначение (канал или Topic):</p>' +
+      '<div id="fwdSelPreview" data-testid="fwd-selected-preview"><div class="hint">Загрузка выбранных постов…</div></div>' +
       '<select id="fwdDest" aria-label="Назначение"></select>' +
       '<div class="emode" style="margin-top:12px">' +
       '  <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px;min-height:44px"><input type="checkbox" id="fwdUseCaption" style="margin-top:3px" checked> <span><b>Переслать с описанием поста.</b> Используется описание из редактора (рассчитывается тем же механизмом, что предпросмотр).</span></label>' +
@@ -950,6 +951,30 @@
       });
     }).catch(function () { /* Topics tab optional; channels stay */ });
     byId('fwdCancel').onclick = closeForward;
+    // FR-08 (product-completion): the operator must SEE every selected post
+    // (type, caption excerpt, source) BEFORE sending — not just the first one.
+    (function loadSelectedPreview() {
+      var box = byId('fwdSelPreview');
+      if (!box) return;
+      var ids = Array.from(state.selected);
+      Promise.all(ids.slice(0, 50).map(function (pid) {
+        return api('/api/posts/' + pid).catch(function () { return null; });
+      })).then(function (posts) {
+        if (!byId('fwdSelPreview')) return; // dialog closed
+        var rows = posts.filter(Boolean).map(function (p) {
+          var cap = (p.rendered_caption && p.rendered_caption.text) || p.caption || '';
+          cap = Array.from(String(cap)).slice(0, 90).join('');
+          var src = (p.source && p.source.title) ? p.source.title : ('ID ' + p.source_id);
+          return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)">' +
+            '<b>#' + p.id + '</b> · ' + esc(p.kind || '?') + ' · ' + esc(src) +
+            (cap ? '<div class="hint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(cap) + '</div>' : '') +
+            '</div>';
+        }).join('');
+        var more = ids.length > 50 ? '<div class="hint">…и ещё ' + (ids.length - 50) + '</div>' : '';
+        box.innerHTML = '<b style="font-size:13px">Будут отправлены:</b>' +
+          (rows || '<div class="hint">Не удалось загрузить карточки постов</div>') + more;
+      });
+    })();
     // 3.13.0 FR-09.3: warn BEFORE sending if the selected posts were already
     // forwarded to the chosen destination (server resolves it the same way
     // forward_post does). The operator can still override with a checkbox.
@@ -1004,25 +1029,44 @@
         byId('fwdGo').disabled = false;
         return;
       }
-      toast('Пересылка ' + state.selected.size + ' пост(ов)…');
       // forward each selected post to the destination via the API.
       var ids = Array.from(state.selected);
-      var done = 0, failed = 0, unknown = [];
+      var results = []; // {id, state: ok|unknown|error, detail}
       (function next(i) {
-        if (i >= ids.length) { byId('fwdGo').disabled = false; closeForward(); state.selected = new Set();
+        if (i >= ids.length) { byId('fwdGo').disabled = false; state.selected = new Set();
           if (state.sourceId) refreshPosts();
           if (allPostsTabActive()) loadAllPostsData(0, false);
-          // HONEST per-post outcome (FR-08): the server answers 200 with
-          // {ok:false, status:'delivery_unknown'} when Telegram may have
-          // accepted the send — that is NOT success and must never be
-          // counted in «Переслано N».
-          if (unknown.length) {
-            toast('Переслано ' + done + '; ' + unknown.length +
-              ' — доставка не подтверждена, проверьте в Telegram', 'error');
-          } else if (failed) {
-            toast('Готово: ' + done + ' ок, ' + failed + ' ошиб.', failed ? 'error' : '');
+          var okN = results.filter(function (r) { return r.state === 'ok'; }).length;
+          var unkN = results.filter(function (r) { return r.state === 'unknown'; }).length;
+          var errN = results.length - okN - unkN;
+          // HONEST per-post outcome (FR-08): a panel replaces the bare toast —
+          // the operator sees WHICH post succeeded, which is unconfirmed and
+          // which failed, and why. A 200 {ok:false, delivery_unknown} is NEVER
+          // counted as delivered.
+          var panel = '<div data-testid="fwd-results"><b>Результат пересылки</b>' +
+            results.map(function (r) {
+              var tone = r.state === 'ok' ? '' : (r.state === 'unknown' ? 'var(--warn,#e0a030)' : 'var(--err,#e05555)');
+              var label = r.state === 'ok' ? 'доставлено' : (r.state === 'unknown' ? 'доставка не подтверждена — проверьте в Telegram' : 'ошибка');
+              return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)">' +
+                '<b>#' + r.id + '</b> · <span style="color:' + tone + '">' + label + '</span>' +
+                (r.detail ? '<div class="hint">' + esc(String(r.detail).slice(0, 160)) + '</div>' : '') +
+                '</div>';
+            }).join('') +
+            '<div style="margin-top:8px;font-size:13px">Итого: ' + okN + ' ок' +
+            (unkN ? ', ' + unkN + ' не подтверждено' : '') +
+            (errN ? ', ' + errN + ' ошиб.' : '') + '</div>' +
+            '<div class="pactions" style="margin-top:12px"><button type="button" class="btn" data-fwd-close>Закрыть</button></div></div>';
+          var bEl = byId('forwardBody');
+          if (bEl) {
+            bEl.innerHTML = panel;
+            var cb = bEl.querySelector('[data-fwd-close]');
+            if (cb) cb.onclick = closeForward;
+          }
+          if (unkN || errN) {
+            toast('Пересылка завершена с замечаниями — смотрите результаты', 'error');
           } else {
-            toast('Переслано ' + done);
+            toast('Переслано ' + okN);
+            closeForward();
           }
           return; }
         var mode = byId('fwdUseCaption').checked ? 'custom' : 'original';
@@ -1031,9 +1075,14 @@
         if (allowDup) payload.allow_duplicate = true;
         api('/api/forward-post', 'POST', payload)
           .then(function (r) {
-            if (r && r.ok === false) { unknown.push(ids[i]); console.warn('forward unknown', r.status); }
-            else { done++; }
-          }).catch(function (e) { failed++; console.warn('forward', e.message); })
+            if (r && r.ok === false) {
+              results.push({ id: ids[i], state: 'unknown', detail: r.status || r.reason || '' });
+            } else {
+              results.push({ id: ids[i], state: 'ok', detail: '' });
+            }
+          }).catch(function (e) {
+            results.push({ id: ids[i], state: 'error', detail: e.message });
+          })
           .then(function () { next(i + 1); });
       })(0);
     };

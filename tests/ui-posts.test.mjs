@@ -40,3 +40,22 @@ test('applyTemplate leaves non-mask text untouched', () => {
 test('applyTemplate renders source_link', () => {
   assert.equal(applyTemplate('{source_link}', post), 'https://t.me/mychan');
 });
+
+test('FR-08 (product-completion): selected-posts preview + per-post results panel', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /fwdSelPreview/, 'the dialog shows the selected posts');
+  assert.match(src, /Будут отправлены/, 'explicit pre-send list label');
+  assert.match(src, /fwd-results/, 'per-post results panel exists');
+  assert.match(src, /доставка не подтверждена/, 'unknown delivery is honest');
+  // a 200 {ok:false} must never count as delivered:
+  assert.match(src, /r\.ok === false/, 'ok:false handled explicitly');
+  assert.doesNotMatch(src, /Переслано ' \+ ids\.length/, 'old count-all-as-success gone');
+});
+
+test('FR-04 (product-completion): frame regen re-renders visible thumbs', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /rehydratePostThumbs/, 'thumbs re-hydrate after regen');
+  assert.match(src, /refreshPostCatalogs/, 'catalogs refresh after regen');
+});
