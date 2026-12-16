@@ -1,5 +1,10 @@
 Telethon==1.45.0
-argon2-cffi>=23  # password hashing (Argon2id); PBKDF2 fallback stays in code for minimal envs
+argon2-cffi>=23  # password hashing (Argon2id). 3.14.3 policy (fail-closed): new
+# passwords are ONLY ever hashed with Argon2id; if this library is missing,
+# set/change/verify return HTTP 503 instead of silently downgrading. Legacy
+# pbkdf2$ hashes remain VERIFIABLE via stdlib (backwards compatibility); no
+# code path creates a new PBKDF2 hash (only the fixtures-only
+# make_legacy_pbkdf2_hash helper exists).
 cryptg>=0.4  # optional C speedups for Telethon crypto; pure-python fallback if absent
 fastapi>=0.115,<1
 uvicorn[standard]>=0.34,<1

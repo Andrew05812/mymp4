@@ -35,10 +35,13 @@ def _ambiguous_send_error(exc: BaseException) -> bool:
     # TimeoutError is NOT a subclass of ConnectionError (both are OSError).
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return True
-    # RPC 5xx: the server may have processed the request.
-    if isinstance(exc, ServerError):
-        return True
-    return False
+    # RPC 5xx: the server may have processed the request. Direct return is
+    # strictly equivalent (SIM103): the FloodWait guard above runs first and
+    # isinstance() already yields a bool -- the result is True iff the
+    # exception is a ServerError, exactly as the old if/return False did.
+    # FloodWaitError is NOT a ServerError subclass (MRO verified: FloodError
+    # -> RPCError), and the Timeout/Connection guard above is unchanged.
+    return isinstance(exc, ServerError)
 
 ALBUM_SETTLE = 1.5      # seconds to wait for album siblings to arrive
 ALBUM_WINDOW = 60       # message-id window used to collect an album

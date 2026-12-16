@@ -178,8 +178,8 @@ def _open_iter(client, msg, *, start: int, end: int, file_size: int):
 async def telegram_range_stream(client, msg, *, start: int, end: int,
                                 file_size: int,
                                 log_id: str = "",
-                                stages: "dict | None" = None,
-                                t_route: "float | None" = None,
+                                stages: dict | None = None,
+                                t_route: float | None = None,
                                 ) -> AsyncIterator[bytes]:
     """Yield the bytes ``[start..end]`` (inclusive) of the Telegram file
     behind ``msg``, streaming chunk by chunk from Telegram.

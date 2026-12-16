@@ -202,7 +202,7 @@ _stream_sem: asyncio.Semaphore | None = None
 def _fmt_stages(stages: dict) -> str:
     """3.14.2: compact "k=+ms" stage timeline (numeric only, no
     secrets, no ids beyond what the caller already logs)."""
-    return " ".join("%s=+%.0f" % (k, v)
+    return " ".join(f"{k}=+{v:.0f}"
                     for k, v in sorted(stages.items()))
 
 
@@ -1367,7 +1367,6 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
             from app.core import links as tglinks
-            from app.core import post_render
             d = p.to_dict()
             src = _source_meta(database, p.source_id, source_cache)
             d["source"] = src
@@ -1562,8 +1561,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     item = next((it for it in p.items if it["pos"] == 1), None)
                     if item is None or not item.get("file_id"):
                         raise frames.FrameError("no downloadable video for this post")
-                    from app.core import media_cache
                     # T5.2: resolve through the account that can see the source.
+                    # Both names are used below (SourceGone is caught under
+                    # each alias in different blocks); keep both imports.
+                    from app.core import media_cache
                     from app.core import media_cache as _mc_regen
                     try:
                         _client, _m, _tried = await _resolve_media(
@@ -1891,7 +1892,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             try:
                 await asyncio.wait_for(sem.acquire(),
                                        timeout=STREAM_ACQUIRE_TIMEOUT_S)
-            except asyncio.TimeoutError:
+            # Python 3.11+: asyncio.TimeoutError IS builtin TimeoutError;
+            # wait_for raises exactly that (UP041, CI Python 3.12).
+            except TimeoutError:
                 log.warning("media 503 post=%s pos=%s: stream capacity "
                             "(%d) exhausted", post_id, pos,
                             STREAM_MAX_CONCURRENT)
