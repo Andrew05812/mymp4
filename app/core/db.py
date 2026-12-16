@@ -682,6 +682,16 @@ class Database:
         self.conn.commit()
         return {"added": added, "existing": len(ids) - added}
 
+    def accounts_for_channel(self, channel_id: int) -> list[int]:
+        """FR-11 (product-completion): which reading accounts have SEEN this
+        channel (the source_accounts map). The unified catalog shows this so
+        the operator knows who can resolve the source's media, not just who
+        is currently ASSIGNED."""
+        rows = self.conn.execute(
+            "SELECT account_id FROM source_accounts WHERE channel_id=? "
+            "ORDER BY account_id", (int(channel_id),)).fetchall()
+        return [int(r[0]) for r in rows]
+
     def bulk_unassign(self, channel_ids) -> None:
         if not channel_ids:
             return

@@ -2607,14 +2607,32 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                 raise HTTPException(status_code=400, detail="album has no media items")
             if via_secondary:
                 local = []
+                missing = []
                 for it in post.items:
                     if not it.get("file_id"):
+                        missing.append(it["pos"])
                         continue
                     pth = await _local_media(it["file_id"], int(it["pos"]))
                     if pth is not None:
                         local.append(str(pth))
-                # Enforce Telegram's media-group cap (defensive; albums are ≤10).
-                local = local[:10]
+                    else:
+                        missing.append(it["pos"])
+                # FR-03 (product-completion): a PARTIAL album is never sent
+                # silently — the operator must know exactly which items are
+                # missing instead of receiving an incomplete media group.
+                if len(post.items) > 10:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(f"album has {len(post.items)} items; Telegram "
+                                f"allows at most 10 per media group"))
+                if missing:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=("album items no longer available via this "
+                                "account (positions " +
+                                ", ".join(str(m) for m in missing) +
+                                "); re-capture the album or forward via the "
+                                "primary account"))
                 if not local:
                     raise HTTPException(status_code=404, detail="album media no longer available")
                 sm = await _src_message()
@@ -2625,8 +2643,20 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
             else:
                 msgs = await client.get_messages(post.origin_chat, ids=ids)
                 media = [m.media for m in (msgs or []) if m is not None and m.media is not None]
-                # Enforce Telegram's media-group cap (defensive; albums are ≤10).
-                media = media[:10]
+                # FR-03: never truncate an album silently — Telegram's server
+                # cap is 10, so >10 means the capture itself was wrong; say so
+                # instead of delivering an incomplete group.
+                if len(post.items) > 10:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(f"album has {len(post.items)} items; Telegram "
+                                f"allows at most 10 per media group"))
+                if len(media) < len(ids):
+                    gone = len(ids) - len(media)
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(f"{gone} of {len(ids)} album items are no "
+                                f"longer available in the source"))
                 if not media:
                     raise HTTPException(status_code=404, detail="album media no longer available")
                 # the album caption lives on the first item that carries one

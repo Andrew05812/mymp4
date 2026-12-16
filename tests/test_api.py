@@ -179,3 +179,26 @@ def test_global_rules_roundtrip_keywords(db) -> None:
     assert got["include_keywords"] == "qa-351"
     assert got["keyword_mode"] == "phrase"
     assert got["caption_mode"] == "prepend"
+
+
+def test_state_surfaces_readable_accounts(db) -> None:
+    """FR-11 (product-completion): the unified catalog exposes the FULL
+    source_accounts map per source, not only the assigned account."""
+    h = {"X-Init-Data": init_data_for()}
+    import time as _t
+    for _a in (1, 2, 3):
+        db.conn.execute("INSERT INTO accounts(username, created_at, is_primary) "
+                        "VALUES(?, ?, 0)", (f"acc{_a}", _t.time()))
+    db.conn.execute("INSERT INTO sources(channel_id, category_id, account_id) "
+                    "VALUES(-100777, NULL, 2)")
+    db.conn.execute("INSERT INTO source_accounts(channel_id, account_id, first_seen) "
+                    "VALUES(-100777, 1, 1.0), (-100777, 2, 1.0), (-100777, 3, 1.0)")
+    db.conn.commit()
+    from app.api import build_app
+    from app.core import auth as authmod2
+    auth = authmod2.TelegramAuth(bot_tokens=[BOT], owner_id=OWNER, max_age_seconds=3600)
+    c = TestClient(build_app(database=db, auth=auth, tg_client=FakeClient()))
+    r = c.get("/api/state", headers=h)
+    assert r.status_code == 200
+    src = next(s for s in r.json()["sources"] if s["id"] == -100777)
+    assert src["readable_accounts"] == [1, 2, 3]

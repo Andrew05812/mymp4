@@ -827,6 +827,12 @@ function renderSources() {
     const nameClass = 'name' + (s.username ? ' link' : '');
     const accBadge = (s.account_id && s.account_id !== 1)
       ? '<span class="badge acc" title="Обслуживает аккаунт #' + s.account_id + '">👤 акк. #' + s.account_id + '</span>' : '';
+    // FR-11 (product-completion): show EVERY reading account that can access
+    // this source (the source_accounts map), not only the assigned one — the
+    // media resolver falls back through them.
+    const readers = Array.isArray(s.readable_accounts) ? s.readable_accounts : [];
+    const readersBadge = readers.length > 1
+      ? '<span class="badge acc" title="Через эти аккаунты доступен источник: ' + esc(readers.map(a => '#' + a).join(', ')) + '">👤 ×' + readers.length + '</span>' : '';
     const notliveBadge = (s.live === false)
       ? '<span class="badge notlive" title="Источник настроен, но сейчас не виден из основного аккаунта">⚠ не читается</span>' : '';
     // 3.13.0 T9.4: a PRIVATE source has no openable web link — say so
@@ -845,7 +851,7 @@ function renderSources() {
         '<div class="' + nameClass + '"' + openAttr + '>' + esc(titleText) + '</div>' +
         '<div class="badges">' + kindBadge(s.kind) + privBadge +
           (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') +
-          accBadge + notliveBadge +
+          accBadge + readersBadge + notliveBadge +
           (S.paused && S.paused[s.id] ? '<span class="badge pause" data-paused="' + s.id + '" title="Пауза: ' + esc(pauseLabel(S.paused[s.id])) + '">⏸ ' + esc(pauseLabel(S.paused[s.id])) + '</span>' : '') + '</div>' +
         '<div class="meta">ID ' + s.id +
           (s.members != null ? ' · ' + fmtNum(s.members) + ' уч.' : '') +
