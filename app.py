@@ -115,7 +115,9 @@ intake_store = IntakeErrorStore(db_conn)
 cache = sources.SourceCache(ttl=300.0)
 avatar_cache = AvatarCache(config.DATA_DIR, max_concurrent=3)
 post_store = PostStore(db_conn)
-post_capture = PostCapture(post_store)
+# FR-03: async album-capture failures and >10-item anomalies are journalled
+# into the intake journal so the operator can see and act on them.
+post_capture = PostCapture(post_store, intake_store=intake_store)
 # 3.7.5: the owner (OWNER_ID) is implicit in the allow-list; when set, every
 # other user must have an allowed_users row to pass the password gate.
 access = Access(db_conn, owner_id=OWNER_ID, open_access=AUTH_OPEN_ACCESS)

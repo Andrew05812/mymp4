@@ -126,12 +126,16 @@ class VideoProcessor:
 
     async def _fetch_album(self, client, source_id: int, grouped_id: int,
                            anchor: int):
+        """Fetch one media group. Returns the items sorted by id, or ``None``
+        when the FETCH ITSELF failed (the caller must not mistake a fetch
+        error for «there is no album» — that used to silently downgrade an
+        album to a single send = item loss, FR-03)."""
         lo = max(1, anchor - ALBUM_WINDOW)
         hi = anchor + ALBUM_WINDOW
         try:
             msgs = await client.get_messages(source_id, ids=range(lo, hi + 1))
         except Exception:
-            return []
+            return None
         out = [m for m in (msgs or []) if m is not None
                and getattr(m, "grouped_id", None) == grouped_id]
         out.sort(key=lambda m: m.id)
@@ -188,9 +192,27 @@ class VideoProcessor:
         if grouped_id and task.get("grouped_id"):
             await asyncio.sleep(ALBUM_SETTLE)
             album = await self._fetch_album(client, source_id, int(grouped_id), msg_id)
-            if len(album) > 1:
-                return await self._send_album(client, queue, task, msg, album,
-                                              source_id, category_id, topic_id)
+            if album is None:
+                # FR-03: the fetch failed — NEVER downgrade to a single send
+                # (that silently drops every sibling). Retryable, bounded by
+                # the queue's max_attempts -> dead_letter.
+                queue.fail(int(task["id"]),
+                           error="album fetch failed; single-send "
+                                 "substitution refused (FR-03)",
+                           permanent=False)
+                return "retry_wait"
+            if len(album) < 2:
+                # The message carries a grouped_id but the siblings are gone
+                # (deleted): the album is incomplete — refuse, don't send the
+                # anchor alone as a lone item.
+                queue.fail(int(task["id"]),
+                           error=f"album group {grouped_id} incomplete: "
+                                 f"only the anchor is available; refusing a "
+                                 f"partial album (FR-03)",
+                           permanent=False)
+                return "retry_wait"
+            return await self._send_album(client, queue, task, msg, album,
+                                          source_id, category_id, topic_id)
         return await self._send_single(client, queue, task, msg, source_id,
                                        category_id, topic_id)
 
@@ -236,8 +258,33 @@ class VideoProcessor:
             await asyncio.sleep(ALBUM_SETTLE)
             album = await self._fetch_album(client, source_id, int(grouped_id),
                                             int(task["tg_msg_id"]))
-            if len(album) <= 1:
-                album = None
+            if album is None or len(album) < 2:
+                # FR-03: fetch failure or missing siblings — never silently
+                # downgrade to a per-item/single send (item loss).
+                why = ("album fetch failed"
+                       if album is None else
+                       f"album group {grouped_id} incomplete (siblings gone)")
+                queue.fail(int(task["id"]),
+                           error=why + "; single-send substitution refused "
+                                 "(FR-03)", permanent=False)
+                return "retry_wait"
+            # FR-03: an over-cap (>10) or partially-missing group is NEVER
+            # truncated and sent — that would deliver an incomplete album as
+            # if it were whole. Permanent dead_letter with diagnostics: no
+            # automatic retry can fix a corrupt group.
+            _missing = [int(m.id) for m in album
+                        if getattr(m, "media", None) is None]
+            if len(album) > 10 or _missing:
+                queue.fail(int(task["id"]),
+                           error=(f"album group {grouped_id} has "
+                                  f"{len(album)} items"
+                                  + (f", missing media in {len(_missing)}"
+                                     if _missing else "")
+                                  + "; Telegram allows at most 10 per media "
+                                    "group; refusing to send an incomplete "
+                                    "or over-cap album (FR-03)"),
+                           permanent=True)
+                return "failed"
         # PREVIEW == SEND (3.10.1): the caption for each destination is
         # rendered with the policy of the Topic that matched THAT destination
         # (topics.preview_caption == rules.apply_caption, the same function the
@@ -287,15 +334,10 @@ class VideoProcessor:
                 caption = caption[-_cap_limit:]
             try:
                 if album:
-                    media = [m.media for m in album if m.media is not None]
-                    # 3.13.0 T3.2: Telegram media groups hold at most 10
-                    # items (server-side cap); truncate defensively + log so
-                    # an impossible >10 group can never 502 the delivery.
-                    if len(media) > 10:
-                        log.warning("album grouped=%s has %d media items; "
-                                    "sending the first 10 (Telegram cap)",
-                                    grouped_id, len(media))
-                        media = media[:10]
+                    # FR-03: the album was validated above (complete group,
+                    # <=10 items, every item has media) — no filtering or
+                    # truncation here; media is sent exactly as captured.
+                    media = [m.media for m in album]
                     await self.sink.send_album(chat, media, caption=caption,
                                                reply_to=reply_to)
                 else:
@@ -433,13 +475,23 @@ class VideoProcessor:
                           category_id, topic_id) -> str:
         tid = int(task["id"])
         caption = self._caption(anchor, source_id, category_id)
-        media = [m.media for m in album if m.media is not None]
-        # 3.13.0 T3.2: defensive Telegram media-group cap (10) — see the
-        # Topics path for the rationale.
-        if len(media) > 10:
-            log.warning("album (msg %s) has %d media items; sending the "
-                        "first 10 (Telegram cap)", int(anchor.id), len(media))
-            media = media[:10]
+        # FR-03: NO silent truncation/filtering. An over-cap or partially
+        # missing group is a permanent dead_letter with diagnostics — an
+        # incomplete album is never presented as a whole delivery, and no
+        # automatic retry can repair a corrupt group.
+        _missing = [int(m.id) for m in album
+                    if getattr(m, "media", None) is None]
+        if len(album) > 10 or _missing:
+            queue.fail(tid,
+                       error=(f"album has {len(album)} items"
+                              + (f", missing media in {len(_missing)}"
+                                 if _missing else "")
+                              + "; Telegram allows at most 10 per media "
+                                "group; refusing an incomplete or over-cap "
+                                "album (FR-03)"),
+                       permanent=True)
+            return "failed"
+        media = [m.media for m in album]
         queue.start_delivery(tid)
         try:
             await self.sink.send_album(self.target_chat, media,
