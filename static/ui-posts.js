@@ -46,6 +46,21 @@
       body: body == null ? undefined : JSON.stringify(body),
       signal: ctrl ? ctrl.signal : opts.signal }).then(function (r) {
       if (timer) clearTimeout(timer);
+      // FR-10 (product-completion): MID-SESSION auth loss must be surfaced,
+      // not swallowed. 401 = initData expired; 403 = grant expired/revoked.
+      // WITHOUT this the app latched `authChecked` forever and every action
+      // then failed with a raw English error while the gate was never re-shown.
+      // Only access-related 403s trigger it — "owner only"/"not owner" are
+      // permission errors, not credential loss.
+      if ((r.status === 401 || r.status === 403) && !opts.noAuthGate) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          var d = (j && j.detail) || '';
+          if (r.status === 401 || /access expired|not granted/i.test(d)) {
+            _handleAuthLoss(r.status, d);
+          }
+          throw new Error(d || ('HTTP ' + r.status));
+        });
+      }
       return r.json().then(function (j) {
         if (!r.ok) throw new Error((j && j.detail) || ('HTTP ' + r.status));
         return j;
@@ -199,6 +214,24 @@
       if (el.getAttribute('data-thumb') === '1') loadThumb(post, pos, el);
       else loadMedia(post, pos, el);
     });
+  }
+  // FR-04 (product-completion): after a frame regeneration the cached blob is
+  // dropped (invalidateThumb) but the ALREADY RENDERED <img> elements keep the
+  // stale object URL forever. Re-run hydration for every visible thumbnail of
+  // this post so the operator really SEES the new frame, and refresh the open
+  // catalogs (card grids are rebuilt from fresh API data).
+  function rehydratePostThumbs(postId) {
+    document.querySelectorAll('.mreal[data-post="' + postId + '"][data-thumb="1"]').forEach(function (el) {
+      try { el.removeAttribute('src'); } catch (x) { /* noop */ }
+      el.style.display = 'none';
+      var ph = el.parentElement && el.parentElement.querySelector('.ph');
+      if (ph) ph.style.display = '';
+      loadThumb(postId, Number(el.getAttribute('data-pos') || 1), el);
+    });
+  }
+  function refreshPostCatalogs() {
+    try { if (state.sourceId) refreshPosts(); } catch (x) { /* noop */ }
+    try { if (allPostsTabActive()) loadAllPostsData(0, false); } catch (x) { /* noop */ }
   }
   function revokeMedia() {
     _mediaCache.forEach(function (e) { if (e.url) { try { URL.revokeObjectURL(e.url); } catch (x) { /* noop */ } } });
@@ -692,7 +725,7 @@
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };
       var back = sheet.querySelector('[data-act="back"]'); if (back) back.onclick = function () { closePreview(); navigateToSource(d.source && d.source.channel_id); };
-      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () { fr.disabled = true; fr.textContent = 'Генерация…'; api('/api/posts/' + d.id + '/regenerate-frame', 'POST').then(function (r) { invalidateThumb(d.id, 1); toast('Кадр обновлён'); openPreview(d.id); }).catch(function (e) { toast(e.message, 'error'); fr.disabled = false; fr.textContent = 'Новый кадр'; }); };
+      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () { fr.disabled = true; fr.textContent = 'Генерация…'; api('/api/posts/' + d.id + '/regenerate-frame', 'POST').then(function (r) { invalidateThumb(d.id, 1); toast('Кадр обновлён'); openPreview(d.id); rehydratePostThumbs(d.id); refreshPostCatalogs(); }).catch(function (e) { toast(e.message, 'error'); fr.disabled = false; fr.textContent = 'Новый кадр'; }); };
     }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });
   }
   function kindIcon(k) { return KIND_ICON[k] || '▪️'; }
@@ -936,19 +969,33 @@
       toast('Пересылка ' + state.selected.size + ' пост(ов)…');
       // forward each selected post to the destination via the API.
       var ids = Array.from(state.selected);
-      var done = 0, failed = 0;
+      var done = 0, failed = 0, unknown = [];
       (function next(i) {
         if (i >= ids.length) { byId('fwdGo').disabled = false; closeForward(); state.selected = new Set();
           if (state.sourceId) refreshPosts();
           if (allPostsTabActive()) loadAllPostsData(0, false);
-          toast(failed ? 'Готово: ' + (ids.length - failed) + ' ок, ' + failed + ' ошиб.' : 'Переслано ' + ids.length);
+          // HONEST per-post outcome (FR-08): the server answers 200 with
+          // {ok:false, status:'delivery_unknown'} when Telegram may have
+          // accepted the send — that is NOT success and must never be
+          // counted in «Переслано N».
+          if (unknown.length) {
+            toast('Переслано ' + done + '; ' + unknown.length +
+              ' — доставка не подтверждена, проверьте в Telegram', 'error');
+          } else if (failed) {
+            toast('Готово: ' + done + ' ок, ' + failed + ' ошиб.', failed ? 'error' : '');
+          } else {
+            toast('Переслано ' + done);
+          }
           return; }
         var mode = byId('fwdUseCaption').checked ? 'custom' : 'original';
         var payload = { post_id: ids[i], dest_channel: destId, mode: mode };
         if (isTopic) payload.dest_topic = destId; // server resolves chat/forum
         if (allowDup) payload.allow_duplicate = true;
         api('/api/forward-post', 'POST', payload)
-          .then(function () { done++; }).catch(function (e) { failed++; console.warn('forward', e.message); })
+          .then(function (r) {
+            if (r && r.ok === false) { unknown.push(ids[i]); console.warn('forward unknown', r.status); }
+            else { done++; }
+          }).catch(function (e) { failed++; console.warn('forward', e.message); })
           .then(function () { next(i + 1); });
       })(0);
     };
@@ -1277,7 +1324,7 @@
   }
   function checkAuth() {
     if (authChecked) return Promise.resolve(true);
-    return api('/api/auth/status').then(function (st) {
+    return api('/api/auth/status', 'GET', null, { noAuthGate: true }).then(function (st) {
       authChecked = true;
       setAccessTabVisible(!!st.is_owner);
       // Open mode (gate off, no password): nothing to gate, just open.
@@ -1300,7 +1347,35 @@
       }
       showAuthScreen(st.locked, st.lockout_remaining);
       return false;
-    }).catch(function (e) { authChecked = true; return true; /* no auth wired -> open */ });
+    }).catch(function (e) {
+      // NOTE: do NOT latch authChecked on a failed status probe — the next
+      // action re-checks instead of permanently assuming "open". The UI still
+      // opens (the SERVER enforces the gate on every request either way).
+      return true; /* no auth wired / probe failed -> open, server enforces */
+    });
+  }
+  // FR-10 (product-completion): mid-session re-auth prompt. Debounced so a
+  // burst of 401/403 responses shows the gate exactly once.
+  var _authLossPrompted = false;
+  function _handleAuthLoss(status, detail) {
+    if (_authLossPrompted) return;
+    _authLossPrompted = true;
+    setTimeout(function () { _authLossPrompted = false; }, 5000);
+    authChecked = false;
+    var msg = status === 401
+      ? 'Сессия Telegram истекла. Откройте Mini App заново из чата с ботом.'
+      : 'Доступ истёк или отозван. Введите пароль для повторного входа.';
+    try {
+      if (status === 401) {
+        var nm = byId('noticeMsg');
+        if (nm) { nm.textContent = msg; _showAuthForm('noticeForm'); return; }
+      } else {
+        showAuthScreen(false, 0);
+        var ae = byId('authErr'); if (ae) ae.textContent = msg;
+        return;
+      }
+    } catch (x) { /* fall through to toast */ }
+    try { toast(msg, 'error'); } catch (y) { /* noop */ }
   }
   function showAuthScreen(locked, remaining) {
     _showAuthForm('verifyForm');
