@@ -580,11 +580,19 @@
   // -- post menu (simple action sheet) ---------------------------------------
   function openPostMenu(postId, anchor) {
     var existing = byId('pmenuSheet'); if (existing) existing.remove();
+    // resolve the post from EITHER catalog list (per-source modal or the
+    // global «Все посты» tab) so the kind-conditional actions work everywhere.
     var p = state.posts.find(function (x) { return x.id === postId; });
+    if (!p && state.allPosts) {
+      p = state.allPosts.find(function (x) { return x.id === postId; });
+    }
     var sheet = el(
       '<div id="pmenuSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:220;width:calc(100% - 28px);max-width:300px;max-height:none;padding:6px">' +
       '  <button type="button" class="btn" data-act="preview" style="width:100%;margin:3px 0">Просмотр</button>' +
       '  <button type="button" class="btn" data-act="edit" style="width:100%;margin:3px 0">Редактировать описание</button>' +
+      (p && p.kind === 'video'
+        ? '  <button type="button" class="btn" data-act="frame" style="width:100%;margin:3px 0" title="Сгенерировать новый случайный кадр для видео">Новый кадр</button>'
+        : '') +
       '  <button type="button" class="btn" data-act="send" style="width:100%;margin:3px 0">Переслать</button>' +
       '  <button type="button" class="btn" data-act="open" style="width:100%;margin:3px 0">Открыть в Telegram</button>' +
       '  <button type="button" class="btn" data-act="delete" style="width:100%;margin:3px 0;background:var(--dest);color:#fff">Удалить</button>' +
@@ -596,6 +604,25 @@
       sheet.remove();
       if (act === 'preview') openPreview(postId);
       else if (act === 'edit') openEditor(postId);
+      else if (act === 'frame') {
+        // FR-04 (product-completion): the regen action is reachable straight
+        // from the card menu (not only inside the preview); the visible card
+        // image really updates (rehydrate + catalog refresh).
+        var fb = b; fb.disabled = true; fb.textContent = 'Генерация…';
+        api('/api/posts/' + postId + '/regenerate-frame', 'POST')
+          .then(function () {
+            toast('Кадр обновлён');
+            invalidateThumb(postId, 1);
+            rehydratePostThumbs(postId);
+            refreshCatalog();
+          })
+          .catch(function (e) {
+            var why = (typeof explainError === 'function') ? explainError(e.message) : e.message;
+            toast(e.message === 'busy' ? 'Кадр уже генерируется — подождите'
+              : 'Не удалось создать кадр: ' + why, 'error');
+            fb.disabled = false; fb.textContent = 'Новый кадр';
+          });
+      }
       else if (act === 'send') { state.selected = new Set([postId]); openForward(); }
       else if (act === 'open') { api('/api/posts/' + postId).then(function (d) { if (d.link && d.link.url) window.open(d.link.url, '_blank'); else toast('Ссылка недоступна', 'error'); }); }
       else if (act === 'delete') {
