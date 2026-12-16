@@ -15,7 +15,13 @@
 | browser E2E run1 | 16.12.2026 01:32 MSK (mtime `qa-artifacts/3143_browser_e2e_run1.json`) |
 | browser E2E run2 | 16.12.2026 01:38 MSK (mtime `qa-artifacts/3143_browser_e2e_run2.json`) |
 | CI (GitHub Actions), до closeout'а | 16.12.2026 00:53 / 01:12 / 01:26 **UTC** (runs 49687665906 / 49690650680 / 49692766508; все — failure на Ruff) |
-| CI (GitHub Actions), GREEN после closeout'а | 16.12.2026 02:11 / 02:16 **UTC** (runs 49699300359 на `04656de` + 49699992129 на `050d4aa`, оба success; backend pytest: 648 `.` + 4 `s` — детали и причины skips в `ci-closeout.md` §5; это Linux-CI-результат, НЕ смешивать с Windows 650/2skip) |
+| CI (GitHub Actions), GREEN после closeout'а | 16.12.2026 02:11 / 02:16 / 10:21–10:25 **UTC** (runs 49699300359 на `04656de`, 49699992129 на `050d4aa`, 49774028126 на `711afac` — все success; backend pytest РЕАЛЬНО запущен: 648 `.` + 4 `s`, 0 F/E — детали и причины skips в `ci-closeout.md` §5) |
+
+Платформенные результаты CI НЕ смешиваются: GitHub Linux CI = **648 passed
++ 4 skipped** (причины skips не установлены по quiet CI logs); Windows
+локально = **650 passed + 2 skipped** (оба — POSIX-only signal handlers);
+Docker bare-deps (pytest 9.2.0) = **652 passed / 0 skipped**. Каждый
+результат принадлежит своей среде.
 | прод-зонд TTFB | 16.12.2026 03:50–03:51 MSK (mtime `qa-artifacts/3143_prod_probe.json` + journal `03:50:59…03:51:23`) |
 | деплой 3.14.3 | 16.12.2026 03:55 MSK (journal restart `03:55:10`, startup complete `03:55:40`) |
 

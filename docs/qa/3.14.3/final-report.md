@@ -12,12 +12,17 @@
 | `test_fix_commit` | `37c183f` | workflow E2E album-check (docs/тесты, не runtime) |
 | `documentation_commit` | `c93b38a` | final+deployment отчёты |
 | `ci_fix_commit` | `d47ca58` | 7 Ruff-фиксов + 6 closeout-тестов + requirements.txt комментарий (единственный коммит closeout'а, затрагивающий runtime-ФАЙЛЫ — но поведение не меняет) |
-| `ci_docs_commits` | `04656de`, `050d4aa` | ci-closeout.md и согласующие docs-правки |
-| `main_head_commit` | **`050d4aa7b18ee7446c9617752e6821c19d3867cc`** — последний CI-проверенный коммит (run 49699992129, success); этот docs-only коммит-корректировка лежит поверх и его SHA — в финальном отчёте closeout'а | main ≠ prod после docs/тестовых/CI-фикс коммитов |
+| `ci_docs_commits` | `04656de`, `050d4aa`, `711afac` | ci-closeout.md и согласующие docs-правки |
+| `last_ci_verified_head` | **`711afac16a104ab384cefb69809095c7ea5deca0`** — последний CI-проверенный HEAD ПЕРЕД этим документальным исправлением (run 49774028126, success, 10:21–10:25 UTC); SHA следующего docs-only коммита — в финальном отчёте | docs-only коммиты лежат поверх кодового baseline |
 
-Production НЕ находится на `c93b38a`/`37c183f`/`050d4aa` — это
-docs/test/CI-коммиты; на сервере развёрнут `16e2579`. CI/docs-коммиты не
-деплоились и не создают деплой-событий.
+Три разных слоя (не смешивать):
+- **последний подтверждённый кодовый baseline**: `16e2579` (= production);
+  `d47ca58` — единственный позднейший commit, затрагивающий runtime-файлы
+  (без изменения поведения);
+- **docs-only коммиты**: `04656de`, `050d4aa`, `711afac` (+ этот);
+- **production SHA**: `16e2579` — на сервере НЕ на `c93b38a`/`37c183f`/
+  `050d4aa`/`711afac`; CI/docs-коммиты не деплоились и не создают
+  деплой-событий.
 
 Прод: развёрнут `16e2579`, служба active, healthz ok, telegram_connected=true.
 Статус релиза: **DEPLOYED — ACCEPTANCE PENDING** (полный post-deploy workflow
@@ -81,16 +86,19 @@ iter_created/first_await_start/first_telegram_chunk/first_yield/asgi_send)
 |---|---|---|---|
 | pytest Windows (релиз) | Windows py3.12 | 644 passed, 2 skipped | 0 |
 | pytest Windows (после closeout-фиксов) | Windows py3.12 | 650 passed, 2 skipped | 0 |
-| **GitHub CI backend (run 49699300359 на `04656de`)** | Linux runner, pytest 8.x | **648 passed + 4 skipped** (прогресс-маркеры; причины skips: not established from quiet CI log) | 0 |
+| **GitHub CI backend (run 49699300359 на `04656de`)** | Linux runner, pytest 8.x | **648 passed + 4 skipped** (прогресс-маркеры; причины skips: не установлены по quiet CI logs) | 0 |
 | **GitHub CI backend (run 49699992129 на `050d4aa`)** | Linux runner, pytest 8.x | **648 passed + 4 skipped** | 0 |
+| **GitHub CI backend (run 49774028126 на `711afac`)** | Linux runner, pytest 8.x | **648 passed + 4 skipped, 0 failures** | 0 |
 | pytest Linux Docker (bare deps, pytest 9.2.0) | Linux контейнер | 652 passed, 0 skipped | 0 |
 | node frontend | — | 48/48 | 0 |
 | password security | — | 66 | 0 |
 | streaming | — | 76 | 0 |
 | browser E2E ×2 (FakeClient) | Windows/Chromium | 41/41 ×2 | 0 |
 
-Детали и наблюдение про flaky Docker-прогон с requirements-dev —
-`ci-closeout.md` §4–§5.
+Детали и наблюдение `SINGLE FAILURE OBSERVED — ROOT CAUSE /
+REPRODUCIBILITY UNKNOWN` (единичный Docker-прогон с requirements-dev) —
+`ci-closeout.md` §4–§5; НЕ назван flaky/race, причина и воспроизводимость
+не установлены.
 
 ## 6. Прод
 

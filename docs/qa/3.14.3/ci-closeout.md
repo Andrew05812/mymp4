@@ -78,14 +78,16 @@ test_telegram_resilience_20261212.py:180 — воспроизведено `pytes
 Linux Docker (bare deps) = 0 skip (сигнальные тесты исполняются, ffmpeg в
 образе есть).
 
-> **Наблюдение (вне scope docs-only задачи, зафиксировано честно):**
-> локальный Docker-прогон с requirements-dev (pytest 8.x) дал 1 failed —
-> `sqlite3.InterfaceError` в `password_auth.is_allowed` при вызове из
-> thread-pool (`miniapp_bot._verify` через concurrent.futures). CI с тем же
-> requirements-dev прошёл оба run'а; Windows и bare-deps Docker проходили
-> многократно → похоже на окружение/тайминг-чувствительный race, но не
-> диагностировано. Оставлено как открытый пункт для отдельной задачи
-> (детерминированное воспроизведение → фикс по usual протоколу).
+> **Наблюдение — `SINGLE FAILURE OBSERVED — ROOT CAUSE / REPRODUCIBILITY
+> UNKNOWN`** (вне scope docs-only задачи; строго по имеющимся фактам):
+> один локальный Linux Docker-прогон с requirements-dev (pytest 8.x) дал
+> 1 failed — `sqlite3.InterfaceError` в `password_auth.is_allowed` при
+> вызове из thread-pool (`miniapp_bot._verify` через concurrent.futures).
+> Факты: GitHub CI с аналогичным requirements-dev прошёл; Windows и
+> Docker + pytest 9.2.0 прошли. Причина НЕ установлена; воспроизводимость
+> НЕ установлена. Это НЕ назвается подтверждённым flaky-тестом и НЕ
+> доказанным race condition. Runtime-код в рамках этой задачи не
+> изменялся; наблюдение сохранено для отдельной технической задачи.
 
 FR-01…FR-11,
 схема SQLite (v13), политика Argon2id, стриминг, queue delivery, albums,
@@ -100,21 +102,30 @@ processor.py — только форма; requirements.txt — коммента�
 |---|---|---|---|---|---|
 | [49699300359](https://github.com/Andrew05812/mymp4/actions/runs/49699300359) | `04656de5eab6f7b482074467daec1e55c098b75c` | **SUCCESS** («All checks passed!», 02:11:53 UTC) | **реально запущен** (не skipped): 652 маркера = **648 `.` + 4 `s`, 0 F/E**; шаг exit 0 | **success** (23/23 + 20/20) | **success** |
 | [49699992129](https://github.com/Andrew05812/mymp4/actions/runs/49699992129) | `050d4aa7b18ee7446c9617752e6821c19d3867cc` | **SUCCESS** | **реально запущен**: те же 652 маркера = **648 `.` + 4 `s`, 0 F/E** | **success** | **success** |
+| [49774028126](https://github.com/Andrew05812/mymp4/actions/runs/49774028126) | `711afac16a104ab384cefb69809095c7ea5deca0` | **SUCCESS** | **реально запущен, exit 0**: 648 passed + 4 skipped, 0 failures (648 `.` + 4 `s`, 0 F/E) | **SUCCESS** | **SUCCESS** (push, 16.12.2026 10:21:55–10:25:01 UTC) |
+
+Хронология всех трёх успешных запусков (все — ветка main, event push):
+`04656de` 02:11 UTC → `050d4aa` 02:16 UTC → `711afac` 10:21 UTC. Каждый
+запуск: Ruff SUCCESS → backend pytest РЕАЛЬНО запущен (648+4s) → frontend
+SUCCESS → workflow SUCCESS.
 
 > Корректировка этой редакции: ранее здесь стояло «652 = 650 passed +
 > 2 skipped (совпадает с локальным прогоном)» — это НЕВЕРНО для CI.
-> Фактические прогресс-маркеры обоих CI-run'ов: 648 passed + **4 skipped**.
-> «650/2skip» — результат ЛОКАЛЬНОЙ Windows-среды и в CI не записывается.
+> Фактические прогресс-маркеры ВСЕХ трёх CI-run'ов: 648 passed +
+> **4 skipped**. «650/2skip» — результат ЛОКАЛЬНОЙ Windows-среды и в CI
+> не записывается.
 
-**Причины 4 CI-пропусков:** `4 skipped, reasons not established from quiet
-CI log` — workflow выполняет `pytest tests/ -q` БЕЗ `-r` флага, поэтому
+**Причины 4 CI-пропусков:** `4 skipped, причины не установлены по
+доступным quiet CI logs. Не установлено, какие именно тесты пропущены и
+почему.` — workflow выполняет `pytest tests/ -q` БЕЗ `-r` флага, поэтому
 секция short-test-summary (с причинами) в логе отсутствует; итоговая
 сводка-строка в выгруженный лог не попала (обрыв на warnings summary).
 Попытки воспроизведения НЕ сошлись: Linux Docker + pytest 9.2.0 → 652
 passed / 0 skipped; Linux Docker + requirements-dev (pytest 8.x) → 0
-skipped (но 1 flaky failed — см. наблюдение в §4). На Windows Known-skips
-= 2 (POSIX-only signal handlers). Итог: 4-й пропуск — окружение-specific
-GitHub runner'а; не диагностирован, задокументирован как есть.
+skipped (но 1 single failure — см. наблюдение в §4). **Факт Windows-прогонов
+оставлен отдельно и НЕ переносится на GitHub Linux CI:** в Windows
+известны 2 skip'а (POSIX-only signal handlers) — они исполняются на Linux,
+к 4 CI-пропускам отношения не имеют.
 
 Этот docs-only коммит создаёт следующий прогон на обновлённом main — его
 статус подтверждён в финальном отчёте (изменения docs-only, на результат
