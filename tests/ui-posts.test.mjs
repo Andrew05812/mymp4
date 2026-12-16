@@ -77,3 +77,16 @@ test('FR-09 (product-completion): full preview — no hidden cap, errors visible
   assert.match(src, /fwdEntries\.map\(function \(e\) \{ return e\.id; \}\)/,
     'send uses the previewed id snapshot');
 });
+
+test('FR-06 (product-completion): preview shows the server-derived route plan, separate from history', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /loadRoutePlan/, 'route plan loader exists');
+  assert.match(src, /\/api\/topics\/route-preview/, 'uses the REAL backend routing engine');
+  assert.match(src, /post-route-plan/, 'planned route block has a testid');
+  // planned route and delivery history are SEPARATE blocks:
+  assert.ok(src.indexOf('post-route-plan') < src.indexOf('post-forward-history'),
+    'route plan renders above the delivery history');
+  assert.match(src, /Маршрут не определён/, 'undetermined route is honest');
+  assert.match(src, /Не подходит под фильтры/, 'incompatibility is explicit');
+});

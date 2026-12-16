@@ -974,7 +974,35 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         return {"post_id": post.id, "routing_mode": database.get_routing_mode(),
                 "route": route,
                 "destinations": topics_mod.allowed_destinations(route),
-                "topic_names": names, "captions": captions}
+                "topic_names": names, "captions": captions,
+                # FR-06 (product-completion): the LEGACY route too — the
+                # single target chat plus the SAME evaluate() verdict the
+                # auto-send path will reach, so the preview never invents a
+                # route it cannot verify.
+                "target_chat": target_chat,
+                "legacy": _legacy_route_preview(post, cat, media_type)}
+
+    def _legacy_route_preview(post, cat, media_type):
+        """FR-06: legacy-mode destination + compatibility via the real rules.
+        Never raises: on any infrastructure gap the verdict is honestly
+        UNKNOWN rather than fabricated."""
+        out = {"target_chat": target_chat, "allowed": None, "reason": None}
+        if rule_resolver is None:
+            out["reason"] = "проверка совместимости недоступна (правила не инициализированы)"
+            return out
+        try:
+            cfg = rule_resolver.effective(post.source_id, cat)
+            it0 = (post.items or [{}])[0] if post.items else {}
+            meta = {"duration": None, "size": it0.get("file_size"),
+                    "width": None, "height": None,
+                    "file_name": it0.get("file_name"), "mime": None}
+            allowed, reason = rulesmod.evaluate(
+                cfg, media_type or "other", meta, post.caption or "")
+            out["allowed"] = bool(allowed)
+            out["reason"] = reason
+        except Exception:
+            out["reason"] = "проверка совместимости не выполнена (внутренняя ошибка)"
+        return out
 
     # -- monitoring -------------------------------------------------------
     @app.get("/api/monitoring", dependencies=[Depends(auth_dep)])

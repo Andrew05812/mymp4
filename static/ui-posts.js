@@ -714,6 +714,7 @@
         '<div class="pmedia">' + media + '</div>' +
         '<div class="pcaption">' + cap + '</div>' +
         '<div class="prow"><span>' + esc(fmtDate(d.ts)) + '</span><span>№' + d.origin_msg_id + '</span>' + links + '</div>' +
+        '<div class="proute" data-testid="post-route-plan"><span class="hint">Предполагаемое назначение: загрузка…</span></div>' +
         '<div class="pfwd" data-testid="post-forward-history"><span class="hint">История ручных отправок: загрузка…</span></div>' +
         '<div class="pactions">' +
         '  <button type="button" class="btn" data-act="edit">Описание</button>' +
@@ -724,6 +725,11 @@
       byId('previewModal').classList.add('open');
       hydrateMedia(sheet);
       mountVideoPlayers(sheet);
+      // FR-06 (product-completion): «Предполагаемое назначение» — the PLANNED
+      // route from the REAL backend routing engine (route_topics/rules.evaluate
+      // — the same logic the auto-send uses), kept strictly separate from the
+      // actual delivery history below it.
+      loadRoutePlan(sheet, d.id);
       // 3.13.0 T8.3: manual-forward delivery history (who/when, with an
       // honest note for unknown deliveries) — same ledger the forward dialog
       // pre-checks, so the operator sees the full picture in the preview.
@@ -756,6 +762,57 @@
     }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });
   }
   function kindIcon(k) { return KIND_ICON[k] || '▪️'; }
+
+  // FR-06 (product-completion): planned-destination block inside the post
+  // preview. Uses ONLY the server's routing verdict (POST
+  // /api/topics/route-preview — route_topics + rules.evaluate, the same
+  // engine as the send path); the client never re-derives a route.
+  function loadRoutePlan(sheet, postId) {
+    var el = sheet.querySelector('.proute');
+    if (!el) return;
+    api('/api/topics/route-preview', 'POST', { post_id: postId }).then(function (r) {
+      if (!sheet.querySelector('.proute')) return;
+      var html = '<b style="font-size:13px">Предполагаемое назначение</b>';
+      if (r.routing_mode === 'topics') {
+        var route = (r.route || []).filter(function (x) { return x.reason == null; });
+        var rejected = (r.route || []).filter(function (x) { return x.reason != null; });
+        if (!route.length && !rejected.length) {
+          html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-undetermined">Маршрут не определён: включённых Topics нет.</div>';
+        } else if (!route.length) {
+          html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-incompatible">Не подходит под фильтры: ни один Topic не принимает этот пост.</div>';
+        } else {
+          html += route.map(function (x) {
+            var tname = (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
+            var where = x.chat_id != null
+              ? 'чат ' + x.chat_id + (x.topic_forum_id != null ? ' · топик ' + x.topic_forum_id : '')
+              : 'целевой канал';
+            return '<div style="font-size:13px">✓ ' + esc(tname) + ' · ' + esc(where) + '</div>';
+          }).join('');
+        }
+        rejected.forEach(function (x) {
+          var tname = (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
+          html += '<div class="hint" style="font-size:12px">✕ ' + esc(tname) + ': ' + esc(x.reason) + '</div>';
+        });
+      } else {
+        var tgt = r.legacy || {};
+        html += '<div style="font-size:13px">Режим legacy · целевой канал: ' +
+          (tgt.target_chat != null ? esc(String(tgt.target_chat)) : 'не определён') + '</div>';
+        if (tgt.allowed === true) {
+          html += '<div style="font-size:13px">✓ совместим с правилами</div>';
+        } else if (tgt.allowed === false) {
+          html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-incompatible">Не подходит под фильтры: ' + esc(tgt.reason || 'причина не указана') + '</div>';
+        } else {
+          html += '<div class="hint" style="font-size:12px">Маршрут не определён: ' + esc(tgt.reason || 'совместимость неизвестна') + '</div>';
+        }
+      }
+      html += '<div class="hint" style="font-size:11px;margin-top:4px">Планируемый маршрут; фактические доставки — ниже. Найденный маршрут НЕ означает успешную доставку.</div>';
+      el.innerHTML = html;
+    }).catch(function (e) {
+      if (!sheet.querySelector('.proute')) return;
+      el.innerHTML = '<b style="font-size:13px">Предполагаемое назначение</b>' +
+        '<div class="hint" style="font-size:12px">Маршрут не определён: не удалось получить данные (' + esc(e.message) + ')</div>';
+    });
+  }
   function fmtBytes(n) { if (!n) return ''; if (n < 1024) return n + ' Б';
     if (n < 1048576) return (n / 1024).toFixed(1) + ' КБ';
     if (n < 1073741824) return (n / 1048576).toFixed(1) + ' МБ';

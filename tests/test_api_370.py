@@ -1044,3 +1044,40 @@ def test_caption_preview_404(env):
     r = c.post("/api/posts/999999/caption-preview",
                json={"caption": "x", "mode": "replace"}, headers=H())
     assert r.status_code == 404
+
+
+def test_route_preview_legacy_and_topics_verdicts(env):
+    """FR-06 (product-completion): the route-preview endpoint reports the
+    PLANNED route through the real engine for BOTH modes — legacy (target
+    chat + rules.evaluate verdict) and topics (matching Topics + rejected
+    reasons). The client never derives a route itself."""
+    c = env["client"]
+    p = _seed_post(env, kind="video")
+    # legacy (default): target chat + compatibility verdict
+    r = c.post("/api/topics/route-preview", json={"post_id": p.id}, headers=H())
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["routing_mode"] == "legacy"
+    assert d["target_chat"] is None  # build_app default; honest "не определён"
+    leg = d["legacy"]
+    assert leg["allowed"] is True and leg["reason"] is None  # default rules allow video
+    # topics mode: one matching topic + one rejected by type filter
+    env["db"].set_routing_mode("topics")
+    t1 = env["db"].insert_topic(name="Vid", chat_id=-200, forum_topic_id=5,
+                                policy={"allow_video": True})
+    t2 = env["db"].insert_topic(name="NoVid", chat_id=-300, forum_topic_id=6,
+                                policy={"allow_video": False})
+    r2 = c.post("/api/topics/route-preview", json={"post_id": p.id}, headers=H())
+    d2 = r2.json()
+    assert d2["routing_mode"] == "topics"
+    allowed = [x for x in d2["route"] if x["reason"] is None]
+    rejected = [x for x in d2["route"] if x["reason"] is not None]
+    assert [x["topic_id"] for x in allowed] == [t1]
+    assert len(rejected) == 1 and rejected[0]["topic_id"] == t2
+    assert d2["topic_names"][str(t1)] == "Vid"
+    # disable the matching topic -> NO route, honestly reported
+    env["db"].update_topic(t1, enabled=False)
+    d3 = c.post("/api/topics/route-preview", json={"post_id": p.id},
+                headers=H()).json()
+    allowed3 = [x for x in d3["route"] if x["reason"] is None]
+    assert allowed3 == []  # route undefined — UI must say so
