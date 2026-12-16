@@ -32,12 +32,32 @@
 - FR-04 `364bd93`: «Новый кадр» в меню карточки.
 - FR-03/FR-11 `9d8547d`: честные 409 вместо усечения альбомов; readable_accounts.
 
+## Этап 6.5 — финальный correctness-pass перед мерджем (DONE, 17.12.2026)
+- FR-03 P0 `46bcd03`: ноль тихих потерь элементов альбома на ВСЕХ путях
+  (capture без усечения + журнал `album_overflow`; `_fetch_album` → None при
+  сбое = отказ вместо подмены; >10/missing-media = permanent dead-letter).
+  Новый `tests/test_fr03_album_integrity.py` (21 тест); контракт in
+  test_capture/test_multiaccount_3130 переписан под без-потерь модель.
+- FR-09 `a6a8301`: предпросмотр каждого выбранного поста (убран cap
+  `slice(0,50)` и глотание ошибок; батчи, generation-guard, per-post
+  retry/drop, блокировка отправки до полного предпросмотра, снимок id).
+  UI-фикс `95026d7`: список назначений был реально пуст (`window.S` не
+  существовал → `window.tgvState`).
+- FR-06 `bd0d40a`: «Предполагаемое назначение» в превью через реальный
+  backend-движок (`route_topics` + тот же `rules.evaluate`); отдельный
+  тест route-preview (legacy + topics вердикты).
+- Новый browser E2E `tests/e2e/e2e_fr_completion.py` (15 проверок ×2,
+  15/15 ok=true); fixture_app доведён до паритета с продом (intake_store,
+  send_file kwargs). Полный регресс: pytest 695 ×2 платформы EXIT=0,
+  node 54/54, ruff чисто, `e2e_3141` 41/41 повторный.
+
 ## Этап 7 — сквозная проверка (DONE)
-- Полный pytest (Windows): EXIT=0, 673 теста собрано (671 pass + 2 skip).
+- Полный pytest (Windows): EXIT=0 (до pass: 673; после: 695 собрано, 693 pass + 2 skip).
 - Полный pytest (Docker/Linux `mp4linux-base`): EXIT=0.
-- Node-тесты фронтенда: 52/52.
-- Browser E2E `tests/e2e/e2e_3141_reliability.py` на fixture-сервере: 41/41 ×2,
-  ok=true, EXIT=0 (реальные Chromium-прогоны на реальном fixture-приложении).
+- Node-тесты фронтенда: 52/52 (после pass: 54/54).
+- Browser E2E `tests/e2e/e2e_3141_reliability.py` на fixture-сервере: 41/41 ×2
+  + повторный после pass 41/41, ok=true, EXIT=0; новый `e2e_fr_completion.py`
+  15/15 ×2 (FR-03/06/09 через реальный UI).
 - `ruff check app/ app.py` — чисто.
 
 ## Этап 8 — документация и публикация (DONE)

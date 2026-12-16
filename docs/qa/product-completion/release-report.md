@@ -1,40 +1,50 @@
 # Release report — MYMP4 3.15.0 (ветка feat/product-completion, НЕ развёрнута)
 
-Дата: 20.12.2026. Prod: 3.14.3 @16e2579 (неизменён). Версия ветки поднята до
+Дата: 16.12.2026, актуализировано 17.12.2026 (финальный correctness-pass).
+Prod: 3.14.3 @16e2579 (неизменён). Версия ветки поднята до
 3.15.0 (аддитивные фичи + schema v14/v15). Деплой — только после явного
 одобрения владельца.
 
-## Состав релиза (коммиты `df517f8`…`9d8547d`)
+## Состав релиза (коммиты `df517f8`…`a9d965c`)
 
 - P1: status-guard `verify_and_retry` (класс дублей); журнал ошибок приёма
   (schema v14); три бага честности UI.
-- FR-03: никаких молчаливых усечений альбомов (409 с деталями).
+- FR-03: ноль тихих потерь элементов альбома на всех путях — capture держит
+  группу целиком + журнал `album_overflow`; auto-send аномальную группу
+  отклоняет (dead-letter), ручная — 409 с деталями; `[:10]` и молчаливые
+  подмены удалены из обоих путей отправки.
 - FR-04: «Новый кадр» в меню карточки + реальное обновление кадра в UI.
 - FR-05: лимиты 1024/4096 kind-aware + серверный caption-preview + режимы.
+- FR-06: блок «Предполагаемое назначение» в превью — реальный движок
+  маршрутизации (topics ✓/✕ с причинами, legacy-канал + совместимость),
+  отдельно от истории доставок + пауза видео по backdrop.
 - FR-08: тип `link`, ext/MIME-фильтры, keyword_mode для exclude (schema v15).
-- FR-09: предпросмотр всех выбранных постов + per-post результаты отправки.
+- FR-09: предпросмотр КАЖДОГО выбранного поста (без cap 50, с per-post
+  ошибкой/ретраем, отправка заблокирована до полного предпросмотра,
+  отправляется снимок просмотренных id) + per-post результаты; исправлен
+  реально пустой список назначений (`window.S` → `window.tgvState`).
 - FR-01: ссылки на источник в истории/очереди/журнале; честная навигация.
-- FR-06: пауза видео по backdrop-клику.
 - FR-11: `readable_accounts` в каталоге (бейдж «👤 ×N»).
 
-## Проверки
+## Проверки (финальный correctness-pass, HEAD `a9d965c`)
 
-- pytest Windows: EXIT=0 (673 теста, 671 pass + 2 skip).
+- pytest Windows: EXIT=0 (695 собрано: 693 pass + 2 skip, skip = POSIX-only).
 - pytest Docker/Linux: EXIT=0.
-- node: 52/52. ruff `app/ app.py`: чисто.
-- Browser E2E (fixture, Chromium): 41/41 ×2, ok=true.
+- node: 54/54. ruff `app/ app.py`: All checks passed.
+- Browser E2E (fixture, Chromium): `e2e_3141` 41/41 ×2 + повторный 41/41 после
+  изменений; новый `e2e_fr_completion` 15/15 ×2 (FR-03/06/09 через реальный UI).
 
 ## Треки статусов (честно)
 
 | Трек | Статус |
 |---|---|
-| IMPLEMENTATION | DONE (кроме FR-06 destination-field: PARTIAL/LIMITATION) |
-| AUTOMATED_TESTS | DONE (673 pytest ×2 платформы + 52 node) |
-| E2E_ACCEPTANCE | PASS (fixture-браузер ×2) / NOT_TESTED (prod, real TG, Android) |
+| IMPLEMENTATION | DONE (FR-06 и FR-09 закрыты в final-pass; остаток — только BLOCKED_OWNER/прод-треки) |
+| AUTOMATED_TESTS | DONE (695 pytest ×2 платформы + 54 node) |
+| E2E_ACCEPTANCE | PASS (fixture-браузер: 41/41 ×3 и 15/15 ×2) / NOT_TESTED (prod, real TG, Android) |
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
-| CI | **GREEN** — PR #2 run 49880745426 (HEAD `0f9cd77`+): backend success (ruff чисто + pytest дошёл до 100% с exit 0), frontend success |
+| CI | CI-прогон на финальном HEAD ветки — см. раздел «GitHub» ниже (обновляется после push) |
 
 ## План деплоя (по одобрению владельца)
 
