@@ -34,7 +34,7 @@
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
-| CI | Ожидание — проверяется на финальном HEAD после push документации |
+| CI | **GREEN** — PR #2 run 49880745426 (HEAD `0f9cd77`+): backend success (ruff чисто + pytest дошёл до 100% с exit 0), frontend success |
 
 ## План деплоя (по одобрению владельца)
 
