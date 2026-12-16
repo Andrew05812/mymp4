@@ -17,6 +17,7 @@ unit-testable with fake message objects.
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -142,6 +143,37 @@ def extract_media(message: Any) -> tuple[str | None, str | None, int | None]:
     return file_id, file_name, file_size
 
 
+def _media_meta(message) -> dict:
+    from .rules import media_meta
+    return media_meta(message)
+
+
+def _meta_blob(anchor, items=None) -> str:
+    """FR-06: the REAL capture-time metadata as JSON. ``anchor`` is the message
+    the send path routes on; ``items`` (albums only) records EVERY element's
+    metadata so the route preview can honestly check each one."""
+    from .rules import media_meta
+    blob = {"anchor": media_meta(anchor),
+            "items": [dict(media_meta(m),
+                           msg_id=int(getattr(m, "id", 0) or 0))
+                      for m in (items if items is not None else [anchor])]}
+    return json.dumps(blob, ensure_ascii=False)
+
+
+def _parse_meta(r) -> dict | None:
+    try:
+        raw = r["meta_json"]  # KeyError/IndexError on pre-v16 shapes
+    except Exception:
+        raw = None
+    if not raw:
+        return None
+    try:
+        blob = json.loads(raw)
+        return blob if isinstance(blob, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass
 class Post:
     id: int
@@ -166,6 +198,11 @@ class Post:
     # The capture-time original caption — preserved across edits so the
     # editor's "Оригинал" always restores the real original text.
     caption_original: str | None = None
+    # FR-06 (data-integrity pass): REAL capture-time media metadata
+    # (rules.media_meta shape) so the route preview and parity checks use the
+    # SAME metadata the send path saw. None for rows captured before schema
+    # v16 -> honest "unknown" verdicts, never a presumed-compatible pass.
+    meta: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -204,13 +241,13 @@ class PostStore:
             """INSERT OR IGNORE INTO posts
                (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
                 kind, media_type, caption, caption_mode, frame_source, ts,
-                caption_l, file_names_l, caption_original)
-               VALUES (?,?,?,?,?,?,?,?,'keep','none',?,?,?,?)
+                caption_l, file_names_l, caption_original, meta_json)
+               VALUES (?,?,?,?,?,?,?,?,'keep','none',?,?,?,?,?)
                ON CONFLICT(source_id, origin_msg_id) DO NOTHING""",
             (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
              kind, media, caption, ts,
              norm_search_text(caption), norm_search_text(file_name),
-             caption),
+             caption, _meta_blob(message)),
         )
         # Store the real media metadata as a single item so the Mini App can
         # show the actual asset (thumbnail / file), not a decorative icon.
@@ -265,10 +302,11 @@ class PostStore:
                 """INSERT OR IGNORE INTO posts
                    (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
                     kind, media_type, caption, caption_mode, frame_source, ts,
-                    caption_l, file_names_l, caption_original)
-                   VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?,?,?,?)""",
+                    caption_l, file_names_l, caption_original, meta_json)
+                   VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?,?,?,?,?)""",
                 (source_id, account_id, origin_chat, anchor_msg_id, grouped_id,
-                 caption, ts, norm_search_text(caption), item_names, caption),
+                 caption, ts, norm_search_text(caption), item_names, caption,
+                 _meta_blob(msgs[0], items=msgs)),
             )
             post_id = int(self.conn.execute(
                 "SELECT id FROM posts WHERE source_id=? AND origin_msg_id=?",
@@ -386,6 +424,7 @@ class PostStore:
             frame_path=r["frame_path"],
             frame_source=r["frame_source"] or "none", ts=r["ts"],
             deleted_at=r["deleted_at"], items=item_dicts,
+            meta=_parse_meta(r),
         )
 
     def _hydrate_many(self, rows) -> list[Post]:

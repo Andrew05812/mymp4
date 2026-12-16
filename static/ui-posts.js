@@ -773,6 +773,17 @@
     api('/api/topics/route-preview', 'POST', { post_id: postId }).then(function (r) {
       if (!sheet.querySelector('.proute')) return;
       var html = '<b style="font-size:13px">Предполагаемое назначение</b>';
+      // FR-06 (data-integrity pass): honest reporting — an album element
+      // refused by the file filters, or metadata that never arrived, must
+      // never render as a confident ✓.
+      if (r.album_violation) {
+        var av = r.album_violation;
+        html += '<div style="font-size:13px;color:var(--warn,#e0a030)" '
+          + 'data-testid="route-album-violation">⚠ Альбом отклонён: элемент №'
+          + esc(String(av.pos)) + (av.msg_id != null ? ' (сообщение '
+            + esc(String(av.msg_id)) + ')' : '') + ': '
+          + esc(av.reason || 'фильтр не пройден') + '</div>';
+      }
       if (r.routing_mode === 'topics') {
         var route = (r.route || []).filter(function (x) { return x.reason == null; });
         var rejected = (r.route || []).filter(function (x) { return x.reason != null; });
@@ -786,7 +797,10 @@
             var where = x.chat_id != null
               ? 'чат ' + x.chat_id + (x.topic_forum_id != null ? ' · топик ' + x.topic_forum_id : '')
               : 'целевой канал';
-            return '<div style="font-size:13px">✓ ' + esc(tname) + ' · ' + esc(where) + '</div>';
+            var unv = (x.meta_unverified_fields || []).length
+              ? ' · ⚠ не подтверждено: нет метаданных (' + esc(x.meta_unverified_fields.join(', ')) + ')'
+              : '';
+            return '<div style="font-size:13px">✓ ' + esc(tname) + ' · ' + esc(where) + unv + '</div>';
           }).join('');
         }
         rejected.forEach(function (x) {

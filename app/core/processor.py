@@ -309,6 +309,16 @@ class VideoProcessor:
                 queue.fail(int(task["id"]), error=exc.reason,
                            permanent=exc.permanent)
                 return "failed" if exc.permanent else "retry_wait"
+            # FR-06: every element must pass the category file filters (the
+            # same rule the route preview enforces — one album semantics).
+            viol = self._album_item_violation(album, source_id, category_id)
+            if viol is not None and viol[0] is not None:
+                pos, mid, why = viol
+                queue.fail(int(task["id"]),
+                           error=(f"альбом: элемент №{pos}"
+                                  f"{f' (сообщение {mid})' if mid else ''}: {why}"),
+                           permanent=True)
+                return "failed"
             return await self._send_album(client, queue, task, msg, album,
                                           source_id, category_id, topic_id)
         return await self._send_single(client, queue, task, msg, source_id,
@@ -376,6 +386,15 @@ class VideoProcessor:
                 queue.fail(int(task["id"]), error=exc.reason,
                            permanent=exc.permanent)
                 return "failed" if exc.permanent else "retry_wait"
+            # FR-06: the SAME per-element file-filter rule as legacy + preview.
+            viol = self._album_item_violation(album, source_id, category_id)
+            if viol is not None and viol[0] is not None:
+                pos, mid, why = viol
+                queue.fail(int(task["id"]),
+                           error=(f"альбом: элемент №{pos}"
+                                  f"{f' (сообщение {mid})' if mid else ''}: {why}"),
+                           permanent=True)
+                return "failed"
         # PREVIEW == SEND (3.10.1): the caption for each destination is
         # rendered with the policy of the Topic that matched THAT destination
         # (topics.preview_caption == rules.apply_caption, the same function the
@@ -561,6 +580,20 @@ class VideoProcessor:
                    dest_chat=self.target_chat, status="delivered",
                    detail=f"dest_msg={delivered_id}" if delivered_id else None)
         return "succeeded"
+
+    def _album_item_violation(self, album, source_id, category_id):
+        """FR-06 album semantics (data-integrity pass): an album qualifies
+        only if EVERY element passes the category's file filters. The SAME
+        ``rules.album_item_violations()`` enforces in the route preview —
+        one rule for both routing modes and both the preview and the send.
+        Live metadata in exactly the send-path shape."""
+        try:
+            cfg = self.resolver.effective(source_id, category_id)
+        except Exception:
+            return None
+        items = [dict(rules.media_meta(m),
+                      msg_id=int(getattr(m, "id", 0) or 0)) for m in album]
+        return rules.album_item_violations(cfg, items)
 
     async def _send_album(self, client, queue, task, anchor, album, source_id,
                           category_id, topic_id) -> str:

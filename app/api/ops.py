@@ -952,7 +952,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     @app.post("/api/topics/route-preview", dependencies=[Depends(auth_dep)])
     def route_preview(p: TopicRoutePreviewIn):
         """For a given post: which enabled Topics would receive it (and why).
-        Uses the SAME evaluate() the send path uses."""
+        Uses the SAME evaluate() the send path uses AND the SAME stored
+        capture-time metadata (FR-06 data-integrity pass): no None-filled
+        placeholders, no fabricated verdicts for posts captured before v16."""
         if post_store is None:
             raise HTTPException(status_code=503, detail="post library unavailable")
         post = post_store.get(p.post_id)
@@ -960,9 +962,43 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             raise HTTPException(status_code=404, detail="post not found")
         cat = database.assignment_for(post.source_id)
         media_type = _post_topic_media_type(post)
-        route = topics_mod.route_topics(
-            database.list_topics(), post.source_id, cat,
-            media_type, {}, post.caption or "")
+        # FR-06: the metadata the SEND path will be evaluated against.
+        # post.meta is the REAL capture-time blob (anchor + every item).
+        # None -> the post predates v16 storage: verdicts that need metadata
+        # are honestly "unverified", never a silent pass.
+        meta = {}
+        meta_unknown = post.meta is None
+        if not meta_unknown:
+            meta = dict((post.meta.get("anchor")) or {})
+        cfg = None
+        if rule_resolver is not None:
+            try:
+                cfg = rule_resolver.effective(post.source_id, cat)
+            except Exception:
+                cfg = None
+        # Album semantics (ONE rule, both modes, preview AND send): every
+        # item must pass the category file filters; the first failing item is
+        # reported with its position and reason.
+        album_violation = None
+        if cfg is not None and post.kind == "album" and post.meta is not None:
+            pos, mid, why = rulesmod.album_item_violations(
+                cfg, (post.meta.get("items")) or [])
+            if pos is not None:
+                album_violation = {"pos": pos, "msg_id": mid, "reason": why}
+        if album_violation is not None:
+            route = []
+        else:
+            route = topics_mod.route_topics(
+                database.list_topics(), post.source_id, cat,
+                media_type, meta, post.caption or "")
+            for rec in route:
+                t = database.get_topic(rec["topic_id"])
+                if t is None:
+                    continue
+                missing = rulesmod.meta_sufficiency(t.policy, meta)
+                rec["meta_unknown"] = meta_unknown
+                if missing:
+                    rec["meta_unverified_fields"] = missing
         names = {r["topic_id"]: (database.get_topic(r["topic_id"]).name
                                  if database.get_topic(r["topic_id"]) else "?")
                  for r in route}
@@ -990,22 +1026,45 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 # auto-send path will reach, so the preview never invents a
                 # route it cannot verify.
                 "target_chat": target_chat,
-                "legacy": _legacy_route_preview(post, cat, media_type)}
+                "legacy": _legacy_route_preview(post, cat, media_type, cfg),
+                "meta_unknown": meta_unknown,
+                "album_violation": album_violation}
 
-    def _legacy_route_preview(post, cat, media_type):
-        """FR-06: legacy-mode destination + compatibility via the real rules.
-        Never raises: on any infrastructure gap the verdict is honestly
-        UNKNOWN rather than fabricated."""
+    def _legacy_route_preview(post, cat, media_type, cfg=None):
+        """FR-06: legacy-mode destination + compatibility via the real rules
+        and the REAL stored capture-time metadata. Never raises: on any
+        infrastructure gap the verdict is honestly UNKNOWN rather than
+        fabricated. An allowed verdict is only returned when the active
+        numeric filters could actually be verified against the metadata."""
         out = {"target_chat": target_chat, "allowed": None, "reason": None}
         if rule_resolver is None:
             out["reason"] = "проверка совместимости недоступна (правила не инициализированы)"
             return out
         try:
-            cfg = rule_resolver.effective(post.source_id, cat)
-            it0 = (post.items or [{}])[0] if post.items else {}
-            meta = {"duration": None, "size": it0.get("file_size"),
-                    "width": None, "height": None,
-                    "file_name": it0.get("file_name"), "mime": None}
+            if cfg is None:
+                cfg = rule_resolver.effective(post.source_id, cat)
+            # FR-06: REAL stored metadata, not None placeholders.
+            meta = {}
+            if post.meta is not None:
+                meta = dict(post.meta.get("anchor") or {})
+            if post.kind == "album" and post.meta is not None:
+                pos, mid, why = rulesmod.album_item_violations(
+                    cfg, (post.meta.get("items")) or [])
+                if pos is not None:
+                    out["allowed"] = False
+                    out["reason"] = (f"элемент альбома №{pos}"
+                                     f"{f' (сообщение {mid})' if mid else ''}: "
+                                     f"{why}")
+                    return out
+            # Numeric filters active but unverifiable (old post, or Telegram
+            # never sent the field): honest UNKNOWN — evaluate() silently
+            # skips None-valued fields, so its verdict would be a false pass.
+            missing = rulesmod.meta_sufficiency(cfg, meta)
+            if missing:
+                out["reason"] = ("метаданные не подтверждены ("
+                                 + ", ".join(missing)
+                                 + "): фильтр не проверен")
+                return out
             allowed, reason = rulesmod.evaluate(
                 cfg, media_type or "other", meta, post.caption or "")
             out["allowed"] = bool(allowed)

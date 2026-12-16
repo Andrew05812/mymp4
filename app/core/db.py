@@ -364,6 +364,20 @@ class Database:
                     "INSERT INTO meta(key,value) VALUES('schema_version','15') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
+            if version < 16:
+                # data-integrity pass / FR-06: the REAL capture-time media
+                # metadata (duration/size/resolution/mime/file_name via
+                # rules.media_meta) as JSON, so the route preview and parity
+                # checks use the SAME metadata the send path had — not None
+                # placeholders. NULL for rows captured before v16 (old posts
+                # report honest "unknown" verdicts). Additive nullable column;
+                # no existing object touched, idempotent, v13/v15 code simply
+                # never reads the column.
+                self._ensure_column("posts", "meta_json", "TEXT")
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','16') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
             conn.commit()
         except Exception:
             conn.rollback()

@@ -503,3 +503,50 @@ def test_non_explicit_post_uses_rules(db):
     st = _run(proc, FakeClient(_msg(duration=60)), q)
     assert st == "succeeded"
     assert sink.sent[0][1] == "From Chan\nhello"
+
+
+def test_album_element_file_filter_refused_dead_letter(db):
+    """FR-06 (data-integrity pass): an album element failing the category's
+    file filters refuses the WHOLE send (permanent dead_letter with the exact
+    element position/reason) — the same rule the route preview enforces."""
+    db.create_category("C1", topic_id=7, min_seconds=0)
+    db.conn.execute(
+        "INSERT OR REPLACE INTO category_settings(category_id, file_exts) "
+        "VALUES (1, 'mp4')")
+    db.conn.commit()
+    store = _canonical_album(db)  # canonical: ids 1..3
+    # tag the messages with file metadata: id 3 is a .exe document
+    bad = _AlbumMsg(3)
+    bad.video = _A(duration=90, size=1000, w=1920, h=1080,
+                   file_name="evil.exe", mime_type="application/x-msdownload")
+    ok1 = _AlbumMsg(1)
+    ok1.video = _A(duration=90, size=1000, w=1920, h=1080,
+                   file_name="a.mp4", mime_type="video/mp4")
+    ok2 = _AlbumMsg(2)
+    ok2.video = _A(duration=90, size=1000, w=1920, h=1080,
+                   file_name="b.mp4", mime_type="video/mp4")
+    from app.core.posts import PostStore
+    PostStore(db.conn).capture_album(source_id=1001, origin_chat=1001,
+                                     grouped_id=42,
+                                     messages=[ok1, ok2, bad])
+    sink = _AlbumSink(deliver_all=True)
+    proc, q, ev = _album_proc(db, sink)
+
+    class _C(_AlbumClient):
+        async def get_messages(self, peer, ids):
+            album = [ok1, ok2, bad]
+            if isinstance(ids, range):
+                return album
+            return ok1
+
+    q.enqueue(1001, 1, grouped_id=42)
+    st = _run(proc, _C(), q)
+    assert st == "failed"
+    # the task is dead-lettered (not retried, not succeeded) and NOTHING sent
+    assert sink.delivery_counts == {}, sink.delivery_counts
+    qrows = db.conn.execute(
+        "SELECT status, last_error FROM queue").fetchall()
+    assert len(qrows) == 1
+    assert qrows[0]["status"] in ("dead_letter", "failed")
+    assert "элемент №3" in (qrows[0]["last_error"] or "")
+    assert "exe" in (qrows[0]["last_error"] or "")

@@ -187,6 +187,39 @@ def resolution(meta: dict) -> int | None:
     return max(int(w), int(h))
 
 
+def meta_sufficiency(cfg, meta) -> list[str]:
+    """FR-06 (data-integrity pass): the numeric filters that CANNOT be
+    verified against this metadata (Telegram never provided the field).
+    Callers must report an honest "unknown" instead of a passing verdict:
+    ``evaluate()`` skips None-valued filters, so a silent pass there is not
+    evidence of compatibility."""
+    missing: list[str] = []
+    m = meta or {}
+    if ((cfg.min_duration is not None or cfg.max_duration is not None)
+            and m.get("duration") is None):
+        missing.append("duration")
+    if ((cfg.min_resolution is not None or cfg.max_resolution is not None)
+            and resolution(m) is None):
+        missing.append("resolution")
+    return missing
+
+
+def album_item_violations(cfg, items_meta):
+    """FR-06 album semantics — ONE rule used by BOTH routing modes and by the
+    preview AND the send path: an album qualifies only if EVERY item passes
+    the category's file filters (extension/MIME). Returns
+    ``(pos, origin_msg_id, reason)`` for the first failing item, or
+    ``(None, None, None)`` when all items pass. An item WITHOUT file
+    metadata while a file filter is active is refused by
+    ``_match_file_filters`` — unverifiable files are never presumed OK."""
+    for idx, m in enumerate(items_meta or []):
+        ok, why = _match_file_filters(m or {}, cfg)
+        if not ok:
+            msg_id = m.get("msg_id") if isinstance(m, dict) else None
+            return idx + 1, msg_id, why
+    return None, None, None
+
+
 def _split_keywords(raw: str | None) -> list[str]:
     if not raw:
         return []
