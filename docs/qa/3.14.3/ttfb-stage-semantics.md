@@ -39,6 +39,16 @@ etween stages = разница двух значений. Секреты (ticket
 | `first_yield` | генератор | ровно перед `yield` первого чанка | чанк передан потребителю (StreamingResponse) | asgi_send − first_yield | передача чанка в HTTP-слой + старт ASGI send | не момент фактической отправки в сокет |
 | `asgi_send` | `TimedStreamingResponse` (обёртка ASGI `send`) | первый НЕПУСТОЙ `http.response.body` передан реальному `send` | **фактический первый HTTP-байт приложения** | asgi_send − sem_acquired | сквозной TTFB «сервер-стартовал-после-sem → ушёл в сеть» | не включает route/auth/resolve/sem (см.差的) и не включает внешнюю сеть клиента |
 
+## ⚠️ Соотношение со СТАРЫМ (3.14.2) форматом — important
+
+Старый формат (`stages=auth/first_chunk/first_http/iter_open/...`) фиксирует
+`first_http` в момент **yield чанка генератором**, а не ASGI send. В новой
+схеме это ровно `first_yield`; `asgi_send` — более поздняя точка, которой в
+3.14.2 не существовало. Строки журнала, процитированные в
+production-ttfb-analysis.md (зонд pre-deploy), имеют СТАРЫЙ формат и НЕ
+содержат `asgi_send`. Значения новых точек на production на момент
+closeout'а: **NOT_TESTED** (NEW_STAGE_PRODUCTION_VERIFICATION).
+
 ## Как читать журнал
 
 Одна строка на запрос (при первом ASGI send):

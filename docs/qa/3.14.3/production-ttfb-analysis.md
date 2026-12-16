@@ -9,6 +9,24 @@
 | +~20 мин | SSH восстановился, держался стабильно (3/3 попыток) |
 | окно зонда | Flowseal churn 30 обрывов/15 мин, НО media-путь отвечал стабильно |
 
+## ⚠️ Семантика измерений (корректировка closeout'а — важно)
+
+Зонд выполнялся ДО деплоя 3.14.3, на production **3.14.2** (`57aa349`). В
+3.14.2 точка `first_http` фиксировалась в момент **yield чанка генератором**,
+а не фактический ASGI send. Новые точки 3.14.3 (`first_await_start`,
+`first_telegram_chunk`, `first_yield`, `asgi_send`) в журнале этого зонда
+ОТСУТСТВУЮТ (подтверждено: journal-строки зонда имеют старый формат
+`stages=auth/first_chunk/first_http/iter_open/...`).
+
+| Факт | Содержание | Статус |
+|---|---|---|
+| **A** | Pre-deploy зонд на 3.14.2: порог `range 1MB TTFB < 8s` пройден (4.95s cold / 3.92s repeat); stage-строки СТАРОГО формата; вывод «TTFB доминирует Telegram-side» — обоснованная интерпретация именно этих замеров (first_chunk ≈ весь «after») | **PASS (smoke, 3.14.2)** |
+| **B** | Новая диагностика 3.14.3 (`asgi_send` через `TimedStreamingResponse` и др.) на production | **NEW_STAGE_PRODUCTION_VERIFICATION = NOT_TESTED** |
+| **C** | Утверждение «3.14.3 измерила backend overhead 0–1 ms от первого Telegram-чанка до ASGI send» на основеprod-данных этого окна — **НЕДОПУСТИМО**: разница «0–1 ms» получена из замеров СТАРОЙ семантики (generator yield), и ASGI send в prod никогда не измерялся до появления новых строк | исправлено в этой редакции |
+
+Классификация среды **ENVIRONMENT_DEGRADED** сохраняется (Flowseal churn
+18–59 обрывов/10 мин в наблюдениях этого окна).
+
 ## Зонд 3.14.3 (PROD, версия 3.14.2 на момент зонда — код `57aa349`)
 
 Инструмент: `qa-artifacts/3142/probe_ttfb_3142.py` (read-only, таймаут
@@ -34,16 +52,20 @@
 2. Разброс по позициям (near-end 1.1s vs mid 4.0–5.0s) = кэш Telegram DC;
    repeat-эффект 0–13% — DC-кэш ещё прогрет.
 3. Stage-строки журнала (формат 3.14.2, prod=`57aa349`): `first_chunk`
-   ≈ полный `after` (3.5–4.1s), backend-разница `first_http −
-   first_chunk` ≈ 0–1ms на всех замерах → **весь TTFB — Telegram-side,
-   backend-overhead пренебрежим**. Это фактически доказывает вердикт
-   3.14.2 ENVIRONMENT_DEGRADED (не регрессия продукта).
-4. Статус окна: **PASS для smoke-порога** при вердикте среды
+   ≈ полный `after` (3.5–4.1s); разница между точками СТАРОГО формата
+   (`first_http` = generator yield) и `first_chunk` ≈ 0–1ms. Интерпретация
+   в границах старой семантики: локальная обработка чанка до yield
+   пренебрежима. **Это НЕ измерение ASGI send** (см. таблицу A/B/C выше);
+   вывод «TTFB доминирует Telegram-side» — обоснованная интерпретация
+   этих замеров и подтверждение вердикта 3.14.2 ENVIRONMENT_DEGRADED
+   (не регрессия продукта).
+4. Статус окна: **PASS для smoke-порога (3.14.2)** при вердикте среды
    **ENVIRONMENT_DEGRADED** (Flowseal churn 30/15мин продолжался; любые
-   future-замеры могут плывти).
-5. Новый формат stage-страницы (route_entry/auth_done/…/asgi_send из §3)
-   появится в журнале ТОЛЬКО после деплоя 3.14.3 и будет проверен в
-   post-deploy окнах (deployment-report.md).
+   future-замеры могут плыть).
+5. **NEW_STAGE_PRODUCTION_VERIFICATION = NOT_TESTED**: новый формат
+   stage-строк (route_entry/auth_done/…/asgi_send из §3) появится в
+   журнале только после деплоя 3.14.3 и на момент closeout'а не проверен
+   (SSH-путь деградировал; см. deployment-report.md и ci-closeout.md §6).
 
 ## Workflow E2E на проде
 

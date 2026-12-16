@@ -1,10 +1,25 @@
 # MYMP4 3.14.3 — финальный отчёт
 
 Ветка: `fix/3.14.3-security-stream-acceptance` → `main`.
-Релиз-коммит: `16e2579` (код+версия+docs), последующий фикс теста: `37c183f`.
+
+**SHA-разделение (closeout-корректировка; проверить `git rev-parse` перед
+любой ссылкой):**
+
+| Роль | SHA | Пояснение |
+|---|---|---|
+| `release_code_commit` | `16e2579` | код+версия 3.14.3+docs §9 |
+| `production_commit` | `16e2579` | на проде установлен РОВНО этот коммит |
+| `test_fix_commit` | `37c183f` | workflow E2E album-check (docs/тесты, не runtime) |
+| `documentation_commit` | `c93b38a` | final+deployment отчёты |
+| `main_head_commit` | см. `ci-closeout.md` §3 (актуализируется closeout-коммитами; на момент написания этой строки — `c93b38a`) | main ≠ prod после docs/тестовых коммитов |
+
+Production НЕ находится на `c93b38a`/`37c183f` — это docs/test-коммиты,
+на сервере развёрнут `16e2579`.
+
 Прод: развёрнут `16e2579`, служба active, healthz ok, telegram_connected=true.
-Статус релиза: **DEPLOYED — POST-DEPLOY ACCEPTANCE PARTIAL** (полное окно
-приёмки прервано деградацией сети к серверу; см. deployment-report.md).
+Статус релиза: **DEPLOYED — ACCEPTANCE PENDING** (полный post-deploy workflow
+E2E и новые stage-строки не проверены: путь к серверу деградировал;
+см. deployment-report.md и ci-closeout.md §6).
 
 ## 1. По задачам (дефект → изменение → тест → статус)
 
@@ -30,17 +45,21 @@ Legacy `pbkdf2$` проверяется stdlib-путём всегда. Argon2id
 
 ## 3. Стриминг/TTFB (итог §3, прод-замеры)
 
-| Интервал | Прод-замер (post 664, 7.08MB) |
+| Интервал | Прод-замер (post 664, 7.08MB) — **семантика СТАРОГО формата 3.14.2** |
 |---|---|
 | route→auth→resolve→sem | ≈0–1ms (стабильно все замеры) |
 | Telegram GetFile round-trip | 1.0s (near-end) … 5.0s (mid 1MB cold) |
-| backend после чанка → ASGI send | ≈0–1ms |
-| **TTFB почти целиком** | **Telegram-side** (подтверждение ENVIRONMENT_DEGRADED) |
+| `first_chunk` → `first_http` (generator YIELD, НЕ ASGI send) | ≈0–1ms |
+| **TTFB почти целиком** | **Telegram-side** (обоснованная интерпретация замеров 3.14.2; подтверждение ENVIRONMENT_DEGRADED) |
 
+**NEW_STAGE_PRODUCTION_VERIFICATION = NOT_TESTED**: утверждение «backend
+overhead 0–1 ms от первого Telegram-чанка до ASGI send» по prod-данным
+этого окна НЕЛЬЗЯ делать — разница получена из замеров старой семантики
+(generator yield), а `asgi_send` на проде ещё ни разу не логировался.
 Новая схема имён (route_entry/auth_done/resolve_done/sem_acquired/
 iter_created/first_await_start/first_telegram_chunk/first_yield/asgi_send)
-задокументирована в ttfb-stage-semantics.md; на проде появится после
-первого успешного стрима на 3.14.3.
+задокументирована в ttfb-stage-semantics.md; новые строки появятся в
+журнале после первого успешного стрима на 3.14.3 и подлежат проверке.
 
 ## 4. E2E по сценариям (2 полных прогона A–J + E3)
 
@@ -64,9 +83,9 @@ iter_created/first_await_start/first_telegram_chunk/first_yield/asgi_send)
 
 | Факт | Значение |
 |---|---|
-| production_commit | `16e2579dd072c8c9315591b8e4217f432ac34bd1` |
-| main_head_commit | `37c183f` (тестовый фикс поверх релиза; origin/main подтверждён) |
+| production_commit | `16e2579dd072c8c9315591b8e4217f432ac34bd1` (РОВНО его; НЕ c93b38a/37c183f) |
 | release_code_commit | `16e2579` |
+| main_head_commit | актуальный — `ci-closeout.md` §3 (docs/test-коммиты поверх релиза; main ≠ prod) |
 | Бэкапы | `tg-video-20261216-035347-pre3143.sqlite3` (integrity ok, schema 13) + `tg-video-code-pre3143-20261216-035347.tar` (git archive 57aa349) |
 | Служба | active, NRestarts=0, healthz ok, telegram_connected=true, v=3.14.3 |
 | Workflow E2E prod | функциональные проверки зелёные до сетевой деградации; полный прогон NOT_TESTED (ENVIRONMENT_DEGRADED) |
@@ -76,7 +95,8 @@ iter_created/first_await_start/first_telegram_chunk/first_yield/asgi_send)
 
 | Проблема | Класс |
 |---|---|
-| Полный post-deploy workflow-прогон и stage-строки 3.14.3 на проде не выполнены: SSH/туннель к серверу нестабильны (4+ окна деградации по 10–20 мин; API 30s timeout в одном окне) | ENVIRONMENT_DEGRADED |
+| CI на 16e2579/c93b38a падал на 7 ПРЕДсуществующих Ruff-диагностиках (те же на 57aa349/3.14.2), backend pytest не запускался — исправлено веткой closeout'а (см. ci-closeout.md) | PRODUCT_DEFECT (CI backlog) → FIXED |
+| Полный post-deploy workflow-прогон и stage-строки 3.14.3 на проде не выполнены: SSH/туннель к серверу нестабильны (4+ окна деградации по 10–20 мин; API 30s timeout в одном окне). Исторический факт: 22/23 до исправления album-check (37c183f) — НЕ доказывает 23/23 после него | ENVIRONMENT_DEGRADED |
 | Flowseal churn 18–59 обрывов/10мин в наблюдениях; TTFB mid-позиции 3.5–5.0s | ENVIRONMENT_DEGRADED (владелец инфраструктуры — GMKtec DevOps) |
 | E3 browser-level app-error при server-side cut | ACCEPTED_LIMITATION (Chromium resume; слои покрытия описаны) |
 | FR-11 двухаккаунтность, Android real-WebView | BLOCKED_OWNER |
