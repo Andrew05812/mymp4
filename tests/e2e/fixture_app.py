@@ -270,6 +270,14 @@ class FakeClient:
         body = (b"0 1 2 3 " * ((n - len(head)) // 6 + 1))[: n - len(head)]
         return head + body
 
+    # 3.14.3 (E3): QA-only mid-stream transport-cut window. When armed via
+    # POST /qa-fixture/midstream, the NEXT range request with offset>0 gets
+    # small chunks and the transfer DIES after the first chunk (the server
+    # then ends the body earlier than the declared Content-Length -- a
+    # genuine incomplete body for the browser, not a fake 200). Bounded by
+    # `fails` and a time window so no other phase can be affected.
+    _qa_midstream = {"until": 0.0, "fails": 0}
+
     def iter_download(self, msg, *, offset=0, limit=None, chunk_size=None,
                       request_size=None, file_size=None, dc_id=None, **kw):
         """Fake of Telethon's chunked download (3.12.0 true-streaming path).
@@ -288,6 +296,16 @@ class FakeClient:
         payload = (video if video is not None and size == len(video)
                    else self._doc_bytes(size or 2048))
         chunk = int(chunk_size or 512 * 1024)
+        # 3.14.3 E3: consume one "fail" for this request when the window is
+        # armed and this is a continuation (offset>0) request; small chunks
+        # guarantee >1 chunk even for the small fixture clip.
+        qa_cut = False
+        qa = self._qa_midstream
+        if (qa["fails"] > 0 and time.time() < qa["until"]
+                and (qa.get("any_offset") or int(offset) > 0)):
+            qa_cut = True
+            qa["fails"] -= 1
+            chunk = min(chunk, 32 * 1024)
         self._stream_calls = getattr(self, "_stream_calls", [])
         self._stream_calls.append({"offset": int(offset), "limit": limit,
                                    "chunk_size": chunk, "file_size": size})
@@ -329,6 +347,12 @@ class FakeClient:
                 # The consumer (telegram_range_stream) additionally truncates
                 # the final chunk to the requested Range, as it must with real
                 # Telethon when a 512 KB GetFile overruns the range.
+                if qa_cut and s._pos >= 1:
+                    # first chunk already delivered: the transfer dies here,
+                    # mid-body. The app ends the response early -> the
+                    # browser receives fewer bytes than Content-Length.
+                    raise ConnectionError(
+                        "QA mid-stream cut (fixture 3.14.3 E3)")
                 end = min(start + chunk, len(payload))
                 data = payload[start:end]
                 s._pos += 1
@@ -702,6 +726,19 @@ def make_app(workdir: Path, *, auth_required: bool = False,
         await post_capture.on_message(m, source_id=source_id,
                                       account_id=body.get("account_id"))
         return {"ok": True, "source_id": source_id, "msg_id": msg_id}
+
+    # QA-only (3.14.3 E3): arm a bounded mid-stream transport-cut window.
+    # While armed, the next range request with offset>0 gets small chunks and
+    # dies after the first chunk (genuine incomplete body vs Content-Length).
+    @app.post('/qa-fixture/midstream', include_in_schema=False)
+    async def qa_midstream(body: dict):
+        window_s = float(body.get("window_s", 5.0))
+        fails = int(body.get("fails", 1))
+        FakeClient._qa_midstream["until"] = time.time() + window_s
+        FakeClient._qa_midstream["fails"] = fails
+        FakeClient._qa_midstream["any_offset"] = bool(body.get("any_offset"))
+        return {"ok": True, "window_s": window_s, "fails": fails,
+                "any_offset": bool(body.get("any_offset"))}
 
     # QA-only (3.12.0): streaming diagnostics for the E2E -- how many Range
     # slices the fake Telethon client was asked to fetch (offset/limit) and
