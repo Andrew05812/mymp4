@@ -286,9 +286,17 @@ def main() -> int:
                     const s = c.querySelector('.alitem-nolink');
                     return {kind: 'nolink', reason: s ? (s.title || '') : null};
                 })""")
-            if len(cells) != len(api_item_links):
+            # 3.14.3: a NON-album target legitimately has 0 album cells;
+            # the API still returns one honest self item_links entry for the
+            # origin fallback. The 1:1 cell comparison applies to real
+            # albums only (grouped posts / >1 item links).
+            is_album = bool(detail.get("grouped_id")) or len(api_item_links) > 1
+            if is_album and len(cells) != len(api_item_links):
                 checks["album_item_links_match_api"] = False
                 verdict["album_mismatch"] = "count %d vs %d" % (len(cells), len(api_item_links))
+            elif not is_album:
+                checks["album_item_links_match_api"] = len(cells) == 0
+                verdict["album_note"] = "non-album target (vacuous, 0 cells expected)"
             else:
                 bad = []
                 for i, (cell, il) in enumerate(zip(cells, api_item_links)):
@@ -298,8 +306,15 @@ def main() -> int:
                     else:
                         if cell["kind"] != "nolink" or (il.get("reason") and cell["reason"] != il.get("reason")):
                             bad.append([i, "expected nolink " + str(il.get("reason")), cell])
-                checks["album_item_links_match_api"] = len(cells) > 0 and not bad
+                # 3.14.3: a NON-album target (0 cells, 0 item_links) is a
+                # vacuous pass, not a failure -- prod posts moved from the
+                # 3.14.2 album fixture (post 360) to single videos (664).
+                # Real albums (item_links > 0) stay strictly 1:1 and > 0.
+                checks["album_item_links_match_api"] = (
+                    not bad and (len(cells) > 0 or not api_item_links))
                 verdict["album_mismatch"] = bad[:3]
+                if not cells and not api_item_links:
+                    verdict["album_note"] = "target is not an album (vacuous)"
             verdict["album_cells"] = len(cells)
 
             cap0 = page.locator("#previewModal.open .pcaption").inner_text()
