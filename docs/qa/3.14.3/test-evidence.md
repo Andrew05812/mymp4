@@ -14,7 +14,8 @@
 | node frontend 48/48 | 16.12.2026, та же сессия |
 | browser E2E run1 | 16.12.2026 01:32 MSK (mtime `qa-artifacts/3143_browser_e2e_run1.json`) |
 | browser E2E run2 | 16.12.2026 01:38 MSK (mtime `qa-artifacts/3143_browser_e2e_run2.json`) |
-| CI (GitHub Actions) | 16.12.2026 00:53 / 01:12 / 01:26 **UTC** (runs 49687665906 / 49690650680 / 49692766508; все — failure на Ruff, см. ci-closeout.md) |
+| CI (GitHub Actions), до closeout'а | 16.12.2026 00:53 / 01:12 / 01:26 **UTC** (runs 49687665906 / 49690650680 / 49692766508; все — failure на Ruff) |
+| CI (GitHub Actions), GREEN после closeout'а | 16.12.2026 02:11 / 02:16 **UTC** (runs 49699300359 на `04656de` + 49699992129 на `050d4aa`, оба success; backend pytest: 648 `.` + 4 `s` — детали и причины skips в `ci-closeout.md` §5; это Linux-CI-результат, НЕ смешивать с Windows 650/2skip) |
 | прод-зонд TTFB | 16.12.2026 03:50–03:51 MSK (mtime `qa-artifacts/3143_prod_probe.json` + journal `03:50:59…03:51:23`) |
 | деплой 3.14.3 | 16.12.2026 03:55 MSK (journal restart `03:55:10`, startup complete `03:55:40`) |
 

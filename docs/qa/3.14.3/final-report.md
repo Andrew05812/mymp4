@@ -11,10 +11,13 @@
 | `production_commit` | `16e2579` | на проде установлен РОВНО этот коммит |
 | `test_fix_commit` | `37c183f` | workflow E2E album-check (docs/тесты, не runtime) |
 | `documentation_commit` | `c93b38a` | final+deployment отчёты |
-| `main_head_commit` | см. `ci-closeout.md` §3 (актуализируется closeout-коммитами; на момент написания этой строки — `c93b38a`) | main ≠ prod после docs/тестовых коммитов |
+| `ci_fix_commit` | `d47ca58` | 7 Ruff-фиксов + 6 closeout-тестов + requirements.txt комментарий (единственный коммит closeout'а, затрагивающий runtime-ФАЙЛЫ — но поведение не меняет) |
+| `ci_docs_commits` | `04656de`, `050d4aa` | ci-closeout.md и согласующие docs-правки |
+| `main_head_commit` | **`050d4aa7b18ee7446c9617752e6821c19d3867cc`** — последний CI-проверенный коммит (run 49699992129, success); этот docs-only коммит-корректировка лежит поверх и его SHA — в финальном отчёте closeout'а | main ≠ prod после docs/тестовых/CI-фикс коммитов |
 
-Production НЕ находится на `c93b38a`/`37c183f` — это docs/test-коммиты,
-на сервере развёрнут `16e2579`.
+Production НЕ находится на `c93b38a`/`37c183f`/`050d4aa` — это
+docs/test/CI-коммиты; на сервере развёрнут `16e2579`. CI/docs-коммиты не
+деплоились и не создают деплой-событий.
 
 Прод: развёрнут `16e2579`, служба active, healthz ok, telegram_connected=true.
 Статус релиза: **DEPLOYED — ACCEPTANCE PENDING** (полный post-deploy workflow
@@ -68,16 +71,26 @@ iter_created/first_await_start/first_telegram_chunk/first_yield/asgi_send)
 | A–C, E1 (401 auto-recovery), E2 (manual retry), F (ticket expiry+position), G1 (natural watchdog), G2 (synthetic), H, I, J | PASS (41/41) | PASS (41/41) |
 | E3 mid-stream cut | **NOT_TESTED** (cut consumed=true, errEvents=0 — Chromium resume) | **NOT_TESTED** (то же) |
 
-## 5. Наборы тестов
+## 5. Наборы тестов (платформенные результаты НЕ смешиваются)
 
-| Набор | Результат | Код возврата |
-|---|---|---|
-| pytest Windows (полный) | 644 passed, 2 skipped | 0 |
-| pytest Linux Docker (полный) | все зелёные | 0 |
-| node frontend | 48/48 | 0 |
-| password security | 66 | 0 |
-| streaming | 76 | 0 |
-| browser E2E ×2 | 41/41 ×2 | 0 |
+Базовый релизный прогон 3.14.3: **644 passed + 2 skipped** (Windows);
+позже closeout добавил **+6 тестов** `test_ambiguous_send_3143.py` →
+650 collected на Windows.
+
+| Набор | Платформа | Результат | Код возврата |
+|---|---|---|---|
+| pytest Windows (релиз) | Windows py3.12 | 644 passed, 2 skipped | 0 |
+| pytest Windows (после closeout-фиксов) | Windows py3.12 | 650 passed, 2 skipped | 0 |
+| **GitHub CI backend (run 49699300359 на `04656de`)** | Linux runner, pytest 8.x | **648 passed + 4 skipped** (прогресс-маркеры; причины skips: not established from quiet CI log) | 0 |
+| **GitHub CI backend (run 49699992129 на `050d4aa`)** | Linux runner, pytest 8.x | **648 passed + 4 skipped** | 0 |
+| pytest Linux Docker (bare deps, pytest 9.2.0) | Linux контейнер | 652 passed, 0 skipped | 0 |
+| node frontend | — | 48/48 | 0 |
+| password security | — | 66 | 0 |
+| streaming | — | 76 | 0 |
+| browser E2E ×2 (FakeClient) | Windows/Chromium | 41/41 ×2 | 0 |
+
+Детали и наблюдение про flaky Docker-прогон с requirements-dev —
+`ci-closeout.md` §4–§5.
 
 ## 6. Прод
 

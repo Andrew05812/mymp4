@@ -65,31 +65,60 @@ topics-processor. Поведенческих изменений нет — то�
 |---|---|---:|---:|---:|---:|
 | Ruff (CI-критерий) | `ruff check app/ app.py` (0.17.6) | — | 0 diagnostics | — | 0 |
 | Python backend (Windows) | `.venv/Scripts/python.exe -m pytest tests/ -q -p no:warnings` | 650 | 0 | 2 | 0 |
-| Python backend (Linux Docker) | `docker run --rm -v .../mymp4:/app mp4linux-base:latest ... pytest tests/ -q` | все | 0 | 2 | 0 |
+| Python backend (Linux Docker, bare deps: pytest 9.2.0) | `docker run --rm -v .../mymp4:/app mp4linux-base:latest ... pytest tests/ -q -p no:warnings` | 652 | 0 | 0 | 0 |
+| Python backend (Linux Docker, requirements-dev = pytest 8.x как в CI) | тот же образ, `pip install -r requirements-dev.txt`, `pytest -rs` | 651 | **1** | 0 | 1 — СМОТРИ наблюдение ниже |
 | Frontend (точные команды CI) | `node --test tests/frontend/ui-logic.test.js` + `node --test tests/ui-ops.test.mjs` | 23 + 20 | 0 | 0 | 0 |
 | Browser E2E | НЕ перезапускались (фиксы не затрагивают браузерный путь; последние результаты 41/41 ×2 от 16.12.2026 — test-evidence.md) | — | — | — | NOT_RUN |
 | GitHub Actions (main) | см. §5 | — | — | — | см. §5 |
 
-650 = 644 (регресс 3.14.3) + 6 новых ambiguous-тестов. FR-01…FR-11,
+650 = 644 (релизный регресс 3.14.3) + 6 новых ambiguous-тестов closeout'а.
+**Пропуски РАЗНЫХ платформ не смешиваются:** Windows 2 skip = оба
+«asyncio add_signal_handler is POSIX-only» (test_startup_shutdown.py:244,
+test_telegram_resilience_20261212.py:180 — воспроизведено `pytest -rs`).
+Linux Docker (bare deps) = 0 skip (сигнальные тесты исполняются, ffmpeg в
+образе есть).
+
+> **Наблюдение (вне scope docs-only задачи, зафиксировано честно):**
+> локальный Docker-прогон с requirements-dev (pytest 8.x) дал 1 failed —
+> `sqlite3.InterfaceError` в `password_auth.is_allowed` при вызове из
+> thread-pool (`miniapp_bot._verify` через concurrent.futures). CI с тем же
+> requirements-dev прошёл оба run'а; Windows и bare-deps Docker проходили
+> многократно → похоже на окружение/тайминг-чувствительный race, но не
+> диагностировано. Оставлено как открытый пункт для отдельной задачи
+> (детерминированное воспроизведение → фикс по usual протоколу).
+
+FR-01…FR-11,
 схема SQLite (v13), политика Argon2id, стриминг, queue delivery, albums,
 account management, frontend — не затронуты (diff: ops.py/media_stream.py/
 processor.py — только форма; requirements.txt — комментарий; docs; tests).
 
 ## §5 GitHub Actions — финальное состояние (ФАКТ)
 
-Run [49699300359](https://github.com/Andrew05812/mymp4/actions/runs/49699300359)
-для SHA `04656de5eab6f7b482074467daec1e55c098b75c` (main, push 16.12.2026 02:11 UTC):
+**CI (GitHub Linux) — ОТДЕЛЬНО от локальных Windows/Docker результатов.**
 
-| Элемент | Результат |
-|---|---|
-| Ruff (шаг) | **SUCCESS** — «All checks passed!» (02:11:53 UTC) |
-| Backend tests (шаг) | **реально запущен** (не skipped), 9×72+4 = **652 collected** = 650 passed + 2 skipped (совпадает с локальным прогоном), шаг exit 0 |
-| Frontend (job) | **success** (23/23 ui-logic + 20/20 ui-ops) |
-| Итог workflow | **conclusion = success** (оба job success) |
+| Run | SHA | Ruff | Backend pytest (прогресс-маркеры в логе) | Frontend | Итог |
+|---|---|---|---|---|---|
+| [49699300359](https://github.com/Andrew05812/mymp4/actions/runs/49699300359) | `04656de5eab6f7b482074467daec1e55c098b75c` | **SUCCESS** («All checks passed!», 02:11:53 UTC) | **реально запущен** (не skipped): 652 маркера = **648 `.` + 4 `s`, 0 F/E**; шаг exit 0 | **success** (23/23 + 20/20) | **success** |
+| [49699992129](https://github.com/Andrew05812/mymp4/actions/runs/49699992129) | `050d4aa7b18ee7446c9617752e6821c19d3867cc` | **SUCCESS** | **реально запущен**: те же 652 маркера = **648 `.` + 4 `s`, 0 F/E** | **success** | **success** |
 
-Данный docs-коммит (§5 заполнен) создаёт ещё один прогон на обновлённом
-main — его статус подтверждён в финальном отчёте closeout'а; изменения
-cosметичны (docs-only) и на результат CI влиять не могут.
+> Корректировка этой редакции: ранее здесь стояло «652 = 650 passed +
+> 2 skipped (совпадает с локальным прогоном)» — это НЕВЕРНО для CI.
+> Фактические прогресс-маркеры обоих CI-run'ов: 648 passed + **4 skipped**.
+> «650/2skip» — результат ЛОКАЛЬНОЙ Windows-среды и в CI не записывается.
+
+**Причины 4 CI-пропусков:** `4 skipped, reasons not established from quiet
+CI log` — workflow выполняет `pytest tests/ -q` БЕЗ `-r` флага, поэтому
+секция short-test-summary (с причинами) в логе отсутствует; итоговая
+сводка-строка в выгруженный лог не попала (обрыв на warnings summary).
+Попытки воспроизведения НЕ сошлись: Linux Docker + pytest 9.2.0 → 652
+passed / 0 skipped; Linux Docker + requirements-dev (pytest 8.x) → 0
+skipped (но 1 flaky failed — см. наблюдение в §4). На Windows Known-skips
+= 2 (POSIX-only signal handlers). Итог: 4-й пропуск — окружение-specific
+GitHub runner'а; не диагностирован, задокументирован как есть.
+
+Этот docs-only коммит создаёт следующий прогон на обновлённом main — его
+статус подтверждён в финальном отчёте (изменения docs-only, на результат
+CI влиять не могут).
 
 ## §6 Оставшаяся production acceptance (отдельный пункт закрытия эксплуатации)
 
