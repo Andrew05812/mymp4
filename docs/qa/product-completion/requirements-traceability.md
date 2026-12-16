@@ -56,3 +56,4 @@ E2E_ACCEPTANCE / REAL_TELEGRAM_ACCEPTANCE / ANDROID_ACCEPTANCE / PRODUCTION_ACCE
 | `bd0d40a` | FR-06: блок «Предполагаемое назначение» через реальный движок маршрутизации |
 | `95026d7` | fix(ui): список назначений пересылки реально пустой (`window.S` → `window.tgvState`); лейбл `album_overflow` |
 | `a9d965c` | test(qa): browser E2E FR-03/06/09 (15 проверок) + паритет fixture с продом |
+| `569a48e` | docs: корректировка записей после correctness-pass; CI GREEN run 49923749298 на этом SHA |
