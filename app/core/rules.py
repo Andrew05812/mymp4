@@ -17,10 +17,14 @@ TYPE_PHOTO = "photo"
 TYPE_DOCUMENT = "document"
 TYPE_ALBUM = "album"
 TYPE_OTHER = "other"
+# FR-07 (product-completion): a text message carrying a link is NOT plain
+# text — operators route link posts separately (topics «только ссылки»).
+# No media + a URL entity (or an URL-looking text) => TYPE_LINK.
+TYPE_LINK = "link"
 
 # Every content type the policy can allow/deny (used by Topics preview matrix).
 ALL_TYPES = (TYPE_VIDEO, TYPE_VIDEO_NOTE, TYPE_ANIMATION, TYPE_PHOTO,
-             TYPE_DOCUMENT, TYPE_ALBUM, TYPE_OTHER)
+             TYPE_DOCUMENT, TYPE_ALBUM, TYPE_OTHER, TYPE_LINK)
 
 # Caption modes
 CAP_KEEP = "keep"
@@ -51,6 +55,14 @@ class RuleConfig:
     # Plain text / link posts (no media). Conservative default: OFF, matching
     # the photo/document defaults — text is only routed when explicitly allowed.
     allow_text: bool = False
+    # FR-07: links get their OWN switch. None = «не задано» -> follows
+    # allow_text (existing configs keep behaving exactly as before this
+    # field existed). 0/1 = explicit operator decision.
+    allow_link: bool | None = None
+    # FR-07: document filters — comma-separated file extensions ("mp4,mkv")
+    # and MIME types ("video/mp4,image/*"). NULL/empty = filter inactive.
+    file_exts: str | None = None
+    file_mimes: str | None = None
     min_duration: int | None = None
     max_duration: int | None = None
     min_size: int | None = None
@@ -85,12 +97,33 @@ def classify_media(message) -> str:
         if mime.startswith("image/gif"):
             return TYPE_ANIMATION
         return TYPE_DOCUMENT
+    # FR-07: no media at all — a LINK message is a distinct type, not «other».
+    # Detected via real Telegram URL entities when available, plus a
+    # conservative text fallback (fake clients / plain forwards).
+    if _message_has_link(message):
+        return TYPE_LINK
     return TYPE_OTHER
+
+_URL_RE = re.compile(r"(?:https?://|www\.|t\.me/)", re.IGNORECASE)
+
+
+def _message_has_link(message) -> bool:
+    """True when the message carries a clickable link (entity or text URL)."""
+    entities = getattr(message, "entities", None) or []
+    for e in entities:
+        name = type(e).__name__
+        if name in ("MessageEntityTextLink", "MessageEntityTypeUrl"):
+            return True
+        if getattr(e, "url", None):
+            return True
+    text = getattr(message, "text", "") or ""
+    return bool(_URL_RE.search(text))
 
 
 def media_meta(message) -> dict:
     """Extract numeric media metadata that Telegram actually provided."""
-    meta = {"duration": None, "size": None, "width": None, "height": None}
+    meta = {"duration": None, "size": None, "width": None, "height": None,
+            "file_name": None, "mime": None}
     file = getattr(message, "file", None) or getattr(message, "document", None)
     if file is None:
         video = getattr(message, "video", None)
@@ -103,6 +136,14 @@ def media_meta(message) -> dict:
         h = getattr(file, "h", None) or getattr(file, "height", None)
         meta["width"] = int(w) if w else None
         meta["height"] = int(h) if h else None
+        # FR-07: document filters need the REAL file name + MIME (not just
+        # the name): mime_type comes from Telegram's own attribution.
+        fname = getattr(file, "file_name", None)
+        if fname:
+            meta["file_name"] = str(fname)
+        mime = getattr(file, "mime_type", None)
+        if mime:
+            meta["mime"] = str(mime).lower()
     photo = getattr(message, "photo", None)
     if photo is not None and meta["width"] is None:
         sizes = getattr(photo, "sizes", None)
@@ -111,6 +152,31 @@ def media_meta(message) -> dict:
             meta["width"] = getattr(last, "w", None)
             meta["height"] = getattr(last, "h", None)
     return meta
+
+
+def _match_file_filters(meta: dict, cfg) -> tuple[bool, str | None]:
+    """FR-07: extension + MIME filters for documents. Inactive when either
+    list is empty. An active filter on a message WITHOUT file metadata cannot
+    be verified — such messages are REJECTED with an honest reason (accepting
+    unverifiable files would make the filter decorative)."""
+    exts = [e.strip().lower().lstrip(".") for e in (cfg.file_exts or "").split(",") if e.strip()]
+    mimes = [m.strip().lower() for m in (cfg.file_mimes or "").split(",") if m.strip()]
+    if not exts and not mimes:
+        return True, None
+    fname = meta.get("file_name") or ""
+    mime = (meta.get("mime") or "").lower()
+    if exts:
+        ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+        if ext not in exts:
+            return False, (f"расширение файла «{ext or '?'}» не в списке "
+                           f"разрешённых ({cfg.file_exts})")
+    if mimes:
+        ok = any((m.endswith("/*") and mime.startswith(m[:-1])) or m == mime
+                 for m in mimes)
+        if not ok:
+            return False, (f"MIME-тип «{mime or '?'}» не в списке разрешённых "
+                           f"({cfg.file_mimes})")
+    return True, None
 
 
 def resolution(meta: dict) -> int | None:
@@ -162,6 +228,20 @@ def _row_partial(row) -> dict:
         allow_text = None
     if allow_text is not None:
         out["allow_text"] = bool(allow_text)
+    # FR-07 columns (v15): guarded — old DBs may not have them yet.
+    try:
+        allow_link = row["allow_link"]
+    except (IndexError, KeyError):
+        allow_link = None
+    if allow_link is not None:
+        out["allow_link"] = bool(allow_link)
+    for c in ("file_exts", "file_mimes"):
+        try:
+            v = row[c]
+        except (IndexError, KeyError):
+            v = None
+        if v:
+            out[c] = v
     for c in _NUM_COLS:
         v = row[c]
         if v is not None:
@@ -188,12 +268,13 @@ class RuleResolver:
         self.conn = conn
 
     _STR_COLS = ("include_keywords", "exclude_keywords", "keyword_mode",
-                 "caption_mode", "caption_template")
-    _NULLABLE_STR_COLS = ("include_keywords", "exclude_keywords", "caption_template")
+                 "caption_mode", "caption_template", "file_exts", "file_mimes")
+    _NULLABLE_STR_COLS = ("include_keywords", "exclude_keywords", "caption_template",
+                          "file_exts", "file_mimes")
 
     def global_config(self) -> RuleConfig:
         base = RuleConfig()
-        for k in _TYPE_COLS + _NUM_COLS + ("allow_album", "allow_text"):
+        for k in _TYPE_COLS + _NUM_COLS + ("allow_album", "allow_text", "allow_link"):
             v = self.conn.execute(
                 "SELECT value FROM settings WHERE key=?", (self._GLOBAL_PREFIX + k,)).fetchone()
             if v and v["value"] not in ("", "None"):
@@ -201,6 +282,9 @@ class RuleResolver:
                     val = v["value"]
                     if k in _TYPE_COLS or k in ("allow_album", "allow_text"):
                         setattr(base, k, val == "1")
+                    elif k == "allow_link":
+                        # tri-state: "null" = unset (follows allow_text)
+                        setattr(base, k, None if val == "null" else val == "1")
                     else:
                         setattr(base, k, int(val) if val != "null" else None)
                 except ValueError:
@@ -262,7 +346,9 @@ class RuleResolver:
         self._save("category_settings", "category_id", category_id, data)
 
     def _save(self, table: str, pk: str, pk_val: int, data: dict) -> None:
-        cols = _TYPE_COLS + _NUM_COLS + ("allow_album", "allow_text", "include_keywords",
+        cols = _TYPE_COLS + _NUM_COLS + ("allow_album", "allow_text",
+                                         "allow_link", "file_exts", "file_mimes",
+                                         "include_keywords",
                                          "exclude_keywords", "keyword_mode",
                                          "caption_mode", "caption_template",
                                          "inherit_rules")
@@ -272,7 +358,7 @@ class RuleResolver:
         values = []
         for c in present:
             v = data[c]
-            if c in _TYPE_COLS or c in ("allow_album", "allow_text"):
+            if c in _TYPE_COLS or c in ("allow_album", "allow_text", "allow_link"):
                 v = 1 if v else 0
             values.append(v)
         col_sql = ",".join(present)
@@ -288,14 +374,25 @@ class RuleResolver:
 def evaluate(cfg: RuleConfig, media_type: str, meta: dict,
              text: str) -> tuple[bool, str | None]:
     """Return (allowed, reason). When allowed, reason is None."""
-    allow = {
+    allow_map = {
         TYPE_VIDEO: cfg.allow_video, TYPE_VIDEO_NOTE: cfg.allow_video_note,
         TYPE_ANIMATION: cfg.allow_animation, TYPE_PHOTO: cfg.allow_photo,
         TYPE_DOCUMENT: cfg.allow_document, TYPE_ALBUM: cfg.allow_album,
-        TYPE_OTHER: cfg.allow_text,
-    }.get(media_type, False)
-    if not allow:
-        return False, f"тип «{media_type}» не разрешён"
+    }
+    if media_type == TYPE_LINK:
+        # FR-07: an explicit allow_link wins; unset (None) follows allow_text
+        # so every pre-existing configuration keeps its exact behaviour.
+        allow = cfg.allow_link if cfg.allow_link is not None else cfg.allow_text
+        if not allow:
+            return False, "тип «link» (сообщение со ссылкой) не разрешён"
+    elif media_type == TYPE_OTHER:
+        allow = cfg.allow_text
+        if not allow:
+            return False, f"тип «{media_type}» не разрешён"
+    else:
+        allow = allow_map.get(media_type, False)
+        if not allow:
+            return False, f"тип «{media_type}» не разрешён"
 
     duration = meta.get("duration")
     if duration is not None:
@@ -315,11 +412,17 @@ def evaluate(cfg: RuleConfig, media_type: str, meta: dict,
             return False, f"разрешение ниже минимума {cfg.min_resolution}"
         if cfg.max_resolution is not None and res > cfg.max_resolution:
             return False, f"разрешение выше максимума {cfg.max_resolution}"
+    # FR-07: extension / MIME filters (documents).
+    ok_f, why_f = _match_file_filters(meta, cfg)
+    if not ok_f:
+        return False, why_f
     inc = _split_keywords(cfg.include_keywords)
     if inc and not keywords_match(text, inc, cfg.keyword_mode):
         return False, "ключевые слова (include) не совпадают"
     exc = _split_keywords(cfg.exclude_keywords)
-    if exc and keywords_match(text, exc, KEYWORD_ANY):
+    # FR-07: exclude honoured the configured keyword_mode (was hardcoded
+    # KEYWORD_ANY — «исключать по точной фразе» silently degraded to «any»).
+    if exc and keywords_match(text, exc, cfg.keyword_mode):
         return False, "найдено запрещённое слово (exclude)"
     return True, None
 

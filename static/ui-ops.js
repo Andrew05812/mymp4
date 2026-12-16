@@ -806,7 +806,8 @@ var TGV_RULE_TYPES = [
   ['allow_photo', 'Фото'],
   ['allow_document', 'Документ'],
   ['allow_album', 'Альбом'],
-  ['allow_text', 'Текст']
+  ['allow_text', 'Текст'],
+  ['allow_link', 'Ссылки']
 ];
 
 var TGV_KW_MODES = [
@@ -855,6 +856,15 @@ function tgvRulesFormHtml(r) {
     '<div class="card" style="margin:8px 0"><b>Разрешение (макс. сторона)</b>' +
       '<div class="numgrid">' + tgvNumField('min_resolution', 'мин', r.min_resolution) +
       tgvNumField('max_resolution', 'макс', r.max_resolution) + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Файлы (для документов)</b>' +
+      '<div class="fieldrow"><span>Расширения</span>' +
+      '<input type="text" data-k="file_exts" value="' +
+      tgvEsc(r.file_exts || '') + '" placeholder="mp4, mkv (пусто = без фильтра)"></div>' +
+      '<div class="fieldrow"><span>MIME-типы</span>' +
+      '<input type="text" data-k="file_mimes" value="' +
+      tgvEsc(r.file_mimes || '') + '" placeholder="video/mp4, image/* (пусто = без фильтра)"></div>' +
+      '<div class="hint">Фильтруется имя файла и фактический MIME из Telegram. ' +
+      'Сообщения без имени файла при заданном фильтре не пропускаются.</div></div>' +
     '<div class="card" style="margin:8px 0"><b>Ключевые слова</b>' +
       '<div class="fieldrow"><span>Включать</span>' +
       '<input type="text" data-k="include_keywords" value="' +
@@ -1157,9 +1167,9 @@ var TGV_TOPICS = { list: [], mode: 'legacy', editId: null, formOpen: false,
 function tgvTopicTypes(policy) {
   var names = { allow_video: 'видео', allow_video_note: 'видео-заметки',
     allow_animation: 'GIF/MP4', allow_photo: 'фото', allow_document: 'документы',
-    allow_album: 'альбомы', allow_text: 'текст' };
+    allow_album: 'альбомы', allow_text: 'текст', allow_link: 'ссылки' };
   var keys = ['allow_video', 'allow_video_note', 'allow_animation', 'allow_photo',
-    'allow_document', 'allow_album', 'allow_text'];
+    'allow_document', 'allow_album', 'allow_text', 'allow_link'];
   return keys.map(function (k) {
     var v = policy ? policy[k] : undefined;
     var c = v ? 'background:rgba(45,150,90,.15);color:var(--ok,#1a7f37)' :
@@ -1228,7 +1238,9 @@ function tgvTopicFormHtml() {
     chk('allow_video', 'видео') + chk('allow_video_note', 'видео-заметки') +
     chk('allow_animation', 'GIF/MP4') + chk('allow_photo', 'фото') +
     chk('allow_document', 'документы') + chk('allow_album', 'альбомы') +
-    chk('allow_text', 'текст') + '</div>' +
+    chk('allow_text', 'текст') + chk('allow_link', 'ссылки') + '</div>' +
+    '<label>Расширения файлов (через запятую) <input data-tpf="file_exts" value="' + tgvEsc(p.file_exts || '') + '" placeholder="mp4, mkv"></label>' +
+    '<label>MIME-типы (через запятую) <input data-tpf="file_mimes" value="' + tgvEsc(p.file_mimes || '') + '" placeholder="video/mp4, image/*"></label>' +
     num('min_duration', 'Мин. длительность (с)', p.min_duration) +
     num('max_duration', 'Макс. длительность (с)', p.max_duration) +
     num('min_size', 'Мин. размер (Б)', p.min_size) +
@@ -1253,7 +1265,7 @@ function tgvTopicPreviewHtml() {
     '<div class="statrow"><b>Предпросмотр: ' + tgvEsc(t ? t.name : '') + '</b></div>' +
     tgvTopicActivityHtml() +
     '<label>Тип контента <select id="topicPreviewType">' +
-    ['video', 'video_note', 'animation', 'photo', 'document', 'album', 'other']
+    ['video', 'video_note', 'animation', 'photo', 'document', 'album', 'other', 'link']
       .map(function (m) { return '<option value="' + m + '"' + (TGV_TOPICS.mediaType === m ? ' selected' : '') + '>' + m + '</option>'; }).join('') +
     '</select></label>' +
     '<label>Текст/капшион <input id="topicPreviewText" value="" placeholder="(необязательно)"></label>' +

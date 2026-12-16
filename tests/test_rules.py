@@ -150,3 +150,111 @@ def test_effective_applies_global_keywords(db):
                                       source_id=900, category_id=None,
                                       media_type=rules.TYPE_VIDEO)
     assert ok is False and "ключевые слова" in reason
+
+
+# ---------------------------------------------------------------------------
+# FR-07 (product-completion): link-vs-text classification, ext/MIME filters,
+# exclude keyword_mode.
+# ---------------------------------------------------------------------------
+
+class _LinkMsg:
+    video = None; gif = False; video_note = None; photo = None; document = None
+    text = "Смотрите https://example.com/post"
+    entities = []
+
+
+class _PlainMsg:
+    video = None; gif = False; video_note = None; photo = None; document = None
+    text = "просто текст без ссылки"
+    entities = []
+
+
+class _EntityLink:
+    def __init__(self):
+        self.url = "https://t.me/durov/1"
+
+
+class _EntityMsg:
+    video = None; gif = False; video_note = None; photo = None; document = None
+    text = "клик"
+    entities = [_EntityLink()]
+
+
+def test_classify_media_link_vs_text():
+    assert rules.classify_media(_LinkMsg()) == "link"
+    assert rules.classify_media(_PlainMsg()) == "other"
+    assert rules.classify_media(_EntityMsg()) == "link"
+
+
+def test_evaluate_link_gate_tristate():
+    # allow_link unset (None) -> follows allow_text (legacy behaviour)
+    cfg = RuleConfig(allow_text=False)
+    ok, why = rules.evaluate(cfg, "link", {}, "x")
+    assert ok is False and "link" in why
+    cfg.allow_text = True
+    assert rules.evaluate(cfg, "link", {}, "x")[0] is True
+    # explicit allow_link=0 overrides allow_text=1
+    cfg.allow_link = False
+    assert rules.evaluate(cfg, "link", {}, "x")[0] is False
+    # explicit allow_link=1 overrides allow_text=0
+    cfg = RuleConfig(allow_text=False, allow_link=True)
+    assert rules.evaluate(cfg, "link", {}, "x")[0] is True
+
+
+class _Doc:
+    file_name = "archive.zip"; mime_type = "application/zip"; size = 10
+    duration = 0; w = None; h = None
+
+
+class _DocMsg:
+    video = None; gif = False; video_note = None; photo = None
+    document = _Doc(); text = ""
+    entities = []
+
+
+def test_document_ext_and_mime_filters():
+    meta = rules.media_meta(_DocMsg())
+    assert meta["file_name"] == "archive.zip" and meta["mime"] == "application/zip"
+    # inactive filters -> allowed
+    cfg = RuleConfig(allow_document=True)
+    assert rules.evaluate(cfg, "document", meta, "")[0] is True
+    # extension match / mismatch
+    cfg.file_exts = "zip, rar"
+    assert rules.evaluate(cfg, "document", meta, "")[0] is True
+    cfg.file_exts = "mp4, mkv"
+    ok, why = rules.evaluate(cfg, "document", meta, "")
+    assert ok is False and "расширение" in why
+    # MIME exact + wildcard
+    cfg.file_exts = None
+    cfg.file_mimes = "video/mp4"
+    assert rules.evaluate(cfg, "document", meta, "")[0] is False
+    cfg.file_mimes = "application/*"
+    assert rules.evaluate(cfg, "document", meta, "")[0] is True
+    cfg.file_mimes = "image/*"
+    assert rules.evaluate(cfg, "document", meta, "")[0] is False
+
+
+def test_exclude_keywords_honour_keyword_mode():
+    # phrase mode: "красная шапка" matches only the full phrase
+    cfg = RuleConfig(allow_text=True, exclude_keywords="красная шапка",
+                     keyword_mode="phrase")
+    assert rules.evaluate(cfg, "other", {}, "красная")[0] is True
+    assert rules.evaluate(cfg, "other", {}, "красная шапка тут")[0] is False
+    # regex mode
+    cfg = RuleConfig(allow_text=True, exclude_keywords=r"spam\d+",
+                     keyword_mode="regex")
+    assert rules.evaluate(cfg, "other", {}, "spam42")[0] is False
+    assert rules.evaluate(cfg, "other", {}, "spamhere")[0] is True
+
+
+def test_topic_policy_roundtrip_new_fields(db):
+    from app.core import topics as topics_mod
+    d = {"allow_text": 0, "allow_link": 1, "file_exts": "mp4,mkv",
+         "file_mimes": "video/*"}
+    p = topics_mod.policy_from_dict(d)
+    assert p.allow_link is True and p.file_exts == "mp4,mkv"
+    flat = topics_mod.policy_to_dict(p)
+    assert flat["allow_link"] == 1 and flat["file_exts"] == "mp4,mkv"
+    # all new fields are in POLICY_FIELDS (topics persistence contract)
+    for k in ("allow_link", "file_exts", "file_mimes"):
+        assert k in topics_mod.POLICY_FIELDS

@@ -659,6 +659,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         include_keywords: str | None = None
         exclude_keywords: str | None = None
         keyword_mode: str | None = None
+        # FR-07 (product-completion): link-vs-text split + document filters.
+        # allow_link None = «follow allow_text»; file_exts/file_mimes are
+        # comma-separated lists, empty/None = filter inactive.
+        allow_link: bool | None = None
+        file_exts: str | None = Field(default=None, max_length=500)
+        file_mimes: str | None = Field(default=None, max_length=500)
         # 3.13.0 T1.2: validate against the rules engine's lexicon. Before
         # this the API accepted anything (the 3.10 topic form offered
         # none/original/template, silently treated as "keep").
@@ -700,7 +706,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     def put_global_rules(r: RulesIn = Body(...)):
         for k, v in _rules_payload(r).items():
             if k in ("allow_video", "allow_video_note", "allow_animation",
-                     "allow_photo", "allow_document", "allow_album"):
+                     "allow_photo", "allow_document", "allow_album",
+                     "allow_text", "allow_link"):
                 v = "1" if v else "0"
             elif v is None:
                 v = "null"
@@ -768,6 +775,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         include_keywords: str | None = None
         exclude_keywords: str | None = None
         keyword_mode: str | None = None
+        # FR-07 (product-completion): same additions as RulesIn.
+        allow_link: bool | None = None
+        file_exts: str | None = Field(default=None, max_length=500)
+        file_mimes: str | None = Field(default=None, max_length=500)
         # 3.13.0 T1.2: same lexicon validation as RulesIn.
         caption_mode: str | None = Field(
             default=None, pattern="^(keep|replace|prepend|append|remove)$")
