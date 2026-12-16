@@ -358,6 +358,7 @@ function tgvRenderQueue(d) {
 function tgvIntakeStageLabel(stage) {
   if (stage === 'capture') return 'Захват поста';
   if (stage === 'queue_enqueue') return 'Добавление в очередь';
+  if (stage === 'album_overflow') return 'Аномальный альбом';
   return stage || 'приём';
 }
 

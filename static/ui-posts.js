@@ -415,7 +415,7 @@
   function openPosts(sourceId) {
     state.sourceId = sourceId;
     state.selected = new Set();
-    var src = (window.S && S.sources || []).find(function (x) { return x.id === sourceId; });
+    var src = ((window.tgvState && window.tgvState.sources) || []).find(function (x) { return x.id === sourceId; });
     if (src) state.lastSource = src;
     var modal = byId('postsModal');
     if (byId('postsTitle')) byId('postsTitle').textContent = 'Посты: ' + (src ? src.title : sourceId);
@@ -513,7 +513,7 @@
       '<div id="allList"></div>' +
       '<div style="text-align:center;padding:10px"><button type="button" class="btn plain" id="allMore" style="display:none">Загрузить ещё</button></div>';
     var ssel = byId('allSrc');
-    (window.S && S.sources || []).forEach(function (s) {
+    ((window.tgvState && window.tgvState.sources) || []).forEach(function (s) {
       var o = document.createElement('option'); o.value = s.id; o.textContent = (s.title || ('#' + s.id)); ssel.appendChild(o);
     });
     ssel.value = allPostsState.source_id || '';
@@ -991,7 +991,7 @@
     byId('forwardModal').classList.add('open');
     // populate destinations: channels from sources + enabled Topics (3.10.1).
     var dest = byId('fwdDest');
-    (window.S && S.sources || []).forEach(function (s) {
+    ((window.tgvState && window.tgvState.sources) || []).forEach(function (s) {
       if (s.kind === 'channel') { var o = document.createElement('option'); o.value = 'ch:' + s.id; o.textContent = s.title + ' (ID ' + s.id + ')'; dest.appendChild(o); }
     });
     api('/api/topics', 'GET').then(function (tj) {
