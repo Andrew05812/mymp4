@@ -320,3 +320,26 @@ test('T2.4: queue rows render selection checkboxes and a bulk-delete button', as
   const fn = src.match(/function tgvQueueRow\(t\) \{[\s\S]*?\n\}/)[0];
   assert.match(fn, /var check = deletable/, 'checkbox only for deletable rows');
 });
+
+test('intake-errors block (FR-02 product-completion): labels, row, handlers', async () => {
+  const { readFileSync } = await import('node:fs');
+  assert.equal(u.tgvIntakeStageLabel('capture'), 'Захват поста');
+  assert.equal(u.tgvIntakeStageLabel('queue_enqueue'), 'Добавление в очередь');
+  const row = u.tgvIntakeRow({
+    id: 5, stage: 'queue_enqueue', source_id: -100, source_title: '<b>K</b>',
+    tg_msg_id: 7, error_text: 'boom', error_class: 'RuntimeError',
+    occurrences: 3, last_seen_at: Date.now() / 1000,
+  });
+  assert.match(row, /data-testid="intake-row"/);
+  assert.match(row, /data-iretry="5"/);
+  assert.match(row, /data-idismiss="5"/);
+  assert.match(row, /Добавление в очередь/);
+  assert.match(row, /&lt;b&gt;K&lt;\/b&gt;/, 'source title is escaped');
+  assert.match(row, /повторено раз: 3/, 'occurrences shown when > 1');
+  // the queue renderer must pull the journal, and the pane must surface it
+  const src = readFileSync(new URL('../static/ui-ops.js', import.meta.url), 'utf8');
+  assert.match(src, /api\('\/api\/intake-errors'\)/, 'queue pane fetches the journal');
+  assert.match(src, /data-iretry/, 'retry handler exists');
+  assert.match(src, /data-idismiss/, 'dismiss handler exists');
+  assert.match(src, /intake-errors/, 'retry hits the journal endpoint');
+});

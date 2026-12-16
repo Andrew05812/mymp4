@@ -86,7 +86,7 @@ class ThreadLocalConnection:
                     pass
             self._conns.clear()
 
-CURRENT_VERSION = 13
+CURRENT_VERSION = 14
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -333,6 +333,20 @@ class Database:
                     conn.execute("ALTER TABLE sources_v13_new RENAME TO sources")
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','13') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 14:
+                # product-completion / FR-02: intake-error journal. Messages
+                # whose capture or queue-add FAILED were previously lost in
+                # the logs; the operator now sees, dismisses and safely
+                # re-adds them in the UI. Purely additive (new table, no
+                # existing object touched): the v13 code simply never reads
+                # `intake_errors`, so rollback = deploy v13 code or restore
+                # a backup. CREATE IF NOT EXISTS keeps it idempotent.
+                from app.core.intake import INTAKE_ERRORS_SQL
+                conn.executescript(INTAKE_ERRORS_SQL)
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','14') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             conn.commit()

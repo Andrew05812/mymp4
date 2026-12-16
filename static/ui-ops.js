@@ -345,6 +345,59 @@ function tgvRenderQueue(d) {
     '</div>';
   document.getElementById('ops-queue').innerHTML =
     tgvPaneHead('queue', 'Очередь') + state + stats + actions + rows;
+  tgvIntakeBlock();
+}
+
+// -- intake errors (FR-02, product-completion) --------------------------------
+// Messages whose capture / queue-add FAILED never become queue tasks, so they
+// are invisible in the queue list. The backend journals them (intake_errors,
+// schema v14); this block shows the operator the cause with «Повторить»
+// (safe re-add) and «Скрыть» (dismiss) actions. Rendered INTO the queue pane
+// asynchronously after the queue list itself.
+function tgvIntakeStageLabel(stage) {
+  if (stage === 'capture') return 'Захват поста';
+  if (stage === 'queue_enqueue') return 'Добавление в очередь';
+  return stage || 'приём';
+}
+
+function tgvIntakeRow(e) {
+  var when = '';
+  try {
+    when = new Date(Number(e.last_seen_at) * 1000).toLocaleString('ru-RU',
+      { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  } catch (ignored) { when = ''; }
+  var src = e.source_title
+    ? tgvEsc(e.source_title)
+    : 'источник ' + tgvEsc(e.source_id);
+  var occ = Number(e.occurrences || 1) > 1
+    ? ' · повторено раз: ' + tgvEsc(e.occurrences) : '';
+  return '<div class="qrow" data-testid="intake-row" data-intake="' + tgvEsc(e.id) + '">' +
+    '<div class="qtop"><span class="pill bad" title="' + tgvEsc(e.stage) + '">' +
+    tgvEsc(tgvIntakeStageLabel(e.stage)) + '</span>' +
+    '<span class="qsub">' + src + ' · сообщение ' + tgvEsc(e.tg_msg_id) +
+    (when ? ' · ' + tgvEsc(when) : '') + occ + '</span></div>' +
+    '<div class="qerr">' + tgvEsc(tgvHumanLine(e.error_text) || e.error_text || '') +
+    (e.error_class ? ' (' + tgvEsc(e.error_class) + ')' : '') + '</div>' +
+    '<div class="qact">' +
+    '<button type="button" class="ghost" data-iretry="' + tgvEsc(e.id) + '">Повторить</button>' +
+    '<button type="button" class="ghost" data-idismiss="' + tgvEsc(e.id) + '">Скрыть</button>' +
+    '</div></div>';
+}
+
+function tgvIntakeBlock() {
+  api('/api/intake-errors').then(function (r) {
+    if (!r || !r.items || !r.items.length) return;
+    var el = document.getElementById('ops-queue');
+    if (!el) return;
+    var box = document.createElement('div');
+    box.setAttribute('data-testid', 'intake-errors');
+    box.innerHTML = '<div class="panehead" style="margin-top:12px"><b>Ошибки приёма (' +
+      r.items.length + ')</b></div>' +
+      '<div class="statrow"><span class="pill bad">внимание</span>' +
+      '<span>Эти сообщения не попали в очередь. Проверьте причину, повторите или скройте.</span></div>' +
+      r.items.map(tgvIntakeRow).join('');
+    el.appendChild(box);
+  }).catch(function () { /* the queue pane itself already reports API errors */ });
 }
 
 // -- history ---------------------------------------------------------------
@@ -1445,6 +1498,24 @@ document.addEventListener('click', function (ev) {
     return;
   }
 
+  // intake-error journal (FR-02): safe re-add / dismiss
+  var iretry = ev.target.closest('[data-iretry]');
+  if (iretry) {
+    api('/api/intake-errors/' + iretry.dataset.iretry + '/retry', 'POST').then(function () {
+      tgvToast('Сообщение добавлено повторно');
+      tgvLoad('queue');
+    }).catch(function (e) { tgvToast('Не удалось повторить: ' + tgvErrorText(e.message), 'error'); });
+    return;
+  }
+  var idismiss = ev.target.closest('[data-idismiss]');
+  if (idismiss) {
+    api('/api/intake-errors/' + idismiss.dataset.idismiss + '/dismiss', 'POST').then(function () {
+      tgvToast('Ошибка приёма скрыта');
+      tgvLoad('queue');
+    }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    return;
+  }
+
   var cancel = ev.target.closest('[data-cancel]');
   if (cancel) {
     tgvConfirm('Отменить задачу #' + cancel.dataset.cancel + '?',
@@ -1602,6 +1673,7 @@ if (typeof module !== 'undefined' && module.exports) {
     tgvRenderMonitor: tgvRenderMonitor, tgvRenderBackup: tgvRenderBackup,
     tgvRenderRules: tgvRenderRules, tgvShow: tgvShow, tgvLoad: tgvLoad,
     tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel,
+    tgvIntakeRow: tgvIntakeRow, tgvIntakeStageLabel: tgvIntakeStageLabel,
     tgvTopicFormHtml: tgvTopicFormHtml,
     tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead,
     tgvErrorText: tgvErrorText, tgvRestore: tgvRestore,

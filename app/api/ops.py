@@ -236,7 +236,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                  post_store=None, access=None, account_store=None,
                  account_manager=None,
                  frame_dir=None, auth_required=False, target_chat=None,
-                 media_ticket_key=None):
+                 media_ticket_key=None, intake_store=None, intake_readd=None):
     """Register management routes on an existing FastAPI app."""
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
@@ -519,6 +519,53 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 status_code=409,
                 detail=(f"only delivery_unknown tasks can be verified for retry "
                         f"(current status: {row.get('status')})"))
+        return {"ok": True}
+
+    # -- intake errors (FR-02, product-completion) --------------------------
+    # Messages whose capture / queue-add FAILED are journaled by the intake
+    # pipeline (app.py) and surfaced here: the operator sees the cause, can
+    # dismiss the record, or safely re-add the message when possible.
+
+    @app.get("/api/intake-errors", dependencies=[Depends(auth_dep)])
+    def intake_errors_list(include_resolved: int = 0, limit: int = 100):
+        if intake_store is None:
+            return {"items": [], "open": 0}
+        items = intake_store.list(include_resolved=bool(include_resolved),
+                                  limit=max(1, min(int(limit), 500)))
+        return {"items": items, "open": intake_store.open_count()}
+
+    @app.post("/api/intake-errors/{error_id}/dismiss", dependencies=[Depends(auth_dep)])
+    def intake_error_dismiss(error_id: int):
+        if intake_store is None or not intake_store.dismiss(error_id):
+            raise HTTPException(status_code=404, detail="open intake error not found")
+        return {"ok": True}
+
+    @app.post("/api/intake-errors/{error_id}/retry", dependencies=[Depends(auth_dep)])
+    async def intake_error_retry(error_id: int):
+        """Safely re-add the failed message. The re-add itself (work_queue
+        enqueue or media re-capture) lives in the app-level `intake_readd`
+        callable; a failure re-journals the error (occurrences++) instead of
+        silently dropping it."""
+        if intake_store is None:
+            raise HTTPException(status_code=404, detail="intake journal unavailable")
+        row = intake_store.get(error_id)
+        if not row or row.get("status") != "open":
+            raise HTTPException(status_code=404, detail="open intake error not found")
+        if intake_readd is None:
+            raise HTTPException(status_code=409, detail="re-add unavailable")
+        try:
+            await intake_readd(row)
+        except Exception as exc:  # honest re-journal, then 409
+            intake_store.record(
+                stage=row["stage"], source_id=row["source_id"],
+                tg_msg_id=row["tg_msg_id"], exc=exc,
+                source_title=row.get("source_title"),
+                account_id=row.get("account_id"),
+                detail={"retry_of": error_id})
+            raise HTTPException(
+                status_code=409,
+                detail=f"re-add failed: {exc.__class__.__name__}: {str(exc)[:200]}") from None
+        intake_store.mark_retried(error_id)
         return {"ok": True}
 
     # -- source pause -----------------------------------------------------
