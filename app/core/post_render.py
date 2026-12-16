@@ -13,8 +13,27 @@ from dataclasses import dataclass
 from app.core import rules
 from app.core.posts import Post
 
-# Telegram's hard limit for a single caption/message text.
+# Telegram's hard limit for a plain text message.
 TG_TEXT_LIMIT = 4096
+# Telegram Bot API hard limit for a MEDIA caption (send_file caption, album
+# caption). A caption longer than this makes the whole send fail with a
+# Bad Request — the product therefore enforces 1024 for media posts and
+# 4096 only for text-only posts (product-completion FR-05: the previous
+# 4096-for-everything limit let the editor «save» a caption that the send
+# path could never deliver).
+TG_MEDIA_CAPTION_LIMIT = 1024
+
+
+def caption_limit(post: Post | None) -> int:
+    """The deliverable caption limit for a post: 1024 for media, 4096 for text.
+
+    Unknown/missing kind is treated as MEDIA (conservative): an over-limit
+    caption on a media post fails the ENTIRE send, so clamping to 1024 is
+    always deliverable, while 4096 would silently break delivery."""
+    kind = getattr(post, "kind", None) or ""
+    if kind in ("text", "link"):
+        return TG_TEXT_LIMIT
+    return TG_MEDIA_CAPTION_LIMIT
 
 
 @dataclass
@@ -50,13 +69,14 @@ def render_post_caption(post: Post, *, vars_: dict | None = None) -> RenderedCap
         out = rules.apply_caption(cfg, original, vars_ or {})
         out = (out or "").strip("\n")
     truncated = False
-    if len(out) > TG_TEXT_LIMIT:
+    limit = caption_limit(post)
+    if len(out) > limit:
         # Keep the tail (where a template usually appends the source/date) by
         # trimming the head; this is an honest, deterministic truncation.
-        out = out[-TG_TEXT_LIMIT:]
+        out = out[-limit:]
         truncated = True
     return RenderedCaption(text=out, truncated=truncated,
-                           original_length=len(original), limit=TG_TEXT_LIMIT)
+                           original_length=len(original), limit=limit)
 
 
 def _utf16_spans(text):

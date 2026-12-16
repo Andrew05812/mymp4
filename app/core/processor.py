@@ -260,6 +260,16 @@ class VideoProcessor:
             queue.complete(tid, destination=(dests[0]["chat_id"] or self.target_chat))
             return "succeeded"
 
+        from app.core import post_render as _pr
+        # FR-05: a caption longer than Telegram's MEDIA limit (1024) fails the
+        # ENTIRE send. The topics render path (preview_caption/apply_caption)
+        # has no limit of its own, so clamp defensively AT THE SEND BOUNDARY —
+        # the same deterministic tail-keep rule as post_render. Text-only
+        # sends keep the 4096 text limit.
+        _has_media = bool(album) or bool(getattr(msg, "media", None))
+        _cap_limit = (_pr.TG_MEDIA_CAPTION_LIMIT if _has_media
+                      else _pr.TG_TEXT_LIMIT)
+
         queue.start_delivery(tid)
         for d in to_send:
             chat = d["chat_id"] or self.target_chat
@@ -271,6 +281,10 @@ class VideoProcessor:
                 caption = topics_mod.preview_caption(t, original_text, vars_=ctx)
             else:
                 caption = fallback_caption
+            if caption and len(caption) > _cap_limit:
+                log.warning("caption clamped to %d for msg=%s (Telegram limit)",
+                            _cap_limit, task.get("tg_msg_id"))
+                caption = caption[-_cap_limit:]
             try:
                 if album:
                     media = [m.media for m in album if m.media is not None]
@@ -354,9 +368,20 @@ class VideoProcessor:
         ctx = self._caption_context(msg, source_id, category_id)
         explicit = self._explicit_post_caption(msg, source_id, category_id, ctx)
         if explicit is not None:
-            return explicit
-        cfg = self.resolver.effective(source_id, category_id)
-        return rules.apply_caption(cfg, getattr(msg, "text", "") or "", ctx)
+            caption = explicit
+        else:
+            cfg = self.resolver.effective(source_id, category_id)
+            caption = rules.apply_caption(cfg, getattr(msg, "text", "") or "", ctx)
+        # FR-05: the legacy path renders WITHOUT any length limit — a caption
+        # over Telegram's 1024-char media limit fails the whole send. Clamp at
+        # the boundary (same tail-keep rule as post_render); the explicit path
+        # already went through post_render, the rules path did not.
+        from app.core import post_render as _pr
+        limit = _pr.TG_MEDIA_CAPTION_LIMIT
+        if caption and len(caption) > limit:
+            log.warning("caption clamped to %d (Telegram media caption limit)", limit)
+            caption = caption[-limit:]
+        return caption
 
     async def _send_single(self, client, queue, task, msg, source_id,
                            category_id, topic_id) -> str:

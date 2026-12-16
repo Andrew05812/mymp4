@@ -190,9 +190,42 @@ def test_render_template_substitution(tmp_path):
     assert r.text == "From Ch\norig"
 
 def test_render_truncates_to_limit(tmp_path):
+    # _mk_post produces a PHOTO post -> the deliverable limit is Telegram's
+    # MEDIA caption limit (1024), not the 4096 text limit (FR-05).
     p = _mk_post(tmp_path, caption="x" * 9000, mode="keep")
     r = post_render.render_post_caption(p)
+    assert r.truncated is True and len(r.text) == post_render.TG_MEDIA_CAPTION_LIMIT
+    assert r.limit == 1024
+
+def test_render_text_post_keeps_4096_limit(tmp_path):
+    import sqlite3
+
+    from app.core.db import Database
+    conn = sqlite3.connect(str(tmp_path / "t.db")); Database(conn)
+    ps = _PS(conn)
+
+    class M:
+        def __init__(s):
+            s.video = None; s.gif = False; s.video_note = None
+            s.photo = None; s.document = None; s.animation = None
+            s.text = "x" * 9000
+
+    p = ps.capture_single(source_id=1, origin_chat=-1, origin_msg_id=1, message=M())
+    assert p.kind == "text"
+    r = post_render.render_post_caption(p)
     assert r.truncated is True and len(r.text) == 4096
+    assert r.limit == 4096
+
+def test_caption_limit_kind_matrix():
+    class P:
+        def __init__(self, kind):
+            self.kind = kind
+    for kind in ("photo", "video", "album", "document"):
+        assert post_render.caption_limit(P(kind)) == 1024, kind
+    for kind in ("text", "link"):
+        assert post_render.caption_limit(P(kind)) == 4096, kind
+    for kind in ("", None, "mystery"):
+        assert post_render.caption_limit(P(kind)) == 1024, kind
 
 def test_preview_and_send_use_same_renderer(tmp_path):
     # The guarantee: preview and send both call render_post_caption, so they

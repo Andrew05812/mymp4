@@ -1455,6 +1455,42 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # rules (auto-send re-renders the caption from the rules).
             reset_to_rules: bool = False
 
+        class CaptionPreviewIn(BaseModel):
+            caption: str = Field(max_length=100000)
+            mode: str = Field(pattern="^(keep|replace|prepend|append|remove)$")
+            template: str | None = Field(default=None, max_length=2000)
+            reset_to_rules: bool = False
+
+        @app.post("/api/posts/{post_id}/caption-preview", dependencies=[Depends(auth_dep)])
+        def post_caption_preview(post_id: int, r: CaptionPreviewIn):
+            """FR-05 (product-completion): render the DRAFT caption through the
+            exact send mechanism (post_render.render_post_caption / the rules)
+            WITHOUT saving anything. The editor shows this server-rendered text,
+            so the preview can never diverge from what will be delivered.
+
+            Returns the final text, the deliverable limit (1024 for media
+            posts, 4096 for text-only), the truncation flag and the code-point
+            length the UI counter should show."""
+            if post_store is None:
+                raise HTTPException(status_code=503, detail="post library unavailable")
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            from app.core import post_render
+            src = _source_meta(database, p.source_id, source_cache)
+            if r.reset_to_rules:
+                rendered = _post_rendered_caption(p, src, database, rule_resolver)
+            else:
+                import dataclasses
+                draft = dataclasses.replace(
+                    p, caption=r.caption, caption_mode=r.mode,
+                    caption_template=r.template, caption_explicit=1)
+                rendered = post_render.render_post_caption(
+                    draft, vars_=_caption_vars(p, src))
+            return {"rendered": rendered.to_dict(),
+                    "over_limit": bool(rendered.truncated),
+                    "length": len(rendered.text)}
+
         class ForwardPostRequest(BaseModel):
             post_id: int
             dest_channel: int

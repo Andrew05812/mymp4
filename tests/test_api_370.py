@@ -992,3 +992,55 @@ def test_topic_activity_and_errors(env):
     _, kw2 = fe.calls[0]
     assert kw2["detail"] == "[dest_topic=" + str(tid) + "; forum=7]"
     assert "dest_topic_id" not in kw2 and "dest_forum" not in kw2
+
+
+# -- FR-05 (product-completion): server-rendered caption preview -------------
+def test_caption_preview_renders_via_send_mechanism(env):
+    c = env["client"]
+    p = _seed_post(env, msg_id=5101, caption="orig", kind="photo")
+    # replace mode: the draft text IS the deliverable caption
+    r = c.post(f"/api/posts/{p.id}/caption-preview",
+               json={"caption": "NEW DESC", "mode": "replace"}, headers=H())
+    assert r.status_code == 200
+    body = r.json()
+    assert body["rendered"]["text"] == "NEW DESC"
+    # media post -> Telegram's 1024 media caption limit, honestly reported
+    assert body["rendered"]["limit"] == 1024
+    assert body["over_limit"] is False
+    # preview must NOT persist anything
+    assert c.get(f"/api/posts/{p.id}", headers=H()).json()["caption"] == "orig"
+
+
+def test_caption_preview_template_and_limits(env):
+    c = env["client"]
+    p = _seed_post(env, msg_id=5102, caption="base", kind="photo")
+    r = c.post(f"/api/posts/{p.id}/caption-preview",
+               json={"caption": "{source_title}!", "mode": "replace",
+                     "template": "{source_title}!"}, headers=H())
+    assert r.status_code == 200
+    # over-limit draft (media post, 1024): truncated + flagged, limit reported
+    r = c.post(f"/api/posts/{p.id}/caption-preview",
+               json={"caption": "x" * 5000, "mode": "replace"}, headers=H())
+    body = r.json()
+    assert body["over_limit"] is True
+    assert body["rendered"]["limit"] == 1024
+    assert len(body["rendered"]["text"]) == 1024
+
+
+def test_caption_preview_append_mode_keeps_original(env):
+    c = env["client"]
+    p = _seed_post(env, msg_id=5103, caption="base text", kind="photo")
+    # API contract (same body the editor sends): `caption` is the ORIGINAL
+    # text kept intact; the appended part rides in `template`.
+    r = c.post(f"/api/posts/{p.id}/caption-preview",
+               json={"caption": "base text", "mode": "append", "template": "tail"},
+               headers=H())
+    assert r.status_code == 200
+    assert r.json()["rendered"]["text"] == "base text\ntail"
+
+
+def test_caption_preview_404(env):
+    c = env["client"]
+    r = c.post("/api/posts/999999/caption-preview",
+               json={"caption": "x", "mode": "replace"}, headers=H())
+    assert r.status_code == 404

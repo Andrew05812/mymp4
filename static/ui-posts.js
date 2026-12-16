@@ -756,6 +756,9 @@
         '<textarea id="edText" aria-label="Текст описания">' + esc(caption) + '</textarea>' +
         '<div class="emode">' +
         '  <button type="button" class="btn" data-mode="replace">Заменить</button>' +
+        '  <button type="button" class="btn" data-mode="prepend">В начало</button>' +
+        '  <button type="button" class="btn" data-mode="append">В конец</button>' +
+        '  <button type="button" class="btn" data-mode="remove">Удалить</button>' +
         '  <button type="button" class="btn" data-mode="original">Оригинал</button>' +
         '  <button type="button" class="btn" data-mode="tpl">Маска</button>' +
         '  <button type="button" class="btn" id="edRules" title="Вернуть авто-описание по правилам канала/источника">По правилам</button>' +
@@ -770,41 +773,76 @@
         '</div>';
       byId('editorModal').classList.add('open');
       var textarea = byId('edText'), mode = hasTpl ? 'tpl' : 'replace';
-      function compute() {
+      // FR-05 (product-completion): the preview is SERVER-RENDERED — the same
+      // function the send path uses (POST /api/posts/{id}/caption-preview).
+      // The old client-side applyTemplate stayed only as an OFFLINE fallback;
+      // the server answer always wins when it arrives. Debounced 300ms.
+      var _srvPreview = { text: null, limit: null, seq: 0 };
+      var _pvTimer = null;
+      function draftBody() {
         var text = textarea.value;
-        var rendered = applyTemplate(text, d);
-        byId('edPreview').textContent = rendered || '—';
-        // 3.14.1: count CODE POINTS like the server (an emoji is 1 character);
-        // the old str.length counted UTF-16 units and over-reported emoji.
-        var len = Array.from(rendered).length;
-        var over = len > 4096;
-        byId('edLimit').textContent = len + ' / 4096 символов';
+        if (mode === 'tpl') return { caption: text, mode: 'replace', template: text };
+        if (mode === 'original') return { caption: original, mode: 'keep', template: null };
+        if (mode === 'prepend' || mode === 'append')
+          return { caption: original, mode: mode, template: text };
+        if (mode === 'remove') return { caption: original, mode: 'remove', template: null };
+        return { caption: text, mode: 'replace', template: null };
+      }
+      function paintLimit(len, limit) {
+        var over = limit != null ? len > limit : false;
+        byId('edLimit').textContent = len + ' / ' + (limit || 4096) + ' символов';
         byId('edLimit').classList.toggle('over', over);
+        return over;
+      }
+      function compute() {
+        // instant client paint (advisory), server paint replaces it on arrival
+        var rendered = applyTemplate(textarea.value, d);
+        byId('edPreview').textContent = _srvPreview.text != null ? _srvPreview.text : (rendered || '—');
+        var len = Array.from(rendered).length;
+        var over = paintLimit(len, _srvPreview.limit);
+        if (_srvPreview.text != null) {
+          len = Array.from(_srvPreview.text).length;
+          over = paintLimit(len, _srvPreview.limit);
+        }
+        if (_pvTimer) clearTimeout(_pvTimer);
+        var seq = ++_srvPreview.seq;
+        var body = draftBody();
+        _pvTimer = setTimeout(function () {
+          api('/api/posts/' + d.id + '/caption-preview', 'POST', body)
+            .then(function (r) {
+              if (seq !== _srvPreview.seq) return; // a newer draft exists
+              var rr = r.rendered || {};
+              _srvPreview.text = rr.text != null ? rr.text : null;
+              _srvPreview.limit = rr.limit || null;
+              byId('edPreview').textContent = _srvPreview.text || '—';
+              paintLimit(Array.from(_srvPreview.text || '').length, _srvPreview.limit);
+            })
+            .catch(function () { /* offline / older server: client fallback stands */ });
+        }, 300);
         return { rendered: rendered, over: over, length: len };
       }
       textarea.addEventListener('input', compute);
       function setMode(m) { mode = m;
         if (m === 'original') textarea.value = original;
+        if (m === 'prepend') textarea.value = '';
+        if (m === 'append') textarea.value = '';
         var hint = byId('edTplHint');
-        if (hint) hint.style.display = (m === 'tpl') ? 'block' : 'none';
+        if (hint) hint.style.display = (m === 'tpl' || m === 'prepend' || m === 'append') ? 'block' : 'none';
         compute();
         sheet.querySelectorAll('[data-mode]').forEach(function (b) { b.classList.toggle('plain', b.getAttribute('data-mode') !== mode); }); }
       sheet.querySelectorAll('[data-mode]').forEach(function (b) { b.onclick = function () { setMode(b.getAttribute('data-mode')); }; });
       byId('edSave').onclick = function () {
-        var r = compute(); if (r.over) { toast('Текст длиннее 4096', 'error'); return; }
-        // 3.13.0 T1.5: send the TEMPLATE to the server in mask mode — the
-        // server renderer substitutes the variables at send time (the old
-        // code sent the mask as a literal caption and never sent the
-        // template, so "{{TITLE}}" was delivered verbatim to the channel).
-        var body;
-        if (mode === 'tpl') {
-          body = { caption: textarea.value, mode: 'replace', template: textarea.value };
-        } else if (mode === 'original') {
-          body = { caption: original, mode: 'keep', template: null };
-        } else {
-          body = { caption: textarea.value, mode: 'replace', template: null };
+        var r = compute();
+        var limit = _srvPreview.limit || 4096;
+        var checkLen = _srvPreview.text != null
+          ? Array.from(_srvPreview.text).length : r.length;
+        if (checkLen > limit) {
+          toast('Текст длиннее ' + limit + ' — Telegram не примет такую подпись', 'error');
+          return;
         }
-        api('/api/posts/' + d.id + '/caption', 'PUT', body)
+        // FR-05 (product-completion): the body matches the server preview EXACTLY
+        // (same mode/template mapping the caption-preview endpoint rendered).
+        api('/api/posts/' + d.id + '/caption', 'PUT', draftBody())
           .then(function () { toast('Сохранено'); closeEditor(); refreshCatalog(); })
           .catch(function (e) { toast(e.message, 'error'); });
       };
