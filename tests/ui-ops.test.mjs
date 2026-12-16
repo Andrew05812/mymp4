@@ -343,3 +343,12 @@ test('intake-errors block (FR-02 product-completion): labels, row, handlers', as
   assert.match(src, /data-idismiss/, 'dismiss handler exists');
   assert.match(src, /intake-errors/, 'retry hits the journal endpoint');
 });
+
+test('FR-01 (product-completion): source names in history/queue/intake are real links', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-ops.js', 'utf8');
+  assert.match(src, /data-gosrc=/, 'source links exist');
+  assert.match(src, /tgvPosts\.openPosts/, 'they navigate to the posts catalog');
+  const hist = src.match(/\(e\.source_id != null[\s\S]{0,400}?\)\s*\+/);
+  assert.ok(hist, 'history source title is an anchor');
+});

@@ -1091,15 +1091,20 @@
 
   // -- cross-navigation: source -> posts, post -> source ---------------------
   function navigateToSource(sourceId) {
-    // switch to the Sources tab and select this source
+    // FR-01 (product-completion): honest navigation to the Sources tab —
+    // switch, scroll the source card into view and briefly highlight it.
+    // (The old «mark selected via window.state» block referenced a global
+    // that never existed — dead code that pretended to select.)
     if (window.TG_APP && TG_APP.show) { try { TG_APP.show('srcs'); } catch (e) {} }
     var tab = byId('tab-srcs'); if (tab) tab.click();
-    // mark the source selected (best-effort via the app's state)
-    try {
-      if (window.state && window.state.selected) { window.state.selected = new Set([sourceId]); if (window.render) render(); }
-    } catch (e) {}
     var srcEl = document.querySelector('.src select[data-assign="' + sourceId + '"]');
-    if (srcEl) srcEl.closest('.src').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (srcEl && srcEl.closest('.src')) {
+      var card = srcEl.closest('.src');
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      var prev = card.style.outline;
+      card.style.outline = '2px solid var(--accent, #4a9eff)';
+      setTimeout(function () { card.style.outline = prev || ''; }, 1600);
+    }
   }
 
   // -- accounts section (real runtime: connect / QR login / status / pause) --
@@ -1590,9 +1595,18 @@
     document.body.appendChild(bar);
     if (byId('fwdOpen')) byId('fwdOpen').onclick = openForward;
     if (byId('fwdClear')) byId('fwdClear').onclick = function () { state.selected = new Set(); document.querySelectorAll('[data-pcheck]').forEach(function (c) { c.textContent = ''; c.classList.remove('on'); }); updateForwardBar(); };
-    // modal close on backdrop click
+    // modal close on backdrop click — FR-06: closing the PREVIEW via backdrop
+    // must also stop its video players (the ✕ button already did; backdrop
+    // silently left the audio running).
     ['previewModal', 'editorModal', 'postsModal', 'forwardModal'].forEach(function (id) {
-      var m = byId(id); if (m) m.addEventListener('click', function (e) { if (e.target === m) m.classList.remove('open'); });
+      var m = byId(id); if (!m) return;
+      m.addEventListener('click', function (e) {
+        if (e.target !== m) return;
+        if (id === 'previewModal') {
+          try { m.querySelectorAll('video.vplayer').forEach(function (v) { v.pause(); }); } catch (x) { /* noop */ }
+        }
+        m.classList.remove('open');
+      });
     });
     if (byId('postsClose')) byId('postsClose').onclick = function () { byId('postsModal').classList.remove('open'); };
     // 3.7.5: revoke all private-media Blob URLs when the posts view is torn

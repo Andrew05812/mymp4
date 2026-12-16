@@ -310,7 +310,8 @@ function tgvQueueRow(t) {
     '<span class="qid">#' + tgvEsc(t.id) + '</span>' +
     '<span class="pill ' + tgvQueueTone(status) + '" title="' + tgvEsc(status) + '">' +
     tgvEsc(tgvQueueLabel(status)) + '</span></div>' +
-    '<div class="qsub">источник ' + tgvEsc(t.source_id) +
+    '<div class="qsub"><a href="#" class="qtopic" data-gosrc="' + tgvEsc(t.source_id) +
+    '" title="Открыть посты источника">источник ' + tgvEsc(t.source_id) + '</a>' +
     ' · сообщение ' + tgvEsc(t.tg_msg_id) +
     ' · попыток ' + tgvEsc(tries) + topic + '</div>' + err +
     ((act + nav) ? '<div class="qact">' + nav + act + '</div>' : '') +
@@ -366,9 +367,11 @@ function tgvIntakeRow(e) {
     when = new Date(Number(e.last_seen_at) * 1000).toLocaleString('ru-RU',
       { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   } catch (ignored) { when = ''; }
-  var src = e.source_title
-    ? tgvEsc(e.source_title)
-    : 'источник ' + tgvEsc(e.source_id);
+  var src = e.source_id != null
+    ? '<a href="#" class="qtopic" data-gosrc="' + tgvEsc(e.source_id) +
+      '" title="Открыть посты источника">' +
+      (e.source_title ? tgvEsc(e.source_title) : 'источник ' + tgvEsc(e.source_id)) + '</a>'
+    : 'приём';
   var occ = Number(e.occurrences || 1) > 1
     ? ' · повторено раз: ' + tgvEsc(e.occurrences) : '';
   return '<div class="qrow" data-testid="intake-row" data-intake="' + tgvEsc(e.id) + '">' +
@@ -425,7 +428,10 @@ function tgvHistoryRow(e) {
     '<div class="htop"><span class="pill ' + tone + '" title="' + tgvEsc(e.etype) + '"><span class="dot ' + tone +
     '"></span>' + tgvEsc(tgvEventLabel(e.etype, e.status)) + '</span>' +
     '<span class="htime">' + fmtHistoryTs(e.ts) + '</span></div>' +
-    (e.source_title ? '<div class="htitle">' + tgvEsc(e.source_title) + '</div>' : '') +
+    (e.source_id != null
+      ? '<div class="htitle"><a href="#" class="qtopic" data-gosrc="' + tgvEsc(e.source_id) +
+        '" title="Открыть посты источника">' + tgvEsc(e.source_title || ('источник ' + e.source_id)) + '</a></div>'
+      : '') +
     (hint ? '<div class="hint">' + tgvEsc(hint) + '</div>' : '') +
     (human ? '<div class="hdetail">' + tgvEsc(human) + '</div>' : '') +
     details + nav +
@@ -1473,6 +1479,20 @@ document.addEventListener('click', function (ev) {
       api('/api/topics/' + tid + '/activity', 'GET')
         .then(function (a) { TGV_TOPICS.activity = a; tgvTopicsRerender(); })
         .catch(function () {});
+    }
+    return;
+  }
+  // FR-01 (product-completion): a queue/history/intake row's source opens
+  // that source's posts catalog — every «источник» mention is now a real
+  // navigation, not dead text.
+  var gsrc = ev.target.closest('[data-gosrc]');
+  if (gsrc) {
+    ev.preventDefault();
+    var sid = parseInt(gsrc.dataset.gosrc, 10);
+    if (!isNaN(sid) && window.tgvPosts && tgvPosts.openPosts) {
+      tgvPosts.openPosts(sid);
+    } else {
+      tgvToast('Раздел «Посты» недоступен', 'error');
     }
     return;
   }
