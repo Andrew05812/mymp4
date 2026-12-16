@@ -250,16 +250,29 @@ class _AlbumSink:
 def _album_proc(db, sink):
     ev = EventLog(db.conn)
     q = Queue(db.conn, eventlog=ev)
+    from app.core.posts import PostStore
     proc = VideoProcessor(resolver=RuleResolver(db.conn), is_sent=db.is_sent,
                           mark_sent=db.mark_sent, events=ev, target_chat=-100,
                           category_of=lambda sid: 1, category_topic=lambda cid: 7,
                           category_name=lambda cid: "C1",
-                          source_info=lambda sid: ("Chan", "ch"), sink=sink)
+                          source_info=lambda sid: ("Chan", "ch"), sink=sink,
+                          post_store=PostStore(db.conn))
     return proc, q, ev
+
+
+def _canonical_album(db, n=3, grouped=42):
+    """FR-03 P0: store the canonical composition the processor verifies."""
+    from app.core.posts import PostStore
+    msgs = [_AlbumMsg(i) for i in range(1, n + 1)]
+    for m in msgs:
+        m.grouped_id = grouped
+    return PostStore(db.conn).capture_album(
+        source_id=1001, origin_chat=1001, grouped_id=grouped, messages=msgs)
 
 
 def test_album_full_success_delivers_once(db):
     db.create_category("C1", topic_id=7, min_seconds=0)
+    _canonical_album(db)
     sink = _AlbumSink(deliver_all=True)
     proc, q, ev = _album_proc(db, sink)
     q.enqueue(1001, 1, grouped_id=42)
@@ -273,6 +286,7 @@ def test_album_error_marks_unknown_no_blind_resend(db):
     """D-357-2: an album send failure -> delivery_unknown, NOT a blind re-send
     of the anchor (which produced a duplicate)."""
     db.create_category("C1", topic_id=7, min_seconds=0)
+    _canonical_album(db)
     sink = _AlbumSink(raise_exc=RuntimeError("timeout: ack lost"))
     proc, q, ev = _album_proc(db, sink)
     q.enqueue(1001, 1, grouped_id=42)
@@ -289,6 +303,7 @@ def test_album_partial_failure_no_duplicate_anchor(db):
     """D-357-2 worst case: even a (non-atomic) partial delivery then error must
     NOT re-send the anchor -> no 2x."""
     db.create_category("C1", topic_id=7, min_seconds=0)
+    _canonical_album(db)
     sink = _AlbumSink(raise_exc=RuntimeError("partial"), deliver_prefix=1)
     proc, q, ev = _album_proc(db, sink)
     q.enqueue(1001, 1, grouped_id=42)
@@ -302,6 +317,7 @@ def test_album_unknown_result_no_unconditional_retry(db):
     """A lost confirmation must NOT trigger an unconditional resend; the task
     becomes delivery_unknown and claim() must not auto-reclaim it."""
     db.create_category("C1", topic_id=7, min_seconds=0)
+    _canonical_album(db)
     sink = _AlbumSink(raise_exc=TimeoutError("confirmation lost"), deliver_all=True)
     proc, q, ev = _album_proc(db, sink)
     q.enqueue(1001, 1, grouped_id=42)
@@ -316,6 +332,7 @@ def test_album_floodwait_is_retry_not_unknown(db):
     delivery_unknown (mirrors single-video)."""
     from telethon.errors import FloodWaitError
     db.create_category("C1", topic_id=7, min_seconds=0)
+    _canonical_album(db)
     sink = _AlbumSink(raise_exc=FloodWaitError(None, 30))
     proc, q, ev = _album_proc(db, sink)
     q.enqueue(1001, 1, grouped_id=42)

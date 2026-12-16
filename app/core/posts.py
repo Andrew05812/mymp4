@@ -340,6 +340,25 @@ class PostStore:
         """
         return self._row(source_id, origin_msg_id)
 
+    def get_by_grouped_id(self, source_id: int, grouped_id: int) -> Post | None:
+        """The canonical album post for a media group (FR-03 P0).
+
+        capture_album() keys album posts canonically on (source_id,
+        grouped_id); this lookup returns that post WITH its hydrated,
+        pos-ordered items so the send paths can verify the fetched group
+        against the STORED composition instead of trusting whatever
+        Telegram returns at send time. Returns None when no canonical
+        album exists for the group.
+        """
+        r = self.conn.execute(
+            """SELECT p.*, (SELECT COUNT(*) FROM post_items pi
+                            WHERE pi.post_id=p.id) AS nitems
+               FROM posts p
+               WHERE p.source_id=? AND p.grouped_id=? AND p.kind='album'
+               ORDER BY p.origin_msg_id LIMIT 1""",
+            (source_id, grouped_id)).fetchone()
+        return self._hydrate(r) if r else None
+
     def _hydrate(self, r, items=None) -> Post:
         # 3.13.0: the v13 columns are guaranteed present (created by the
         # migration on every connection), so the per-row `in r.keys()`
