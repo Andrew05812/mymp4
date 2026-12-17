@@ -30,6 +30,8 @@ import logging
 import time
 from typing import Any
 
+from app.core.tx import AtomicOp
+
 log = logging.getLogger("mymp4.intake")
 
 INTAKE_ERRORS_SQL = """
@@ -71,35 +73,52 @@ class IntakeErrorStore:
                tg_msg_id: int | None, exc: BaseException,
                source_title: str | None = None, account_id: int | None = None,
                detail: dict | None = None) -> int:
-        """Journal one intake failure. NEVER raises (best-effort journal)."""
+        """Journal one intake failure. NEVER raises (best-effort journal).
+
+        TRANSACTION OWNERSHIP CONTRACT (FINAL TRANSACTION OWNERSHIP PASS):
+        one record is atomic and runs inside its own savepoint — this method
+        NEVER calls a global commit()/rollback():
+
+        - clean connection (every production call site: the capture-failure
+          path journals AFTER the failed operation's savepoint was already
+          rolled back) — the top-level RELEASE commits the record, so the
+          journal entry is immediately durable exactly as before;
+        - inside a CALLER's open transaction — the record JOINS that
+          transaction: it becomes durable only when the caller commits, and
+          a caller rollback discards it together with the caller's own
+          work. The journal never commits, never destroys, and never
+          outlives a transaction it does not own. Independent durability
+          inside a foreign transaction would require a second writer
+          connection (SQLITE_BUSY risk against the caller's write lock) —
+          deliberately NOT chosen; the honest contract is composition.
+        """
         try:
             now = time.time()
             etext = (str(exc) or exc.__class__.__name__)[:_MAX_TEXT]
             eclass = exc.__class__.__name__
             djson = json.dumps(detail or {}, ensure_ascii=False)[:1000]
-            cur = self.conn.execute(
-                "SELECT id FROM intake_errors "
-                "WHERE status='open' AND source_id IS ? AND tg_msg_id IS ? "
-                "AND stage=?",
-                (source_id, tg_msg_id, stage))
-            row = cur.fetchone()
-            if row:
-                self.conn.execute(
-                    "UPDATE intake_errors SET last_seen_at=?, "
-                    "occurrences=occurrences+1, error_class=?, error_text=?, "
-                    "detail=? WHERE id=?",
-                    (now, eclass, etext, djson, int(row["id"])))
-                self.conn.commit()
-                return int(row["id"])
-            cur = self.conn.execute(
-                "INSERT INTO intake_errors(created_at, last_seen_at, source_id, "
-                " source_title, tg_msg_id, account_id, stage, error_class, "
-                " error_text, detail, status) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (now, now, source_id, source_title, tg_msg_id, account_id,
-                 stage, eclass, etext, djson, STATUS_OPEN))
-            self.conn.commit()
-            return int(cur.lastrowid)
+            with AtomicOp(self.conn, "tgv_intake_record"):
+                cur = self.conn.execute(
+                    "SELECT id FROM intake_errors "
+                    "WHERE status='open' AND source_id IS ? AND tg_msg_id IS ? "
+                    "AND stage=?",
+                    (source_id, tg_msg_id, stage))
+                row = cur.fetchone()
+                if row:
+                    self.conn.execute(
+                        "UPDATE intake_errors SET last_seen_at=?, "
+                        "occurrences=occurrences+1, error_class=?, error_text=?, "
+                        "detail=? WHERE id=?",
+                        (now, eclass, etext, djson, int(row["id"])))
+                    return int(row["id"])
+                cur = self.conn.execute(
+                    "INSERT INTO intake_errors(created_at, last_seen_at, source_id, "
+                    " source_title, tg_msg_id, account_id, stage, error_class, "
+                    " error_text, detail, status) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (now, now, source_id, source_title, tg_msg_id, account_id,
+                     stage, eclass, etext, djson, STATUS_OPEN))
+                return int(cur.lastrowid)
         except Exception:  # journal must never break the pipeline
             log.exception("intake_errors.record failed (stage=%s)", stage)
             return -1

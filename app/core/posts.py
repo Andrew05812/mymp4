@@ -23,6 +23,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.core.tx import AtomicOp
+
 # Post kinds (the content-type vocabulary the UI filters on).
 KIND_PHOTO = "photo"
 KIND_VIDEO = "video"
@@ -284,37 +286,24 @@ class PostStore:
         # are written together with the row.
         item_names = _file_names_of(
             [{"file_name": extract_media(m)[1]} for m in msgs])
-        # P0 (transaction atomicity): the ENTIRE write path of this operation
+        # P0 (transaction ownership): the ENTIRE write path of this operation
         # — post insert-or-locate, post_items merge, position renumbering,
-        # file_names_l refresh and the meta_json rebuild — lives inside ONE
-        # SAVEPOINT. ROLLBACK TO the savepoint discards EXACTLY this
-        # operation's changes and nothing else, so the catch-and-journal path
-        # in PostCapture._flush_album — where IntakeErrorStore.record()
-        # commits on the SAME thread connection — can never smuggle a partial
-        # album into the database. After the rollback the connection is
-        # immediately reusable for the intake-error write, and foreign
-        # pending work (if any was opened earlier on this connection) is
-        # neither committed nor discarded by us.
-        sp = "tgv_capture_album"
-        self.conn.execute("SAVEPOINT " + sp)
-        try:
+        # file_names_l refresh and the meta_json rebuild — runs inside ONE
+        # savepoint (AtomicOp). It never calls a global commit()/rollback():
+        #   - no outer transaction  -> the top-level RELEASE commits exactly
+        #     this operation (the old commit() semantics);
+        #   - inside a CALLER's open transaction -> the savepoint nests:
+        #     RELEASE leaves the caller's transaction OPEN (the caller owns
+        #     the commit), a failure rolls back to OUR savepoint only — the
+        #     caller's pending work is neither committed nor destroyed.
+        # This closes the smuggling path where PostCapture._flush_album's
+        # IntakeErrorStore.record() used to commit this connection.
+        with AtomicOp(self.conn, "tgv_capture_album"):
             post_id = self._capture_album_write(
                 source_id=source_id, grouped_id=grouped_id,
                 origin_chat=origin_chat, anchor_msg_id=anchor_msg_id,
                 caption=caption, ts=ts, item_names=item_names,
                 account_id=account_id, msgs=msgs)
-        except Exception:
-            try:
-                self.conn.execute("ROLLBACK TO SAVEPOINT " + sp)
-                self.conn.execute("RELEASE SAVEPOINT " + sp)
-            except Exception:
-                try:
-                    self.conn.rollback()
-                except Exception:
-                    pass
-            raise
-        self.conn.execute("RELEASE SAVEPOINT " + sp)
-        self.conn.commit()
         return self.get(post_id)
 
     def _capture_album_write(self, *, source_id: int, grouped_id: int,
