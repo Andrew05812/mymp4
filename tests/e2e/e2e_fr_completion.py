@@ -50,9 +50,12 @@ from fixture_app import init_data
 _TMP = tempfile.gettempdir()  # noqa: E402
 
 
+_UNSET = object()  # sentinel: the caller did not supply this expectation
+
+
 def compare_witnesses(preview_ordered, http_records, sink_records,
                       expected_ids, expected_dest=None, expected_mode=None,
-                      expected_topic=None):
+                      expected_topic=_UNSET):
     """FR-09 C7 (correctness pass): the triple-witness comparison.
 
     Preview sequence == HTTP sequence == sink sequence, WHOLE sequences —
@@ -66,6 +69,13 @@ def compare_witnesses(preview_ordered, http_records, sink_records,
                      dest_channel, dest_topic, mode, allow_duplicate).
     sink_records:    ordered fake-sink deliveries, each with a resolved
                      post_id (fixture mapping) + dest (+ reply_to/kind).
+
+    expected_topic: the exact topic every HTTP request must carry in
+    `dest_topic` AND every sink record in `reply_to` — INCLUDING the
+    explicit ``None`` case (a channel destination must carry NO topic;
+    a non-null topic there is wrong routing, not "not checked"). Omit it
+    only when the contract genuinely does not constrain the topic.
+    Missing field and explicit null are semantically equal (normalised).
     """
     from collections import Counter
     v: list = []
@@ -107,18 +117,30 @@ def compare_witnesses(preview_ordered, http_records, sink_records,
                 and str(r.get("dest_channel")) != str(expected_dest)):
             v.append(f"http[{idx}]: dest_channel={r.get('dest_channel')!r} "
                      f"!= expected {expected_dest!r}")
-        if expected_topic is not None and r.get("dest_topic") != expected_topic:
-            v.append(f"http[{idx}]: dest_topic={r.get('dest_topic')!r} "
-                     f"!= expected {expected_topic!r}")
+        if expected_topic is not _UNSET:
+            # EXACT comparison including the expected-None case: an
+            # unexpected non-null topic when none was expected is wrong
+            # routing — the old `if expected_topic is not None` guard
+            # silently accepted it.
+            got = r.get("dest_topic")
+            if got != expected_topic:
+                v.append(f"http[{idx}]: dest_topic={got!r} "
+                         f"!= expected {expected_topic!r}")
         if expected_mode is not None and r.get("mode") != expected_mode:
             v.append(f"http[{idx}]: mode={r.get('mode')!r} "
                      f"!= expected {expected_mode!r}")
-    # 6) the actual sink destination
+    # 6) the actual sink destination AND its reply_to topic — per record:
+    # the sink is where the message REALLY went.
     for idx, r in enumerate(sink_records):
         if (expected_dest is not None
                 and str(r.get("dest")) != str(expected_dest)):
             v.append(f"sink[{idx}]: dest={r.get('dest')!r} "
                      f"!= expected {expected_dest!r}")
+        if expected_topic is not _UNSET:
+            got = r.get("reply_to")
+            if got != expected_topic:
+                v.append(f"sink[{idx}]: reply_to={got!r} "
+                         f"!= expected topic {expected_topic!r}")
     return {"ok": not v, "violations": v[:20], "counts": counts}
 
 SRC = 1001

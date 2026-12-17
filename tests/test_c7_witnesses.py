@@ -148,3 +148,110 @@ def test_set_based_comparison_would_miss_all_of_them():
     r2 = compare_witnesses(prev, h, s2, EXPECTED,
                            expected_dest=DEST, expected_mode=MODE)
     assert r2["ok"] is False
+
+# ---------------------------------------------------------------------------
+# FINAL BLOCKER CLOSURE PASS — C7 destination/topic EXACT comparison.
+# The old comparator only checked dest_topic when expected_topic was not
+# None, and never checked the sink's reply_to at all: wrong routing to a
+# forum topic could pass the whole C7 witness.
+# ---------------------------------------------------------------------------
+def _http_topic(topic):
+    return [{"post_id": i, "dest_channel": DEST, "dest_topic": topic,
+             "mode": MODE, "allow_duplicate": False, "index": n}
+            for n, i in enumerate(EXPECTED)]
+
+
+def _sink_topic(reply_to):
+    return [{"post_id": i, "dest": DEST, "kind": "file", "order": n,
+             "reply_to": reply_to}
+            for n, i in enumerate(EXPECTED)]
+
+
+def _cmp(prev, http, sink, topic):
+    return compare_witnesses(prev, http, sink, EXPECTED,
+                             expected_dest=DEST, expected_mode=MODE,
+                             expected_topic=topic)
+
+
+# T1: expected topic None, HTTP carries 42 -> MUST fail
+def test_t1_unexpected_http_topic_when_none_expected():
+    r = _cmp(list(EXPECTED), _http_topic(42), _sink_topic(None), None)
+    assert r["ok"] is False
+    assert any("dest_topic" in v for v in r["violations"])
+
+
+# T2: expected topic None, sink reply_to=42 -> MUST fail
+def test_t2_unexpected_sink_reply_to_when_none_expected():
+    r = _cmp(list(EXPECTED), _http_topic(None), _sink_topic(42), None)
+    assert r["ok"] is False
+    assert any("reply_to" in v for v in r["violations"])
+
+
+# T3: expected topic 42, HTTP dest_topic None -> MUST fail
+def test_t3_missing_http_topic_when_expected():
+    r = _cmp(list(EXPECTED), _http_topic(None), _sink_topic(42), 42)
+    assert r["ok"] is False
+    assert any("dest_topic" in v for v in r["violations"])
+
+
+# T4: expected topic 42, sink reply_to None -> MUST fail
+def test_t4_missing_sink_reply_to_when_expected():
+    r = _cmp(list(EXPECTED), _http_topic(42), _sink_topic(None), 42)
+    assert r["ok"] is False
+    assert any("reply_to" in v for v in r["violations"])
+
+
+# T5: HTTP matches the expected topic, sink does NOT -> MUST fail
+# (the sink is where the message really went: it decides alone)
+def test_t5_http_correct_sink_wrong_still_fails():
+    r = _cmp(list(EXPECTED), _http_topic(42), _sink_topic(7), 42)
+    assert r["ok"] is False
+    assert any("reply_to" in v and "7" in v for v in r["violations"])
+    assert not any("dest_topic" in v for v in r["violations"])
+
+
+# T6: everything correct -> passes (both the None and the 42 contract)
+def test_t6_correct_topics_pass():
+    assert _cmp(list(EXPECTED), _http_topic(None), _sink_topic(None),
+                None)["ok"] is True
+    r42 = _cmp(list(EXPECTED), _http_topic(42), _sink_topic(42), 42)
+    assert r42["ok"] is True and r42["violations"] == []
+
+
+# T7: per-ENTRY check — only the third record misrouted still fails
+def test_t7_single_misrouted_entry_fails():
+    h, s = _http_topic(42), _sink_topic(42)
+    h[2]["dest_topic"] = None
+    s[2]["reply_to"] = None
+    r = _cmp(list(EXPECTED), h, s, 42)
+    assert r["ok"] is False
+    assert any(v.startswith("http[2]") for v in r["violations"])
+    assert any(v.startswith("sink[2]") for v in r["violations"])
+    assert not any(v.startswith("http[0]") or v.startswith("sink[0]")
+                   for v in r["violations"])
+
+
+# T8: omitted expectation is the ONLY way to opt out of the topic check
+def test_t8_unset_expectation_skips_topic_check():
+    r = compare_witnesses(list(EXPECTED), _http_topic(42), _sink_topic(42),
+                          EXPECTED, expected_dest=DEST, expected_mode=MODE)
+    assert r["ok"] is True
+
+
+# Extended blindspot proof: the OLD comparator (set-based for ids, and the
+# old `expected_topic is not None` guard) accepted BOTH T1 and T2 corruptions.
+def test_old_guard_blindspot_for_topic_corruption():
+    def old_style_ok(http, sink, expected_topic):
+        """The pre-fix comparison logic, verbatim in miniature."""
+        v = []
+        for r in http:
+            if (expected_topic is not None
+                    and r.get("dest_topic") != expected_topic):
+                v.append("topic")
+        return not v
+    # expected None + actual 42: the old guard called this FINE
+    assert old_style_ok(_http_topic(42), _sink_topic(None), None)
+    # and the old comparator never looked at reply_to at all:
+    r = _cmp(list(EXPECTED), _http_topic(None), _sink_topic(42), None)
+    assert not any("dest_topic" in v for v in r["violations"])
+    assert any("reply_to" in v for v in r["violations"])
