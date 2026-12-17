@@ -131,3 +131,42 @@ exit 0. Промежуточные красные прогоны объясне�
 ffmpeg отсутствовал на раннере; 50012241929 — только F_ticket_expiry на
 lavfi-webm без Duration в заголовке (чин — mp4+faststart в `f874d7b`).
 Ни один локальный прогон не выдаётся за CI.
+
+## FINAL BLOCKER CLOSURE PASS (17.12.2026, HEAD кода `37ae1cb`)
+
+Исправления оставшихся блокеров (коммиты `b82e817`, `376cf9c`, `344bb51`,
+`37ae1cb` — см. release-report).
+
+| Проверка | SHA | Платформа | Результат | Артефакт |
+|---|---|---|---|---|
+| `test_fr06_meta_merge.py` (A–F fault injection + существующие) | `b82e817` | Windows py3.12 | 12/12 EXIT=0 | qa-artifacts/mm4.txt |
+| `test_tri_state_priority.py` (8 комбинаций × 2 пути) + `test_fr06_unknown_states.py` + meta_merge | `376cf9c` | Windows | 39/39 EXIT=0 | qa-artifacts/tp4.txt |
+| `test_c7_witnesses.py` (T1–T8 + существующие 12 + слепая зона) | `344bb51` | Windows | 21/21 EXIT=0 | — |
+| `e2e_fr_completion.py --port 8931` (60-сек mp4-ассет CI-формата) | `37ae1cb` | Chromium fixture | **28/28 ok=true** (D1–D8 состояния FR-06 + смешанный кейс; C7 60/60/60 точными topic/reply_to, `violations=[]`) | qa-artifacts/e2e_c7mix.log |
+| `e2e_3141_reliability.py --port 8932` | `37ae1cb` | Chromium fixture | **41/41 ok=true** | qa-artifacts/e2e_rel_fin.log |
+| Полный `pytest tests/ --ignore=tests/e2e -q` | `37ae1cb` | Windows | **796 collected, EXIT=0** (794 pass + 2 skip POSIX-only) | qa-artifacts/full1.txt, collect.txt |
+| Полный `pytest tests/ --ignore=tests/e2e -q` | `37ae1cb` | Docker Linux (`mp4linux-base`) | EXIT=0, все точки | qa-artifacts/full_linux2.txt |
+| `node --test` пофайлово: ui-logic / ui-ops / ui-posts | `37ae1cb` | node 22 | 23/23, 23/23, 9/9 | — |
+| `ruff check app/ app.py` | `37ae1cb` | ruff | All checks passed | — |
+| CI (backend + frontend ×3 + browser-e2e) | `37ae1cb` | GitHub Actions | **GREEN run 50045162888**; первый attempt упал ТОЛЬКО на infra раннера (packages.microsoft.com 403 в apt внутри playwright --with-deps, exit 100 — не код), rerun --failed → все три success; логи просмотрены построчно | qa-artifacts/ci_37ae1cb.log, e2e-reports artifact |
+
+Прирост тестов: +6 atomicity fault-injection (A–F, `FlakyConn`), +10
+tri-state приоритета (8 комбинаций + send-invariant + control), +9 C7
+destination/topic (T1–T8 + расширенная слепая зона) = 771 → **796**.
+
+Ключевые негативные доказательства этого pass:
+- P0: сбой на вставке 2-го элемента / `file_names_l` / перенумерации /
+  rebuild — ноль частичных записей; commit самого IntakeErrorStore НЕ
+  утаскивает частичный альбом (тест D — точная продакшн-последовательность
+  на одном соединении); чужая открытая транзакция вызывачика выживает.
+- P1 tri-state: доказанное нарушение (тип/keyword) при неизвестных полях —
+  INCOMPATIBLE на обоих путях; UNKNOWN при полном отсутствии метаданных +
+  файловом фильтре сохранён (нельзя «доказать» нарушение по данным, которых
+  нет); frontend бьет по backend `state`; смешанный кейс в реальном UI (D7).
+- P1 C7: неожиданный topic при ожидаемом `None` (HTTP и sink), отсутствие
+  ожидаемого topic, HTTP-верен/sink-неверен — все ломают проверку; opt-out
+  только явным пропуском `expected_topic`.
+
+Документационный коммит этого pass идёт ПОСЛЕ CI-прогона на `37ae1cb`
+(см. порядок в release-report); его собственный CI-прогон на новом HEAD
+фиксируется в описании PR #2.

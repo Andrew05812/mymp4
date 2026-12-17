@@ -94,5 +94,5 @@ NOT_TESTED (prod, real TG, Android)**.
 (tempfile вместо Windows-пути).
 
 **Оба набора теперь исполняются в CI** (job `browser-e2e`: playwright +
-chromium --with-deps, CI-сгенерированный webm через ffmpeg, изолированный
+chromium --with-deps, CI-сгенерированный 60-секундный H.264 mp4 (faststart) через ffmpeg, изолированный
 fixture, JSON-вердикты артефактами, pipefail) — commit `9a90fba`.

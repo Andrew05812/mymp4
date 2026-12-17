@@ -107,5 +107,5 @@ smoke → приёмка) будет выполнен только по явно
    записи sink); fixture-sink хранит каждую отправку отдельно; E2E фаза B5
    (три состояния, 360px viewport).
 4. `9a90fba` — CI: ui-posts.test.mjs в frontend-job; browser-e2e job
-   (playwright+chromium, ffmpeg webm, оба набора, артефакты, pipefail);
+   (playwright+chromium, ffmpeg H.264 mp4+faststart, оба набора, артефакты, pipefail);
    portability E2E-скриптов (tempfile).
