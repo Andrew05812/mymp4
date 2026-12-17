@@ -32,6 +32,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -43,7 +44,10 @@ try:
 except Exception:
     pass
 
-from fixture_app import init_data  # noqa: E402
+from fixture_app import init_data
+
+# Cross-platform temp root (GitHub Actions runs these on Linux).
+_TMP = tempfile.gettempdir()  # noqa: E402
 
 
 def compare_witnesses(preview_ordered, http_records, sink_records,
@@ -163,10 +167,10 @@ def main():
         print(json.dumps({"ok": False, "error": f"no video file {video}"}))
         return 2
     workdir = Path(args.workdir or
-                   f"C:/Users/Andre/AppData/Local/Temp/qa-frcompl-{args.port}")
+                   f"{_TMP}/qa-frcompl-{args.port}")
     if workdir.exists():
         shutil.rmtree(workdir)
-    log_path = Path(f"C:/Users/Andre/AppData/Local/Temp/e2e-frcompl-fixture-{args.port}.log")
+    log_path = Path(f"{_TMP}/e2e-frcompl-fixture-{args.port}.log")
     base = f"http://127.0.0.1:{args.port}"
     initdata = init_data()
 

@@ -8,11 +8,8 @@ These tests prove the C7 check has teeth: a set-based comparison (the old
 """
 from __future__ import annotations
 
-import copy
 import importlib.util
 from pathlib import Path
-
-import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
     "e2e_fr_completion",
