@@ -284,6 +284,46 @@ class PostStore:
         # are written together with the row.
         item_names = _file_names_of(
             [{"file_name": extract_media(m)[1]} for m in msgs])
+        # P0 (transaction atomicity): the ENTIRE write path of this operation
+        # — post insert-or-locate, post_items merge, position renumbering,
+        # file_names_l refresh and the meta_json rebuild — lives inside ONE
+        # SAVEPOINT. ROLLBACK TO the savepoint discards EXACTLY this
+        # operation's changes and nothing else, so the catch-and-journal path
+        # in PostCapture._flush_album — where IntakeErrorStore.record()
+        # commits on the SAME thread connection — can never smuggle a partial
+        # album into the database. After the rollback the connection is
+        # immediately reusable for the intake-error write, and foreign
+        # pending work (if any was opened earlier on this connection) is
+        # neither committed nor discarded by us.
+        sp = "tgv_capture_album"
+        self.conn.execute("SAVEPOINT " + sp)
+        try:
+            post_id = self._capture_album_write(
+                source_id=source_id, grouped_id=grouped_id,
+                origin_chat=origin_chat, anchor_msg_id=anchor_msg_id,
+                caption=caption, ts=ts, item_names=item_names,
+                account_id=account_id, msgs=msgs)
+        except Exception:
+            try:
+                self.conn.execute("ROLLBACK TO SAVEPOINT " + sp)
+                self.conn.execute("RELEASE SAVEPOINT " + sp)
+            except Exception:
+                try:
+                    self.conn.rollback()
+                except Exception:
+                    pass
+            raise
+        self.conn.execute("RELEASE SAVEPOINT " + sp)
+        self.conn.commit()
+        return self.get(post_id)
+
+    def _capture_album_write(self, *, source_id: int, grouped_id: int,
+                             origin_chat: int, anchor_msg_id: int,
+                             caption, ts: float, item_names,
+                             account_id, msgs: list) -> int:
+        """The write path of capture_album — ONE atomic unit, run inside the
+        caller's SAVEPOINT. Never commits; returns the canonical post id.
+
         # 3.13.0 T3.1: one album post PER GROUP, keyed canonically.
         # A later flush can be PARTIAL (a late sibling after the settling
         # window opens a new buffer) and its first message may not be the
@@ -292,6 +332,7 @@ class PostStore:
         # post for this (source, group) already exists, it is canonical —
         # merge into it and keep its row (anchor, caption, ts). Otherwise
         # create the post with this batch's anchor.
+        """
         existing = self.conn.execute(
             """SELECT id FROM posts WHERE source_id=? AND grouped_id=?
                AND kind='album' ORDER BY origin_msg_id LIMIT 1""",
@@ -352,15 +393,10 @@ class PostStore:
         # happened to create the row. A late partial flush used to leave
         # meta_json.items missing the late siblings, so the route preview
         # could not see a forbidden element the send path would refuse.
-        # Rebuilt from the MERGED state, in the SAME transaction as the item
-        # merge: a failure rolls the whole thing back (no partial post).
-        try:
-            self._rebuild_meta_json(post_id, msgs)
-        except Exception:
-            self.conn.rollback()
-            raise
-        self.conn.commit()
-        return self.get(post_id)
+        # Rebuilt from the MERGED state; any failure here unwinds the whole
+        # SAVEPOINT (no partial post) via the caller.
+        self._rebuild_meta_json(post_id, msgs)
+        return post_id
 
     def _rebuild_meta_json(self, post_id: int, batch_msgs: list) -> None:
         """Rebuild posts.meta_json from the FULL post_items composition.
