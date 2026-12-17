@@ -38,9 +38,9 @@ Prod: 3.14.3 @16e2579 (неизменён). Версия ветки поднят
 
 | Трек | Статус |
 |---|---|
-| IMPLEMENTATION | DONE (FR-06 и FR-09 закрыты в final-pass; остаток — только BLOCKED_OWNER/прод-треки) |
-| AUTOMATED_TESTS | DONE (695 pytest ×2 платформы + 54 node) |
-| E2E_ACCEPTANCE | PASS (fixture-браузер: 41/41 ×3 и 15/15 ×2) / NOT_TESTED (prod, real TG, Android) |
+| IMPLEMENTATION | DONE (final-pass + FINAL DATA INTEGRITY PASS: FR-02/03/06/09 закрыты; остаток — только BLOCKED_OWNER/прод-треки) |
+| AUTOMATED_TESTS | DONE (736 pytest ×2 платформы + 55 node + ruff clean) |
+| E2E_ACCEPTANCE | PASS (fixture-браузер: 41/41 ×3, 19/19 с тройным свидетелем preview==HTTP==sink) / NOT_TESTED (prod, real TG, Android) |
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |

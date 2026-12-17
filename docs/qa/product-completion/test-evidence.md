@@ -65,3 +65,24 @@
 - Реальный Telegram (двухаккаунтный сценарий) — BLOCKED_OWNER.
 - Реальный Android WebView — BLOCKED_OWNER.
 - Prod-прогон новой ветки — ветка не развёрнута (нет разрешения владельца).
+## FINAL DATA INTEGRITY & ACCEPTANCE PASS (17.12.2026, HEAD `55467d8`)
+
+Полная регрессия после исправлений FR-02/03/06/09 (коммиты `f4140b0`,
+`c84360e`, `ee7b04a`, `55467d8`):
+
+| Прогон | Платформа | Результат |
+|---|---|---|
+| Полный `pytest tests/ --ignore=tests/e2e -q -rs` | Windows, py3.12, `.venv` | EXIT=0; **736 собрано** (734 pass + 2 skip POSIX-only). Прирост: +15 FR-03 (36 всего), +12 `test_intake_recovery`, +9 `test_fr06_metadata`, +4 `test_migration_v16`, +1 процессорный тест отклонения элемента альбома |
+| Полный `pytest tests/ --ignore=tests/e2e -q` | Docker `mp4linux-base` (Linux, /opt/venv) | EXIT=0 (736). Первый прогон упал на `test_concurrent_password_attempts_never_lose_increments` — ИЗВЕСТНЫЙ отдельный дефект `sqlite3.InterfaceError` в `password_auth.is_allowed` из thread pool (root cause unknown, остаётся открытым); 3/3 повторных прогонов этого теста зелёные, полный прогон EXIT=0 |
+| `node --test tests/frontend/ tests/ui-ops.test.mjs tests/ui-posts.test.mjs` | node 22 | **55 pass / 0 fail** (+1: album_overflow-строка журнала НЕ имеет кнопки «Повторить») |
+| `ruff check app/ app.py` | ruff 0.17.6 | All checks passed |
+| `tests/e2e/e2e_fr_completion.py --port 8097` | Playwright Chromium, реальный fixture + реальный UI | **19/19, EXIT=0** (`qa-artifacts/pc_e2e_integrity5.json`). Новые: C5b (0 HTTP-запросов `forward-post` до полного предпросмотра), C7a (60 визуальных карточек), C7b (тела HTTP == просмотренные id), C7c (sink == HTTP == preview). Свидетели: `{"preview": 60, "http": 60, "sink": 60, "expected": 60}` |
+| `tests/e2e/e2e_3141_reliability.py --port 8099` | то же | **41/41, EXIT=0** (`qa-artifacts/pc_e2e_3141_integrity.json`) — изменения fixture (реестр внедрённых сообщений, `qa-media-<id>`, `/api/_qa/sent|reset-sent`) регрессию не сломали |
+| Миграции v14→v16 | `test_migration_v16` | идемпотентно (тройной прогон миграции), `PRAGMA integrity_check`=ok, `foreign_key_check` пусто, строки до v16 читаются как `meta=None` без исключений |
+
+Доказательства FR-03 P0 (ожидаемое vs фактическое): `test_partial_fetch_against_canonical_is_refused`
+параметризован (3-vs-2, 5-vs-4, 10-vs-9) на ОБОИХ путях (legacy и topics): при
+неполной выборке `send_album`/`send_file` НЕ вызываются, задача не `succeeded`,
+причина точная (`expected ids … fetched … missing [2]`). Topics-тест
+`test_topics_two_destinations_each_get_full_verified_set`: каждая из двух
+точек получает ПОЛНЫЙ проверенный набор `[[m1,m2,m3],[m1,m2,m3]]`.

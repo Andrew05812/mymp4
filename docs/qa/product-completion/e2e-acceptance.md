@@ -52,3 +52,20 @@ correctness-pass 41/41 (16–17.12.2026, ветка `feat/product-completion`).
 
 Статус E2E_ACCEPTANCE для новой ветки: **PASS (fixture: 41/41 ×3 + 15/15 ×2) /
 NOT_TESTED (prod, real TG, Android)**.
+## FINAL DATA INTEGRITY PASS — E2E C7 как тройной свидетель (17.12.2026)
+
+`tests/e2e/e2e_fr_completion.py` (19 проверок, реальный UI, реальный fixture):
+
+- **C5b**: между заблокированным кликом «Переслать» (неполный предпросмотр) и
+  завершением загрузки — НИ ОДНОГО `POST /api/forward-post` в сети.
+- **C7a**: визуальная карточка (`data-testid="fwd-visual"`) на каждый из 60
+  постов.
+- **C7b**: тела всех `POST /api/forward-post` (перехват через Playwright
+  request-событие; `post_id`/`dest_channel`/`dest_topic`/`mode`) == id
+  просмотренных карточек (`data-fwd-post`) == `new_ids`; без лишних, пропусков
+  и дублей.
+- **C7c**: записи фейкового sink-а (`/api/_qa/sent`, реестр внедрённых
+  сообщений + трассируемые media-id) == те же id.
+- Итог прогона: `{"preview": 60, "http": 60, "sink": 60, "expected": 60}`.
+
+`tests/e2e/e2e_3141_reliability.py` — 41/41 после всех изменений fixture.
