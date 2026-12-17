@@ -86,7 +86,7 @@ class ThreadLocalConnection:
                     pass
             self._conns.clear()
 
-CURRENT_VERSION = 15
+CURRENT_VERSION = 16
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (

@@ -187,8 +187,10 @@ class FakeClient:
         bytes); everything else stays at the small placeholder size."""
         video = getattr(self, "_video_bytes", None)
         if video is not None:
-            return _MsgMedia(id_="qa-media", size=len(video))
-        return _MsgMedia(id_="qa-media", size=2048)
+            # FR-09 E2E: media id carries the msg id so the fake sink can be
+            # traced back to the exact post (custom-mode sends pass msg.media).
+            return _MsgMedia(id_=f"qa-media-{msg_id}", size=len(video))
+        return _MsgMedia(id_=f"qa-media-{msg_id}", size=2048)
 
     #: injected-message registry (msg_id -> _Msg) so get_messages(ids=[...])
     #: can serve REAL album members (grouped_id/chat_id/media) for the
@@ -801,6 +803,29 @@ def make_app(workdir: Path, *, auth_required: bool = False,
     # how many iterators were closed, plus the full-file download counters.
     # This is the in-process proof that only the requested slice was fetched
     # (no full download) and that abandoned streams release their iterator.
+    @app.get('/api/_qa/sent', include_in_schema=False)
+    async def qa_sent():
+        """FR-09 E2E: the fake sink's recorded deliveries, so the test can
+        compare PREVIEW ids == HTTP ids == SINK ids. Native forwards record
+        ("forward", [msg...], None); custom sends record ("file", media, c)."""
+        out = []
+        for (k, m, c) in getattr(client, "_sends", []):
+            if k == "forward":
+                for msg in (m or []):
+                    out.append({"kind": k,
+                                "msg_id": int(getattr(msg, "id", 0))})
+            else:
+                mid = getattr(m, "id", None)
+                if mid is None and isinstance(m, (str, int)):
+                    mid = str(m)  # custom sends pass the raw file_id
+                out.append({"kind": k, "media_id": mid, "caption": c})
+        return {"sends": out}
+
+    @app.post('/api/_qa/reset-sent', include_in_schema=False)
+    async def qa_reset_sent():
+        client._sends = []
+        return {"ok": True}
+
     @app.get('/api/_qa/stream-stats', include_in_schema=False)
     async def stream_stats():
         return {

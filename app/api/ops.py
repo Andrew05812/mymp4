@@ -1534,6 +1534,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=404, detail="post not found")
             from app.core import links as tglinks
             d = p.to_dict()
+            # FR-09 (data-integrity pass): the REAL capture-time metadata
+            # (per-item mime/file_name/duration) so the forward preview can
+            # show honest document details. Detail endpoint only — the list
+            # payload stays lean.
+            d["meta"] = p.meta
             src = _source_meta(database, p.source_id, source_cache)
             d["source"] = src
             d["link"] = tglinks.message_link(

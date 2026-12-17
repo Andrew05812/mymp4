@@ -69,9 +69,9 @@ def _wait_port(port, proc, log_path, timeout=60):
     raise RuntimeError("fixture did not come up")
 
 
-def _api(base, path, body=None, initdata=None):
-    req = urllib.request.Request(base + path,
-                                 data=json.dumps(body).encode() if body is not None else None,
+def _api(base, path, body=None, initdata=None, method=None):
+    data = json.dumps(body if body is not None else {}).encode()         if (method or "").upper() == "POST" or body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method,
                                  headers={"Content-Type": "application/json"})
     if initdata:
         req.add_header("X-Init-Data", initdata)
@@ -271,9 +271,24 @@ def main():
             # sending is BLOCKED while the preview is incomplete
             page.locator("#fwdGo").click()
             page.wait_for_timeout(600)
+            # FR-09 (data-integrity pass): intercept the REAL forward POSTs —
+            # the proof of what was actually sent is the HTTP body + the fake
+            # sink, not the results panel text.
+            fwd_bodies = []
+
+            def _rec_fwd(r):
+                try:
+                    if "forward-post" in r.url and r.post_data:
+                        fwd_bodies.append(json.loads(r.post_data))
+                except Exception:
+                    pass
+
+            page.on("request", _rec_fwd)
             still_open = page.locator('[data-testid="fwd-selected-preview"]').count() == 1
             check("C5_send_blocked_when_incomplete", still_open,
                   "dialog must stay open when send is blocked")
+            check("C5b_no_http_send_before_preview_complete", fwd_bodies == [],
+                  f"{len(fwd_bodies)} forward POSTs before the preview was complete")
             # retry: drop the route interception, click «Повторить»
             page.unroute(f"**/api/posts/{victim}")
             page.locator(f'[data-fwd-retry="{victim}"]').first.click()
@@ -282,9 +297,24 @@ def main():
             complete_txt = page.locator('[data-testid="fwd-preview-complete"]').inner_text()
             check("C6_preview_complete_60", f"{N_POSTS}" in complete_txt,
                   complete_txt[:120])
+            # capture the PREVIEWED ids from the rendered cards (data-fwd-post)
+            # and the visual cards — every previewed post must have one
+            preview_ids = sorted(page.evaluate(
+                "() => Array.from(document.querySelectorAll('"
+                "[data-fwd-entry][data-fwd-post]')).map(function (el) {"
+                " return Number(el.getAttribute('data-fwd-post')); })"
+                ".sort(function (a, b) { return a - b; })"))
+            n_visual = page.locator('[data-testid="fwd-visual"]').count()
+            check("C7a_visual_cards_for_every_post", n_visual == N_POSTS,
+                  f"{n_visual} visual cards for {N_POSTS} posts")
             # choose the first channel destination and send
             page.locator("#fwdDest").select_option(index=0)
             page.wait_for_timeout(300)
+            # FR-09: the sink is EMPTY at the send moment — everything it
+            # records afterwards belongs to THIS send only (no pre-preview
+            # sends can be smuggled into the comparison).
+            _api(base, "/api/_qa/reset-sent", body={}, initdata=initdata,
+                 method="POST")
             # Capture the results panel the moment it is rendered: on a FULLY
             # successful send the product closes the dialog right away (FR-08
             # toast path), so inner_text() afterwards would race the close.
@@ -303,8 +333,39 @@ def main():
             plain = _re.sub(r"<[^>]+>", " ", res_html)
             check("C7_sends_exactly_previewed_ids", sent_ids == set(new_ids),
                   f"sent {len(sent_ids)} ids; missing {sorted(set(new_ids) - sent_ids)[:5]}")
+            # FR-09 (data-integrity pass): the REAL proof — three independent
+            # witnesses must agree EXACTLY: previewed ids (rendered cards),
+            # HTTP bodies (POST /api/forward-post) and the fake sink (media
+            # actually "delivered"). No extras, no misses, no duplicates.
+            http_ids = [b.get("post_id") for b in fwd_bodies]
+            check("C7b_http_bodies_equal_previewed",
+                  sorted(http_ids) == preview_ids == sorted(new_ids)
+                  and len(http_ids) == len(set(http_ids)),
+                  f"http={sorted(http_ids)[:8]}... preview={preview_ids[:8]}...")
+            sink = _api(base, "/api/_qa/sent", initdata=initdata)
+            msg_to_post = {int(p.get("origin_msg_id") or 0): int(p["id"])
+                           for p in rows}
+            sink_ids = set()
+            for s in (sink.get("sends") or []):
+                if s.get("msg_id") is not None:
+                    m_ = int(s["msg_id"])
+                    if m_ in msg_to_post:
+                        sink_ids.add(msg_to_post[m_])
+                else:
+                    import re as _re2
+                    m2 = _re2.match(r"^(?:qafile-|qa-media-)(\d+)$",
+                                    str(s.get("media_id") or ""))
+                    if m2 and int(m2.group(1)) in msg_to_post:
+                        sink_ids.add(msg_to_post[int(m2.group(1))])
+            sink_ids = sorted(sink_ids)
+            check("C7c_sink_matches_previewed_and_http",
+                  sink_ids == sorted(new_ids) == sorted(http_ids),
+                  f"sink={sink_ids[:8]}... expected {len(new_ids)} posts")
             check("C8_all_delivered", f"Итого: {N_POSTS} ок" in plain,
                   plain[-220:])
+            verdict["c7_witnesses"] = {
+                "preview": len(preview_ids), "http": len(http_ids),
+                "sink": len(sink_ids), "expected": N_POSTS}
             ctxC.close()
 
         verdict["ok"] = True

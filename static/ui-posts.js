@@ -1085,13 +1085,49 @@
         cap = String(cap);
         var capShort = Array.from(cap).slice(0, 90).join('');
         var src = (p.source && p.source.title) ? p.source.title : ('ID ' + (p.source_id || '?'));
-        var items = Array.isArray(p.items) ? p.items.length : 0;
+        var itemsCount = Array.isArray(p.items) ? p.items.length : 0;
         var date = p.ts ? fmtDate(p.ts) : '';
         var kind = p.kind || '?';
-        return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)" data-fwd-entry="' + e.id + '">' +
+        // FR-09 (data-integrity pass): REAL VISUAL cards — the operator sees
+        // the actual media the forward will deliver: photo/video thumbnails
+        // (compact endpoint, LRU blob cache with revocation), EVERY album
+        // item in order, and honest document details (name / ext / MIME /
+        // size) from the stored metadata. No decorative icon standing in
+        // for real media.
+        var visItems = (p.items && p.items.length) ? p.items : [{ pos: 1, media_type: kind }];
+        var metaItems = (p.meta && Array.isArray(p.meta.items)) ? p.meta.items : [];
+        var vis = visItems.map(function (it, idx) {
+          var pos = it.pos || (idx + 1);
+          var mtype = it.media_type || kind;
+          var ki = kindInfo(mtype);
+          var mi = metaItems[idx] || {};
+          var doc = '';
+          if (String(mtype).indexOf('document') === 0) {
+            var fn = it.file_name || mi.file_name || '';
+            var ext = (fn.indexOf('.') >= 0) ? fn.split('.').pop().toLowerCase() : '';
+            var sz = (it.file_size != null) ? it.file_size : mi.size;
+            doc = '<div class="hint" style="font-size:11px;word-break:break-all">' +
+              esc(fn || '(имя файла неизвестно)') +
+              (ext ? ' · .' + esc(ext) : '') +
+              (mi.mime ? ' · ' + esc(mi.mime) : '') +
+              (sz != null ? ' · ' + esc(fmtBytes(sz) || String(sz)) : '') + '</div>';
+          }
+          var lab = visItems.length > 1
+            ? '<div class="hint" style="font-size:11px">эл. ' + esc(String(pos)) +
+              (it.origin_msg_id != null ? ' · msg ' + esc(String(it.origin_msg_id)) : '') + '</div>'
+            : '';
+          return '<div style="flex:0 0 auto;width:104px">' +
+            mediaImg(p, pos, ki.icon, mtype, true) + lab + doc + '</div>';
+        }).join('');
+        var linkLine = (p.link && p.link.url)
+          ? '<a href="' + esc(p.link.url) + '" target="_blank" rel="noopener" style="font-size:12px">Открыть в Telegram</a>'
+          : '';
+        return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)" data-fwd-entry="' + e.id + '" data-fwd-post="' + esc(String(p.id != null ? p.id : e.id)) + '">' +
           '<b>#' + p.id + '</b> · ' + esc(kind) +
-          (p.kind === 'album' && items ? ' · ' + items + ' эл.' : '') +
+          (p.kind === 'album' && itemsCount ? ' · ' + itemsCount + ' эл.' : '') +
           ' · ' + esc(src) + (date ? ' · ' + esc(date) : '') +
+          '<div style="display:flex;gap:8px;align-items:flex-start;margin-top:4px" data-testid="fwd-visual">' + vis + '</div>' +
+          (linkLine ? '<div style="margin-top:2px">' + linkLine + '</div>' : '') +
           (capShort ? '<div class="hint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(capShort) + '</div>' : '') +
           (cap.length > 90 ? '<details style="font-size:12px"><summary class="hint">полный текст</summary><div class="hint" style="white-space:pre-wrap">' + esc(cap) + '</div></details>' : '') +
           '</div>';
@@ -1101,6 +1137,9 @@
           'Предпросмотр не завершён: пересылка заблокирована, пока все посты не загружены.</div>'
         : '<div class="hint" style="margin-top:6px" data-testid="fwd-preview-complete">Предпросмотр полный: ' + okN + ' пост(ов).</div>';
       box.innerHTML = head + (rows || '<div class="hint">Нет выбранных постов</div>') + warn;
+      // FR-09: hydrate the visual thumbnails (compact endpoint, LRU blob
+      // cache with revocation — shared with the history tab).
+      hydrateMedia(box);
     }
     function fwdFetchEntry(e) {
       return api('/api/posts/' + e.id).then(function (p) {
