@@ -814,6 +814,16 @@ def make_app(workdir: Path, *, auth_required: bool = False,
     async def qa_fr06_setup(body: dict):
         if body.get("routing_mode") == "topics":
             database.set_routing_mode("topics")
+            # MIXED-STATE topic (final blocker closure pass): a proven
+            # caption violation PLUS an unverifiable numeric filter on a
+            # pre-v16 post — the tri-state priority (INCOMPATIBLE >
+            # UNKNOWN) must render it as ✕ with the proven reason, never as
+            # a bare "unknown". Distinct chat_id: route_topics collapses
+            # duplicate (chat, forum) destinations.
+            database.insert_topic(
+                name="FR06-MIX", chat_id=-1007770003, forum_topic_id=13,
+                policy={"allow_video": True, "min_duration": 60,
+                        "exclude_keywords": "fr06-mixed"})
         min_dur = body.get("min_duration")
         if min_dur is not None:
             # DISTINCT destinations: route_topics collapses duplicate

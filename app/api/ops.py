@@ -1003,12 +1003,24 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 rec["topic_name"] = t.name if t is not None else None
                 rec["meta_unknown"] = meta_unknown
                 if missing:
-                    rec["state"] = "unknown"
                     rec["meta_unverified_fields"] = missing
-                elif rec["reason"] is None:
-                    rec["state"] = "compatible"
-                else:
+                # TRI-STATE PRIORITY (final blocker closure pass):
+                # INCOMPATIBLE > UNKNOWN > COMPATIBLE. A PROVEN violation
+                # (evaluate() found a violated filter on data we HAVE) is
+                # never masked by other unknown fields — absence of extra
+                # metadata cannot undo a demonstrated breach. Exception:
+                # with metadata ENTIRELY absent, the file-filter refusal is
+                # "cannot verify" (an allowed file may exist) — UNKNOWN.
+                proven = (rec["reason"] is not None and not (
+                    meta_unknown
+                    and rulesmod.file_refusal_is_unverifiable(
+                        t.policy, meta, rec["reason"])))
+                if proven:
                     rec["state"] = "incompatible"
+                elif missing:
+                    rec["state"] = "unknown"
+                else:
+                    rec["state"] = "compatible"
             for rec in route:
                 if rec.get("state") != "unknown":
                     continue
@@ -1084,16 +1096,28 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # Numeric/file filters active but unverifiable (old post, or the
             # field never arrived): honest UNKNOWN — evaluate() silently
             # skips None-valued fields, so its verdict would be a false pass.
+            # TRI-STATE PRIORITY (final blocker closure pass): run evaluate()
+            # FIRST and let a PROVEN violation win — an unrelated missing
+            # field must not mask a demonstrated breach (and vice versa, a
+            # violated type/keyword on a metadata-less post is INCOMPATIBLE,
+            # never "unknown").
             missing = rulesmod.preview_sufficiency(cfg, meta)
-            if missing:
+            allowed, reason = rulesmod.evaluate(
+                cfg, media_type or "other", meta, post.caption or "")
+            if not allowed and not (
+                    post.meta is None
+                    and rulesmod.file_refusal_is_unverifiable(cfg, meta,
+                                                              reason)):
+                out["allowed"] = False
+                out["reason"] = reason
+            elif missing:
+                out["allowed"] = None
                 out["reason"] = ("метаданные не подтверждены ("
                                  + ", ".join(missing)
                                  + "): фильтр не проверен")
-                return out
-            allowed, reason = rulesmod.evaluate(
-                cfg, media_type or "other", meta, post.caption or "")
-            out["allowed"] = bool(allowed)
-            out["reason"] = reason
+            else:
+                out["allowed"] = bool(allowed)
+                out["reason"] = reason
         except Exception:
             out["reason"] = "проверка совместимости не выполнена (внутренняя ошибка)"
         return out

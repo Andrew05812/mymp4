@@ -790,12 +790,23 @@
         // подтверждена» (потенциальное назначение, без галочки); INCOMPATIBLE
         // = ✕ с конкретной причиной. Отсутствие данных НЕ доказывает
         // несовместимость — и НЕ подтверждает её.
-        var route = (r.route || []).filter(function (x) {
-          return x.reason == null && !(x.meta_unverified_fields || []).length; });
-        var unknown = (r.route || []).filter(function (x) {
-          return (x.meta_unverified_fields || []).length; });
-        var rejected = (r.route || []).filter(function (x) {
-          return x.reason != null && !(x.meta_unverified_fields || []).length; });
+        var route_all = r.route || [];
+        // Use the BACKEND's computed state (single source of truth) — the
+        // client must never re-derive compatibility (final blocker closure:
+        // a record can be BOTH proven-incompatible AND have unknown fields;
+        // re-deriving from reason+fields masks the proven violation).
+        function _bucket(x) {
+          if (x.state) return x.state;
+          if (x.reason != null) return 'incompatible';
+          if ((x.meta_unverified_fields || []).length) return 'unknown';
+          return 'compatible';
+        }
+        var route = route_all.filter(function (x) {
+          return _bucket(x) === 'compatible'; });
+        var unknown = route_all.filter(function (x) {
+          return _bucket(x) === 'unknown'; });
+        var rejected = route_all.filter(function (x) {
+          return _bucket(x) === 'incompatible'; });
         if (!route.length && !unknown.length && !rejected.length) {
           html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-undetermined">Маршрут не определён: включённых Topics нет.</div>';
         } else if (!route.length && !unknown.length) {
@@ -819,7 +830,10 @@
         }
         rejected.forEach(function (x) {
           var tname = x.topic_name || (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
-          html += '<div class="hint" style="font-size:12px" data-testid="route-incompatible">✕ ' + esc(tname) + ': ' + esc(x.reason) + '</div>';
+          var extra = (x.meta_unverified_fields || []).length
+            ? ' (кроме того, не проверено: '
+              + esc((x.meta_unverified_fields || []).join(', ')) + ')' : '';
+          html += '<div class="hint" style="font-size:12px" data-testid="route-incompatible">✕ ' + esc(tname) + ': ' + esc(x.reason) + extra + '</div>';
         });
       } else {
         var tgt = r.legacy || {};

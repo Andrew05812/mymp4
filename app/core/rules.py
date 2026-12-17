@@ -179,6 +179,28 @@ def _match_file_filters(meta: dict, cfg) -> tuple[bool, str | None]:
     return True, None
 
 
+def file_refusal_is_unverifiable(cfg, meta, reason) -> bool:
+    """TRI-STATE PRIORITY helper (final blocker closure pass).
+
+    ``_match_file_filters`` refuses an active file filter when the message
+    carries no file metadata at all. Whether that refusal is a PROVEN
+    violation or an honest UNKNOWN depends on the metadata:
+
+    - meta present but the field genuinely missing (Telegram never sent a
+      MIME/name for a file that exists): the send path REFUSES with the
+      identical verified verdict — this counts as proven incompatibility;
+    - meta ENTIRELY absent (pre-v16 post, unrecoverable anchor): the file
+      may well be of an allowed type — the refusal is "cannot verify",
+      i.e. UNKNOWN, never a demonstrated breach.
+    """
+    if not reason:
+        return False
+    if meta:
+        return False  # known metadata: evaluate()'s refusal is verified
+    return (reason.startswith("расширение файла")
+            or reason.startswith("MIME-тип"))
+
+
 def resolution(meta: dict) -> int | None:
     """Largest dimension as a simple resolution proxy, or None."""
     w = meta.get("width"); h = meta.get("height")
