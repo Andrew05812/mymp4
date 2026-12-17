@@ -1000,6 +1000,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 #   unknown      — an active filter's data is not verifiable
                 #   incompatible — a filter violation is proven
                 missing = rulesmod.preview_sufficiency(t.policy, meta)
+                rec["topic_name"] = t.name if t is not None else None
                 rec["meta_unknown"] = meta_unknown
                 if missing:
                     rec["state"] = "unknown"
@@ -1011,8 +1012,6 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             for rec in route:
                 if rec.get("state") != "unknown":
                     continue
-                t = database.get_topic(rec["topic_id"])
-                rec["topic_name"] = t.name if t is not None else None
                 rec["destination"] = (
                     ("чат " + str(rec["chat_id"]) +
                      (" · топик " + str(rec["topic_forum_id"])

@@ -795,21 +795,21 @@
         var unknown = (r.route || []).filter(function (x) {
           return (x.meta_unverified_fields || []).length; });
         var rejected = (r.route || []).filter(function (x) {
-          return x.reason != null; });
+          return x.reason != null && !(x.meta_unverified_fields || []).length; });
         if (!route.length && !unknown.length && !rejected.length) {
           html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-undetermined">Маршрут не определён: включённых Topics нет.</div>';
         } else if (!route.length && !unknown.length) {
           html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-incompatible">Не подходит под фильтры: ни один Topic не принимает этот пост.</div>';
         } else {
           html += route.map(function (x) {
-            var tname = (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
+            var tname = x.topic_name || (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
             var where = x.chat_id != null
               ? 'чат ' + x.chat_id + (x.topic_forum_id != null ? ' · топик ' + x.topic_forum_id : '')
               : 'целевой канал';
             return '<div style="font-size:13px" data-testid="route-compatible">✓ ' + esc(tname) + ' · ' + esc(where) + ' · совместимость подтверждена</div>';
           }).join('');
           html += unknown.map(function (x) {
-            var tname = (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
+            var tname = x.topic_name || (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
             var where = x.chat_id != null
               ? 'чат ' + x.chat_id + (x.topic_forum_id != null ? ' · топик ' + x.topic_forum_id : '')
               : 'целевой канал';
@@ -818,8 +818,8 @@
           }).join('');
         }
         rejected.forEach(function (x) {
-          var tname = (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
-          html += '<div class="hint" style="font-size:12px">✕ ' + esc(tname) + ': ' + esc(x.reason) + '</div>';
+          var tname = x.topic_name || (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
+          html += '<div class="hint" style="font-size:12px" data-testid="route-incompatible">✕ ' + esc(tname) + ': ' + esc(x.reason) + '</div>';
         });
       } else {
         var tgt = r.legacy || {};

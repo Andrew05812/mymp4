@@ -224,7 +224,8 @@ class FakeClient:
         if getattr(chat, "id", None) == 999999:
             raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
-        self._sends.append(("file", media, caption))
+        self._sends.append(("file", media, caption,
+                            getattr(chat, "id", chat), reply_to))
         class _R:
             id = 700000 + len(self._sends)
         return _R()
@@ -233,7 +234,8 @@ class FakeClient:
         if getattr(chat, "id", None) == 999999:
             raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
-        self._sends.append(("message", text, text))
+        self._sends.append(("message", text, text,
+                            getattr(chat, "id", chat), None))
         class _R:
             id = 710000 + len(self._sends)
         return _R()
@@ -242,7 +244,8 @@ class FakeClient:
         if getattr(dest, "id", None) == 999999:
             raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
-        self._sends.append(("forward", list(msgs), None))
+        self._sends.append(("forward", list(msgs), None,
+                            getattr(dest, "id", dest), reply_to))
         return list(msgs)
 
     async def download_media(self, target, file=None, **kw):
@@ -803,22 +806,55 @@ def make_app(workdir: Path, *, auth_required: bool = False,
     # how many iterators were closed, plus the full-file download counters.
     # This is the in-process proof that only the requested slice was fetched
     # (no full download) and that abandoned streams release their iterator.
+    # QA-only (FR-06 correctness pass): arm the three honest route states for
+    # the browser E2E — routing_mode=topics + two Topics (one with an active
+    # min_duration filter), and a way to simulate a pre-v16 post by clearing
+    # meta_json. TEST FIXTURE ONLY — never in the production contract.
+    @app.post('/api/_qa/fr06-setup', include_in_schema=False)
+    async def qa_fr06_setup(body: dict):
+        if body.get("routing_mode") == "topics":
+            database.set_routing_mode("topics")
+        min_dur = body.get("min_duration")
+        if min_dur is not None:
+            # DISTINCT destinations: route_topics collapses duplicate
+            # (chat_id, topic_forum_id) pairs into one record.
+            database.insert_topic(name="FR06-OK", chat_id=-1007770001,
+                                  policy={"allow_video": True})
+            database.insert_topic(
+                name="FR06-SHORT", chat_id=-1007770002,
+                policy={"allow_video": True, "min_duration": int(min_dur)})
+        return {"ok": True}
+
+    @app.post('/api/_qa/kill-meta', include_in_schema=False)
+    async def qa_kill_meta(body: dict):
+        conn.execute("UPDATE posts SET meta_json=NULL WHERE id=?",
+                     (int(body.get("post_id", 0)),))
+        conn.commit()
+        return {"ok": True}
+
     @app.get('/api/_qa/sent', include_in_schema=False)
     async def qa_sent():
         """FR-09 E2E: the fake sink's recorded deliveries, so the test can
         compare PREVIEW ids == HTTP ids == SINK ids. Native forwards record
         ("forward", [msg...], None); custom sends record ("file", media, c)."""
         out = []
-        for (k, m, c) in getattr(client, "_sends", []):
+        for order, rec in enumerate(getattr(client, "_sends", [])):
+            if len(rec) == 3:  # legacy shape (defensive)
+                k, m, c = rec
+                dest, reply_to = None, None
+            else:
+                k, m, c, dest, reply_to = rec
             if k == "forward":
                 for msg in (m or []):
-                    out.append({"kind": k,
-                                "msg_id": int(getattr(msg, "id", 0))})
+                    out.append({"kind": k, "order": order,
+                                "msg_id": int(getattr(msg, "id", 0)),
+                                "dest": dest, "reply_to": reply_to})
             else:
                 mid = getattr(m, "id", None)
                 if mid is None and isinstance(m, (str, int)):
                     mid = str(m)  # custom sends pass the raw file_id
-                out.append({"kind": k, "media_id": mid, "caption": c})
+                out.append({"kind": k, "order": order, "media_id": mid,
+                            "caption": c, "dest": dest, "reply_to": reply_to})
         return {"sends": out}
 
     @app.post('/api/_qa/reset-sent', include_in_schema=False)

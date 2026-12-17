@@ -45,6 +45,78 @@ except Exception:
 
 from fixture_app import init_data  # noqa: E402
 
+
+def compare_witnesses(preview_ordered, http_records, sink_records,
+                      expected_ids, expected_dest=None, expected_mode=None,
+                      expected_topic=None):
+    """FR-09 C7 (correctness pass): the triple-witness comparison.
+
+    Preview sequence == HTTP sequence == sink sequence, WHOLE sequences —
+    not sets: order, multiplicity, extras and misses are all checked. Every
+    HTTP record is verified on its destination parameters too, and every
+    sink record on its actual destination. Returns a report dict; ``ok`` is
+    true only with zero violations.
+
+    preview_ordered: ordered post ids as rendered (DOM order).
+    http_records:    ordered POST /api/forward-post bodies (post_id,
+                     dest_channel, dest_topic, mode, allow_duplicate).
+    sink_records:    ordered fake-sink deliveries, each with a resolved
+                     post_id (fixture mapping) + dest (+ reply_to/kind).
+    """
+    from collections import Counter
+    v: list = []
+    exp = Counter(expected_ids)
+    prev_c = Counter(preview_ordered)
+    http_ids = [r.get("post_id") for r in http_records]
+    http_c = Counter(http_ids)
+    sink_ids = [r.get("post_id") for r in sink_records]
+    sink_c = Counter(sink_ids)
+
+    # 1) duplicates inside each witness
+    for name, seq in (("preview", preview_ordered), ("http", http_ids),
+                      ("sink", sink_ids)):
+        dupes = sorted(i for i, n in Counter(seq).items() if n > 1)
+        if dupes:
+            v.append(f"{name}: duplicate ids {[str(d) for d in dupes[:5]]}")
+    # 2) extras and misses vs the expected set (multiplicity-aware)
+    for name, c in (("preview", prev_c), ("http", http_c), ("sink", sink_c)):
+        extra = c - exp
+        miss = exp - c
+        if extra:
+            v.append(f"{name}: extra ids {[str(x) for x in sorted(extra.elements())[:5]]}")
+        if miss:
+            v.append(f"{name}: missing ids {[str(x) for x in sorted(miss.elements())[:5]]}")
+    # 3) WHOLE-sequence order equality (preview == http == sink)
+    if list(preview_ordered) != list(http_ids):
+        v.append("order: http sequence != preview sequence")
+    if list(http_ids) != list(sink_ids):
+        v.append("order: sink sequence != http sequence")
+    # 4) lengths (an explicit witness count, not just set equality)
+    counts = {"preview": len(preview_ordered), "http": len(http_ids),
+              "sink": len(sink_ids), "expected": len(expected_ids)}
+    if not (counts["preview"] == counts["http"] == counts["sink"]
+            == counts["expected"]):
+        v.append(f"counts differ: {counts}")
+    # 5) destination parameters per HTTP record
+    for idx, r in enumerate(http_records):
+        if (expected_dest is not None
+                and str(r.get("dest_channel")) != str(expected_dest)):
+            v.append(f"http[{idx}]: dest_channel={r.get('dest_channel')!r} "
+                     f"!= expected {expected_dest!r}")
+        if expected_topic is not None and r.get("dest_topic") != expected_topic:
+            v.append(f"http[{idx}]: dest_topic={r.get('dest_topic')!r} "
+                     f"!= expected {expected_topic!r}")
+        if expected_mode is not None and r.get("mode") != expected_mode:
+            v.append(f"http[{idx}]: mode={r.get('mode')!r} "
+                     f"!= expected {expected_mode!r}")
+    # 6) the actual sink destination
+    for idx, r in enumerate(sink_records):
+        if (expected_dest is not None
+                and str(r.get("dest")) != str(expected_dest)):
+            v.append(f"sink[{idx}]: dest={r.get('dest')!r} "
+                     f"!= expected {expected_dest!r}")
+    return {"ok": not v, "violations": v[:20], "counts": counts}
+
 SRC = 1001
 OVF_MSG0 = 9101          # 11 anomalous album items
 NEW_MSG0 = 9201          # 60 regular photo posts
@@ -223,6 +295,81 @@ def main():
             page.locator('#previewModal [data-close]').first.click()
             ctxB.close()
 
+            # ============ Phase B5: FR-06 three honest route states ============
+            # Browser-level proof that UNKNOWN never renders as a green ✓ and
+            # a proven violation renders as ✕ with the concrete reason — on a
+            # NARROW MOBILE viewport (360px, below the 390px used elsewhere).
+            _api(base, "/api/_qa/fr06-setup",
+                 {"routing_mode": "topics", "min_duration": 60},
+                 initdata=initdata, method="POST")
+            _api(base, "/api/_qa/inject-message",
+                 {"source_id": SRC, "msg_id": 9301, "kind": "video",
+                  "caption": "fr06-old-video"}, initdata=initdata)
+            time.sleep(1.5)
+            posts2 = _api(base, "/api/posts?limit=200", initdata=initdata)
+            rows2 = posts2.get("posts") or []
+            vid_full = next(p for p in rows2
+                            if int(p.get("origin_msg_id") or 0) == 5008)
+            vid_old = next(p for p in rows2
+                           if int(p.get("origin_msg_id") or 0) == 9301)
+            _api(base, "/api/_qa/kill-meta", {"post_id": vid_old["id"]},
+                 initdata=initdata, method="POST")
+            ctxD, page = new_page()
+            page.set_viewport_size({"width": 360, "height": 780})
+            page.goto(base + "/qa", wait_until="networkidle")
+            page.wait_for_selector('[data-testid="source"], .tabbar', timeout=15000)
+            page.locator("#tab-posts").first.click()
+            page.wait_for_selector('[data-post]', timeout=15000)
+
+            def open_route(pid):
+                page.locator(f'[data-post="{pid}"]').first.click()
+                page.wait_for_selector('[data-testid="post-route-plan"]',
+                                       timeout=10000)
+                page.wait_for_timeout(1200)  # the plan renders asynchronously
+
+            def rows_of(tid):
+                return page.locator(f'[data-testid="{tid}"]').all_inner_texts()
+
+            def visible(tid):
+                hs = page.locator(f'[data-testid="{tid}"]').element_handles()
+                if not hs:
+                    return False
+                for h in hs:
+                    b = h.bounding_box()
+                    if not b or b.get("height", 0) <= 0:
+                        return False
+                return True
+
+            # --- v16 post, full metadata, proven duration violation ---
+            open_route(vid_full["id"])
+            inc = rows_of("route-incompatible")
+            check("D1_proven_violation_is_incompatible_with_reason",
+                  any("FR06-SHORT" in t and "0с" in t for t in inc), inc[:2])
+            comp = rows_of("route-compatible")
+            check("D2_full_metadata_compatible_green",
+                  any("FR06-OK" in t for t in comp), comp[:2])
+            check("D3_unknown_absent_when_not_needed",
+                  not any("FR06-SHORT" in t for t in rows_of("route-unknown")),
+                  "no UNKNOWN row for a proven violation")
+            page.locator('#previewModal [data-close]').first.click()
+            # --- pre-v16 post (meta_json NULL), active duration filter ---
+            open_route(vid_old["id"])
+            unk = rows_of("route-unknown")
+            check("D4_old_post_unknown_no_green_check",
+                  any("FR06-SHORT" in t and "duration" in t
+                      and "✓" not in t for t in unk), unk[:2])
+            check("D5_unknown_is_not_incompatible",
+                  not any("FR06-SHORT" in t for t in rows_of("route-incompatible")),
+                  "UNKNOWN must never be presented as a proven refusal")
+            check("D6_mobile_renders_all_states",
+                  visible("route-unknown") and visible("route-compatible"),
+                  "states must render on a 360px viewport")
+            page.locator('#previewModal [data-close]').first.click()
+            verdict["fr06_states"] = {
+                "incompatible": inc[:2], "compatible": comp[:2],
+                "unknown": unk[:2]}
+            ctxD.close()
+
             # ================= Phase C: FR-09 =================
             ctxC, page = new_page()
             victim = new_ids[4]  # one post whose card will fail to load
@@ -297,18 +444,28 @@ def main():
             complete_txt = page.locator('[data-testid="fwd-preview-complete"]').inner_text()
             check("C6_preview_complete_60", f"{N_POSTS}" in complete_txt,
                   complete_txt[:120])
-            # capture the PREVIEWED ids from the rendered cards (data-fwd-post)
-            # and the visual cards — every previewed post must have one
-            preview_ids = sorted(page.evaluate(
-                "() => Array.from(document.querySelectorAll('"
-                "[data-fwd-entry][data-fwd-post]')).map(function (el) {"
-                " return Number(el.getAttribute('data-fwd-post')); })"
-                ".sort(function (a, b) { return a - b; })"))
+            # capture the PREVIEWED ids from the rendered cards IN DOM ORDER
+            # (data-fwd-post) — the sequence, not a set — and the visual
+            # cards: every previewed post must have exactly one
+            preview_ids_ordered = page.evaluate(
+                "() => Array.from(document.querySelectorAll("
+                "'[data-fwd-entry][data-fwd-post]')).map(function (el) {"
+                " return Number(el.getAttribute('data-fwd-post')); })")
+            preview_ids = sorted(preview_ids_ordered)
+            check("C7_order_ids_captured", len(preview_ids_ordered) == N_POSTS,
+                  f"{len(preview_ids_ordered)} ordered preview ids")
             n_visual = page.locator('[data-testid="fwd-visual"]').count()
             check("C7a_visual_cards_for_every_post", n_visual == N_POSTS,
                   f"{n_visual} visual cards for {N_POSTS} posts")
             # choose the first channel destination and send
             page.locator("#fwdDest").select_option(index=0)
+            expected_dest = page.evaluate(
+                "() => { var el = document.getElementById('fwdDest');"
+                " return el ? (el.value || '') : null; }")
+            # the option value carries the «ch:» prefix the UI strips before
+            # building the API payload — compare the ACTUAL channel id
+            if isinstance(expected_dest, str) and expected_dest.startswith("ch:"):
+                expected_dest = int(expected_dest[3:])
             page.wait_for_timeout(300)
             # FR-09: the sink is EMPTY at the send moment — everything it
             # records afterwards belongs to THIS send only (no pre-preview
@@ -333,46 +490,58 @@ def main():
             plain = _re.sub(r"<[^>]+>", " ", res_html)
             check("C7_sends_exactly_previewed_ids", sent_ids == set(new_ids),
                   f"sent {len(sent_ids)} ids; missing {sorted(set(new_ids) - sent_ids)[:5]}")
-            # FR-09 (data-integrity pass): the REAL proof — three independent
-            # witnesses must agree EXACTLY: previewed ids (rendered cards),
-            # HTTP bodies (POST /api/forward-post) and the fake sink (media
-            # actually "delivered"). No extras, no misses, no duplicates.
-            http_ids = [b.get("post_id") for b in fwd_bodies]
-            check("C7b_http_bodies_equal_previewed",
-                  sorted(http_ids) == preview_ids == sorted(new_ids)
-                  and len(http_ids) == len(set(http_ids)),
-                  f"http={sorted(http_ids)[:8]}... preview={preview_ids[:8]}...")
-            sink = _api(base, "/api/_qa/sent", initdata=initdata)
+            # FR-09 (correctness pass): the REAL proof — three independent
+            # witnesses must agree WHOLE-SEQUENCE: previewed ids in DOM order,
+            # HTTP bodies in request order, fake-sink deliveries in send
+            # order. Duplicates, order, extras, misses AND destination
+            # parameters are all checked (compare_witnesses).
             msg_to_post = {int(p.get("origin_msg_id") or 0): int(p["id"])
                            for p in rows}
-            sink_ids = set()
-            for s in (sink.get("sends") or []):
-                if s.get("msg_id") is not None:
-                    m_ = int(s["msg_id"])
-                    if m_ in msg_to_post:
-                        sink_ids.add(msg_to_post[m_])
+            sink = _api(base, "/api/_qa/sent", initdata=initdata)
+            sink_records = []
+            for s_ in (sink.get("sends") or []):
+                pid = None
+                if s_.get("msg_id") is not None:
+                    pid = msg_to_post.get(int(s_["msg_id"]))
                 else:
                     import re as _re2
                     m2 = _re2.match(r"^(?:qafile-|qa-media-)(\d+)$",
-                                    str(s.get("media_id") or ""))
-                    if m2 and int(m2.group(1)) in msg_to_post:
-                        sink_ids.add(msg_to_post[int(m2.group(1))])
-            sink_ids = sorted(sink_ids)
+                                    str(s_.get("media_id") or ""))
+                    if m2:
+                        pid = msg_to_post.get(int(m2.group(1)))
+                rec = dict(s_)
+                rec["post_id"] = pid
+                sink_records.append(rec)
+            sink_ids_ordered = [r["post_id"] for r in sink_records]
+            http_ids_ordered = [b.get("post_id") for b in fwd_bodies]
+            report = compare_witnesses(
+                preview_ids_ordered, fwd_bodies, sink_records, new_ids,
+                expected_dest=expected_dest,
+                expected_mode="custom",   # the UI default is the custom mode
+                expected_topic=None)      # a channel destination was chosen
+            check("C7b_http_bodies_equal_previewed",
+                  report["ok"],
+                  f"violations={report['violations'][:4]} "
+                  f"counts={report['counts']}")
+            sink_ids = sorted(sink_ids_ordered)
             check("C7c_sink_matches_previewed_and_http",
-                  sink_ids == sorted(new_ids) == sorted(http_ids),
+                  sorted(new_ids) == sorted(http_ids_ordered) == sink_ids,
                   f"sink={sink_ids[:8]}... expected {len(new_ids)} posts")
             check("C8_all_delivered", f"Итого: {N_POSTS} ок" in plain,
                   plain[-220:])
             verdict["c7_witnesses"] = {
-                "preview": len(preview_ids), "http": len(http_ids),
-                "sink": len(sink_ids), "expected": N_POSTS}
+                "preview": len(preview_ids_ordered), "http": len(http_ids_ordered),
+                "sink": len(sink_ids_ordered), "expected": N_POSTS,
+                "report": report}
             ctxC.close()
 
         verdict["ok"] = True
         print(json.dumps(verdict, ensure_ascii=False))
         return 0
     except Exception as e:
+        import traceback as _tb
         verdict["error"] = f"{type(e).__name__}: {e}"
+        verdict["traceback"] = _tb.format_exc()[-1800:]
         try:
             if page is not None:
                 verdict["page_text"] = page.locator("body").inner_text()[-1500:]
