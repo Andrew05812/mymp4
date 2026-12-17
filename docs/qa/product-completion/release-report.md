@@ -42,6 +42,10 @@ CORRECTNESS FIXES pass (этот отчёт)**:
   негативных искажений + baseline + доказательство слепой зоны set-сравнения.
   Browser E2E фаза B5: три состояния через реальный UI на мобильном viewport
   360px.
+- `f874d7b` — **CI asset**: 60-секундный H.264 mp4+faststart вместо lavfi
+  webm (webm без Duration-элемента в заголовке → Chromium duration=Infinity →
+  фаза F «seek to 90%» никуда не идёт; воспроизведено локально генератором
+  CI; проверено с этим ассетом: 41/41 + 26/26).
 - `9a90fba` — **CI**: frontend-job исполняет ВСЕ node-тесты продукта
   (раньше `tests/ui-posts.test.mjs` не запускался вообще — честный пробел
   run 49946824825); новый `browser-e2e` job: playwright+chromium,
@@ -54,7 +58,8 @@ FR-03 ноль тихих потерь; FR-04 кадры; FR-05 caption-лими
 полный предпросмотр; FR-10 пароль/lockout; FR-11 readable_accounts;
 v16 `posts.meta_json` + recover_album + visual cards.
 
-## Проверки (HEAD кода `9a90fba`)
+## Проверки (HEAD `f874d7b`; между `9a90fba` и `f874d7b` — только ci.yml
+и docs, код приложения не менялся)
 
 - pytest Windows: **771 collected, EXIT=0** (769 pass + 2 skip POSIX-only:
   `test_startup_shutdown.py:244`, `test_telegram_resilience_20261212.py:180`).
@@ -78,7 +83,7 @@ v16 `posts.meta_json` + recover_album + visual cards.
 | E2E fr_completion (26/26, C7 60×3) | `91a1ff7` | Windows, Chromium | ok=true | qa-artifacts/e2e_pc8.json |
 | E2E 3141 (41/41) | `9a90fba` (после portability) | Windows, Chromium | ok=true | qa-artifacts/e2e_3141_final.json |
 | pytest полный | `9a90fba` | Docker Linux | EXIT=0 | — |
-| CI backend+frontend+browser-e2e | `9a90fba` | GitHub Actions | см. PR #2 (run 50011103037) | логи job'ов |
+| CI (backend + frontend ×3 + browser-e2e) | `f874d7b` | GitHub Actions | **GREEN, run 50016276838**; логи job'ов просмотрены построчно | e2e-reports artifact |
 
 Промежуточные прогоны этого pass (D1–D6 отладка фазы B5) выполнялись на
 незакоммиченных правках и в отчёте не фигурируют как доказательства —
@@ -94,7 +99,7 @@ v16 `posts.meta_json` + recover_album + visual cards.
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
-| CI | run **50011103037** на `9a90fba` — результат в PR #2 (backend, frontend ×3 файла, browser-e2e). История greens: 49946824825 (`3657c39`), 49946081041 (`494cd64`), 49924508642 (`0c3eaee`) |
+| CI | **GREEN run 50016276838 на финальном `f874d7b`** — все три job'а success, логи проверены: backend (ruff clean + pytest exit 0), frontend (ui-logic 23/23, ui-ops 23/23, ui-posts 9/9 — отдельными шагами), browser-e2e (e2e_fr_completion ok=true 26 проверок со свидетелями 60/60/60 и тремя состояниями FR-06; e2e_3141 ok=true 41/41; JSON-отчёты в артефакте e2e-reports). История промежуточных: 50012241929 (`b90cc45`) упал ТОЛЬКО на webm-ассете (чин `f874d7b`), 50011103037 (`9a90fba`) — только ffmpeg-127; greens ранее: 49946824825 (`3657c39`), 49946081041 (`494cd64`) |
 
 ## План деплоя (по одобрению владельца)
 
