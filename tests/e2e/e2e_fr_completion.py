@@ -331,6 +331,13 @@ def main():
             _api(base, "/api/_qa/inject-message",
                  {"source_id": SRC, "msg_id": 9301, "kind": "video",
                   "caption": "fr06-old-video"}, initdata=initdata)
+            # MIXED-STATE post (final blocker closure pass): a caption that
+            # provably violates FR06-MIX's exclude_keywords, meta killed
+            # below -> the record carries a PROVEN breach plus an
+            # unverifiable duration filter at the same time.
+            _api(base, "/api/_qa/inject-message",
+                 {"source_id": SRC, "msg_id": 9302, "kind": "video",
+                  "caption": "fr06-mixed-video"}, initdata=initdata)
             time.sleep(1.5)
             posts2 = _api(base, "/api/posts?limit=200", initdata=initdata)
             rows2 = posts2.get("posts") or []
@@ -338,7 +345,11 @@ def main():
                             if int(p.get("origin_msg_id") or 0) == 5008)
             vid_old = next(p for p in rows2
                            if int(p.get("origin_msg_id") or 0) == 9301)
+            vid_mix = next(p for p in rows2
+                           if int(p.get("origin_msg_id") or 0) == 9302)
             _api(base, "/api/_qa/kill-meta", {"post_id": vid_old["id"]},
+                 initdata=initdata, method="POST")
+            _api(base, "/api/_qa/kill-meta", {"post_id": vid_mix["id"]},
                  initdata=initdata, method="POST")
             ctxD, page = new_page()
             page.set_viewport_size({"width": 360, "height": 780})
@@ -391,19 +402,9 @@ def main():
                   visible("route-unknown") and visible("route-compatible"),
                   "states must render on a 360px viewport")
             page.locator('#previewModal [data-close]').first.click()
-            # --- MIXED record: proven keyword violation + unverifiable
-            # duration filter on a pre-v16 post (tri-state priority in the
-            # REAL UI: ✕ with the proven reason, never a bare UNKNOWN) ---
-            _api(base, "/api/_qa/inject-message",
-                 {"source_id": SRC, "msg_id": 9302, "kind": "video",
-                  "caption": "fr06-mixed-video"}, initdata=initdata)
-            time.sleep(1.5)
-            posts3 = _api(base, "/api/posts?limit=200", initdata=initdata)
-            rows3 = posts3.get("posts") or []
-            vid_mix = next(p for p in rows3
-                           if int(p.get("origin_msg_id") or 0) == 9302)
-            _api(base, "/api/_qa/kill-meta", {"post_id": vid_mix["id"]},
-                 initdata=initdata, method="POST")
+            # --- MIXED record in the REAL UI: proven keyword violation +
+            # unverifiable duration filter (tri-state priority: ✕ with the
+            # proven reason, never a bare UNKNOWN) ---
             open_route(vid_mix["id"])
             inc3 = rows_of("route-incompatible")
             check("D7_mixed_record_proven_violation_wins",
