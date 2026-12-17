@@ -785,11 +785,20 @@
           + esc(av.reason || 'фильтр не пройден') + '</div>';
       }
       if (r.routing_mode === 'topics') {
-        var route = (r.route || []).filter(function (x) { return x.reason == null; });
-        var rejected = (r.route || []).filter(function (x) { return x.reason != null; });
-        if (!route.length && !rejected.length) {
+        // FR-06 (correctness pass): THREE honest states, never collapsed.
+        // COMPATIBLE = зелёная галочка; UNKNOWN = «Совместимость не
+        // подтверждена» (потенциальное назначение, без галочки); INCOMPATIBLE
+        // = ✕ с конкретной причиной. Отсутствие данных НЕ доказывает
+        // несовместимость — и НЕ подтверждает её.
+        var route = (r.route || []).filter(function (x) {
+          return x.reason == null && !(x.meta_unverified_fields || []).length; });
+        var unknown = (r.route || []).filter(function (x) {
+          return (x.meta_unverified_fields || []).length; });
+        var rejected = (r.route || []).filter(function (x) {
+          return x.reason != null; });
+        if (!route.length && !unknown.length && !rejected.length) {
           html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-undetermined">Маршрут не определён: включённых Topics нет.</div>';
-        } else if (!route.length) {
+        } else if (!route.length && !unknown.length) {
           html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-incompatible">Не подходит под фильтры: ни один Topic не принимает этот пост.</div>';
         } else {
           html += route.map(function (x) {
@@ -797,10 +806,15 @@
             var where = x.chat_id != null
               ? 'чат ' + x.chat_id + (x.topic_forum_id != null ? ' · топик ' + x.topic_forum_id : '')
               : 'целевой канал';
-            var unv = (x.meta_unverified_fields || []).length
-              ? ' · ⚠ не подтверждено: нет метаданных (' + esc(x.meta_unverified_fields.join(', ')) + ')'
-              : '';
-            return '<div style="font-size:13px">✓ ' + esc(tname) + ' · ' + esc(where) + unv + '</div>';
+            return '<div style="font-size:13px" data-testid="route-compatible">✓ ' + esc(tname) + ' · ' + esc(where) + ' · совместимость подтверждена</div>';
+          }).join('');
+          html += unknown.map(function (x) {
+            var tname = (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
+            var where = x.chat_id != null
+              ? 'чат ' + x.chat_id + (x.topic_forum_id != null ? ' · топик ' + x.topic_forum_id : '')
+              : 'целевой канал';
+            return '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-unknown">⚠ ' + esc(tname)
+              + ' · ' + esc(where) + ' — совместимость не подтверждена (потенциально): нет данных (' + esc((x.meta_unverified_fields || []).join(', ')) + ')</div>';
           }).join('');
         }
         rejected.forEach(function (x) {
@@ -812,11 +826,11 @@
         html += '<div style="font-size:13px">Режим legacy · целевой канал: ' +
           (tgt.target_chat != null ? esc(String(tgt.target_chat)) : 'не определён') + '</div>';
         if (tgt.allowed === true) {
-          html += '<div style="font-size:13px">✓ совместим с правилами</div>';
+          html += '<div style="font-size:13px" data-testid="route-compatible">✓ совместим с правилами (подтверждено)</div>';
         } else if (tgt.allowed === false) {
           html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-incompatible">Не подходит под фильтры: ' + esc(tgt.reason || 'причина не указана') + '</div>';
         } else {
-          html += '<div class="hint" style="font-size:12px">Маршрут не определён: ' + esc(tgt.reason || 'совместимость неизвестна') + '</div>';
+          html += '<div class="hint" style="font-size:12px;color:var(--warn,#e0a030)" data-testid="route-unknown">Совместимость не подтверждена (потенциально): ' + esc(tgt.reason || 'совместимость неизвестна') + '</div>';
         }
       }
       html += '<div class="hint" style="font-size:11px;margin-top:4px">Планируемый маршрут; фактические доставки — ниже. Найденный маршрут НЕ означает успешную доставку.</div>';

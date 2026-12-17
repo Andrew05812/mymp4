@@ -204,6 +204,50 @@ def meta_sufficiency(cfg, meta) -> list[str]:
     return missing
 
 
+def preview_sufficiency(cfg, meta) -> list[str]:
+    """The route-PREVIEW unknown model: every active filter whose required
+    data is not verifiable from this metadata.
+
+    Unlike ``meta_sufficiency`` (numeric filters on known metadata) this also
+    covers the file filters — but ONLY for metadata that is absent entirely
+    (a post captured before schema v16, or an unrecoverable anchor): then
+    every active filter is unknown, and the preview must never turn that
+    into a silent pass (evaluate() would skip the None fields) nor into a
+    dishonest refusal.
+
+    When metadata IS present but genuinely lacks a field (Telegram never
+    sent a MIME/file name), the SEND path refuses via
+    ``_match_file_filters`` — the preview keeps the identical verified
+    refusal through ``evaluate()`` (one rule, both sides).
+    """
+    missing = meta_sufficiency(cfg, meta)
+    if meta:  # known metadata: file fields are verified by evaluate() itself
+        return missing
+    exts = [e for e in (getattr(cfg, "file_exts", None) or "").split(",") if e.strip()]
+    mimes = [m for m in (getattr(cfg, "file_mimes", None) or "").split(",") if m.strip()]
+    if exts:
+        missing.append("file_name")
+    if mimes:
+        missing.append("mime")
+    return missing
+
+
+def active_filter_gaps(cfg, media_type, meta) -> list[str]:
+    """The SEND-path unknown model: active numeric filters that CANNOT be
+    verified for THIS media type from the live metadata.
+
+    A video-type delivery with an active duration/resolution filter that the
+    metadata cannot answer must never pass silently as "compatible" — the
+    caller refuses the automatic send instead. Type-scoped on purpose:
+    photos/documents are not judged by filters that cannot apply to them
+    (no false refusals for inactive/unapplicable rules)."""
+    gaps: list[str] = []
+    m = meta or {}
+    if media_type in ("video", "video_note", "animation"):
+        gaps = meta_sufficiency(cfg, m)
+    return gaps
+
+
 def album_item_violations(cfg, items_meta):
     """FR-06 album semantics — ONE rule used by BOTH routing modes and by the
     preview AND the send path: an album qualifies only if EVERY item passes

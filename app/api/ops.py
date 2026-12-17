@@ -995,10 +995,33 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 t = database.get_topic(rec["topic_id"])
                 if t is None:
                     continue
-                missing = rulesmod.meta_sufficiency(t.policy, meta)
+                # THREE honest states — never collapse them:
+                #   compatible   — every active filter verified and passed
+                #   unknown      — an active filter's data is not verifiable
+                #   incompatible — a filter violation is proven
+                missing = rulesmod.preview_sufficiency(t.policy, meta)
                 rec["meta_unknown"] = meta_unknown
                 if missing:
+                    rec["state"] = "unknown"
                     rec["meta_unverified_fields"] = missing
+                elif rec["reason"] is None:
+                    rec["state"] = "compatible"
+                else:
+                    rec["state"] = "incompatible"
+            for rec in route:
+                if rec.get("state") != "unknown":
+                    continue
+                t = database.get_topic(rec["topic_id"])
+                rec["topic_name"] = t.name if t is not None else None
+                rec["destination"] = (
+                    ("чат " + str(rec["chat_id"]) +
+                     (" · топик " + str(rec["topic_forum_id"])
+                      if rec.get("topic_forum_id") is not None else ""))
+                    if rec.get("chat_id") is not None else "целевой канал")
+                rec["reason"] = rec.get("reason") or (
+                    "совместимость не подтверждена: нет данных ("
+                    + ", ".join(rec["meta_unverified_fields"]) + ")")
+        unknown = [r for r in route if r.get("state") == "unknown"]
         names = {r["topic_id"]: (database.get_topic(r["topic_id"]).name
                                  if database.get_topic(r["topic_id"]) else "?")
                  for r in route}
@@ -1028,7 +1051,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 "target_chat": target_chat,
                 "legacy": _legacy_route_preview(post, cat, media_type, cfg),
                 "meta_unknown": meta_unknown,
-                "album_violation": album_violation}
+                "album_violation": album_violation,
+                # The explicit three-state model for the frontend — `route`
+                # and `destinations` keep their existing contract.
+                "unknown_destinations": unknown}
 
     def _legacy_route_preview(post, cat, media_type, cfg=None):
         """FR-06: legacy-mode destination + compatibility via the real rules
@@ -1056,10 +1082,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                      f"{f' (сообщение {mid})' if mid else ''}: "
                                      f"{why}")
                     return out
-            # Numeric filters active but unverifiable (old post, or Telegram
-            # never sent the field): honest UNKNOWN — evaluate() silently
+            # Numeric/file filters active but unverifiable (old post, or the
+            # field never arrived): honest UNKNOWN — evaluate() silently
             # skips None-valued fields, so its verdict would be a false pass.
-            missing = rulesmod.meta_sufficiency(cfg, meta)
+            missing = rulesmod.preview_sufficiency(cfg, meta)
             if missing:
                 out["reason"] = ("метаданные не подтверждены ("
                                  + ", ".join(missing)

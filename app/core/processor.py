@@ -274,6 +274,21 @@ class VideoProcessor:
                        source_title=self._title(source_id), queue_task_id=int(task["id"]),
                        status="filtered", detail=reason)
             return "filtered"
+        # FR-06 (correctness pass): an active numeric filter that the LIVE
+        # metadata cannot verify must NOT pass silently as "compatible".
+        # Proven violation -> filtered above; unknown required condition ->
+        # permanent dead-letter with the exact field; complete data -> normal.
+        _gaps = rules.active_filter_gaps(
+            self.resolver.effective(source_id, category_id),
+            rules.classify_media(msg), rules.media_meta(msg))
+        if _gaps:
+            queue.fail(int(task["id"]),
+                       error=("невозможно проверить активный фильтр: "
+                              + ", ".join(_gaps)
+                              + " — метаданные медиа отсутствуют; "
+                                "автоотправка отклонена (FR-06)"),
+                       permanent=True)
+            return "failed"
 
         if self.is_sent(source_id, msg_id):
             queue.complete(int(task["id"]))
@@ -345,6 +360,20 @@ class VideoProcessor:
                       if (_grouped and task.get("grouped_id"))
                       else rules.classify_media(msg))
         meta = rules.media_meta(msg)
+        # FR-06 (correctness pass): the SAME unknown-required-filter rule as
+        # the legacy path — an active numeric filter the live metadata cannot
+        # verify never passes silently as compatible.
+        _gaps = rules.active_filter_gaps(
+            self.resolver.effective(source_id, category_id),
+            rules.classify_media(msg), meta)
+        if _gaps:
+            queue.fail(int(task["id"]),
+                       error=("невозможно проверить активный фильтр: "
+                              + ", ".join(_gaps)
+                              + " — метаданные медиа отсутствуют; "
+                                "автоотправка отклонена (FR-06)"),
+                       permanent=True)
+            return "failed"
         text = getattr(msg, "text", "") or ""
         route = topics_mod.route_topics(topics, source_id, category_id,
                                         media_type, meta, text)
