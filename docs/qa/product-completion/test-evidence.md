@@ -170,3 +170,61 @@ destination/topic (T1–T8 + расширенная слепая зона) = 771
 Документационный коммит этого pass идёт ПОСЛЕ CI-прогона на `37ae1cb`
 (см. порядок в release-report); его собственный CI-прогон на новом HEAD
 фиксируется в описании PR #2.
+
+## FINAL TRANSACTION OWNERSHIP PASS (17.12.2026, HEAD кода `3792278`)
+
+Независимая проверка SAVEPOINT-прохода нашла два нарушения ВЛАДЕНИЯ
+транзакцией — оба воспроизведены до правки (скрипт репро: in_transaction
+переключался в False после успешного capture внутри чужой транзакции, и
+чужая pending-запись становилась видимой второму соединению):
+
+1. `capture_album()` завершался ГЛОБАЛЬНЫМ `conn.commit()` после RELEASE —
+   внутри чужой транзакции savepoint вложенный, RELEASE лишь сливает его,
+   а хвостовой глобальный commit фиксировал ТРАНЗАКЦИЮ ВЫЗЫВАЧА.
+   Fallback-`conn.rollback()` при сбое cleanup уничтожал бы чужую
+   транзакцию.
+2. `IntakeErrorStore.record()` делал глобальный `commit()` — журнал
+   ошибок мог зафиксировать чужую pending-транзакцию на общем
+   thread-соединении.
+
+Решение: `app/core/tx.py::AtomicOp` — один savepoint на операцию, НИГДЕ
+глобального commit/rollback. Верхнеуровневый RELEASE коммитит операцию
+(семантика старого commit() на чистом соединении — все продакшн-вызовы);
+вложенный RELEASE оставляет транзакцию вызывачика открытой. Сбой cleanup =
+chained RuntimeError «connection must not be reused», НИКОГДА не global
+rollback. Контракт record(): на чистом соединении запись немедленно
+долговечна (как раньше); внутри чужой транзакции она ПРИСОЕДИНЯЕТСЯ к ней
+(коммит/rollback — решение вызывачика) — независимая долговечность
+потребовала бы второго writer-соединения с риском SQLITE_BUSY против
+write-lock вызывачика; осознанно не выбрано.
+
+| Проверка | SHA | Платформа | Результат | Артефакт |
+|---|---|---|---|---|
+| `test_transaction_ownership.py` (A–K2: 14 тестов, реальный SQLite, проверка через ВТОРОЕ соединение) | `3792278` | Windows py3.12 | 14/14 EXIT=0 | qa-artifacts/own2.txt |
+| Регресс: meta_merge + intake_errors + intake_recovery + fr03 | `3792278` | Windows | 69/69 EXIT=0 | — |
+| Полный `pytest tests/ --ignore=tests/e2e -q` | `3792278` | Windows | **810 collected, EXIT=0** (808 pass + 2 skip POSIX-only) | qa-artifacts/own_full.txt, own_collect.txt |
+| Полный `pytest tests/ --ignore=tests/e2e -q` | `3792278` | Docker Linux | EXIT=0 | qa-artifacts/own_linux.txt |
+| `node --test` пофайлово | `3792278` | node 22 | 23/23, 23/23, 9/9 | — |
+| `ruff check app/ app.py` | `3792278` | ruff | All checks passed | — |
+| `e2e_fr_completion.py --port 8941` | `3792278` | Chromium fixture | **28/28 ok=true** (C7 60/60/60, `violations=[]`) | qa-artifacts/e2e_own.log |
+| `e2e_3141_reliability.py --port 8942` | `3792278` | Chromium fixture | **41/41 ok=true** | qa-artifacts/e2e_own_rel.log |
+| CI (backend + frontend ×3 + browser-e2e) | `3792278` | GitHub Actions | **GREEN run 50137406585, все 3 job'а с первого attempt**; логи просмотрены: ruff «All checks passed!», pytest [100%] без единого F, node 23+23+9, FR E2E ok=true (D7/C7b в логе), REL E2E ok=true | qa-artifacts/ci_3792278.log, e2e-reports artifact |
+
+Прирост тестов: +14 ownership (A, B, C, D, E, E2, F, F2, G, H, I, J, K, K2)
+= 796 → **810**.
+
+Ключевые доказательства владения (каждый — через НЕЗАВИСИМОЕ второе
+соединение): успешный capture внутри чужой транзакции оставляет её
+открытой и невидимой снаружи (B); коммит вызывачика фиксирует обе
+операции (C); сбой capture откатывает только своё, чужая работа живёт и
+её коммит/rollback — дело вызывачика (D, G, H); `record()` не делает
+неожиданного глобального коммита (E) и немедленно долговечен на чистом
+соединении (E2); продакшн-последовательность `_flush_album` → capture
+failed → `record()` безопасна в ОБОИХ режимах (F, F2); сбой самого
+cleanup savepoint'а поднимает chained RuntimeError и ГЛОБАЛЬНЫЙ rollback
+не вызывается ни разу (spy в FlakyConn, I); повторная операция после
+сбоя восстановима (J); вложенные и одноимённые savepoint'ы не
+конфликтуют (K, K2).
+
+Документационный коммит этого прохода идёт ПОСЛЕ CI-прогона на `3792278`;
+его собственный CI на новом HEAD фиксируется в описании PR #2.
