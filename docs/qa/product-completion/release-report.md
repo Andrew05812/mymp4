@@ -44,7 +44,7 @@ Prod: 3.14.3 @16e2579 (неизменён). Версия ветки поднят
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
-| CI | **GREEN** — PR #2 run 49923749298 на SHA `569a48e` (backend + frontend, оба success). Комментарий: промежуточные SHA `a6a8301`/`bd0d40a` были красными из-за старого ассерта в `test_multiaccount_3130` (контракт усечения альбома) — исправлено в `a9d965c`; последующий docs-коммит получает собственный прогон |
+| CI | **GREEN** — PR #2 run **49946081041** на SHA **`494cd64`** (Python 3.12 backend: success; Frontend logic (node): success). История: 49924508642 на `0c3eaee` (correctness-pass), 49923749298 на `569a48e`; промежуточные `a6a8301`/`bd0d40a` были красными из-за старого ассерта в `test_multiaccount_3130` (исправлено в `a9d965c`) |
 
 ## План деплоя (по одобрению владельца)
 

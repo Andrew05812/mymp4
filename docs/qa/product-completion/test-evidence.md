@@ -86,3 +86,9 @@
 причина точная (`expected ids … fetched … missing [2]`). Topics-тест
 `test_topics_two_destinations_each_get_full_verified_set`: каждая из двух
 точек получает ПОЛНЫЙ проверенный набор `[[m1,m2,m3],[m1,m2,m3]]`.
+
+## CI
+
+- PR #2 run **49946081041** на SHA **`494cd64`** — **success** (оба job:
+  «Python 3.12 backend», «Frontend logic (node)»). Предыдущие зелёные прогоны:
+  49924508642 (`0c3eaee`), 49923749298 (`569a48e`).
