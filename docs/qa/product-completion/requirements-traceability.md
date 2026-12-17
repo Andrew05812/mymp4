@@ -62,3 +62,8 @@ E2E_ACCEPTANCE / REAL_TELEGRAM_ACCEPTANCE / ANDROID_ACCEPTANCE / PRODUCTION_ACCE
 | `c84360e` | FR-02/03: атомарное восстановление ЦЕЛОГО альбома при retry; честный album_overflow (без фейкового «Повторить») |
 | `ee7b04a` | FR-06: preview на РЕАЛЬНЫХ хранилище-метаданных (schema v16) + единая семантика альбома для preview и отправки |
 | `55467d8` | FR-09: визуальные карточки предпросмотра + E2E тройного свидетеля (preview == HTTP == sink) |
+| `494cd64`, `3657c39` | docs + CI GREEN run 49946824825 на этом HEAD |
+| `19132e2` | FR-06 P0: атомарная пересборка meta_json из полного состава при merge альбома + тесты A–E |
+| `5e88e1d` | FR-06 P1: три честных состояния маршрута COMPATIBLE/INCOMPATIBLE/UNKNOWN (preview+send+UI) + 17 API-тестов |
+| `91a1ff7` | FR-09: C7 полные последовательности + destination-параметры; 12 тестов компаратора; E2E фаза B5 |
+| `9a90fba` | CI: полный node suite (ui-posts.test.mjs!) + browser-e2e job (playwright, ffmpeg-ассет, артефакты) |

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import sqlite3
 import time
 from datetime import datetime
@@ -323,7 +322,6 @@ def test_processor_refuses_unverifiable_video(env):
     """A video whose duration never arrived + an active min_duration filter:
     the processor dead-letters the task (never sends it as compatible)."""
     from app.core.processor import VideoProcessor
-    from app.core.events import EventLog as _EL
     _cat(env)
     # a duration/resolution filter that CANNOT be verified from the live
     # metadata (width/height never arrived) must dead-letter the task — the
@@ -371,7 +369,6 @@ def test_processor_never_auto_sends_zero_duration_under_filter(env):
     recorded as 0 by media_meta and a min_duration filter then REFUSES it —
     unknown never becomes an approved send."""
     from app.core.processor import VideoProcessor
-    from app.core.events import EventLog as _EL
     _cat(env)
     env["conn"].execute(
         "INSERT OR REPLACE INTO category_settings(category_id, min_duration) "
@@ -412,7 +409,6 @@ def test_processor_sends_when_filter_inactive(env):
     """Backwards compatibility: no active duration filter -> the same
     duration-less video is delivered normally."""
     from app.core.processor import VideoProcessor
-    from app.core.events import EventLog as _EL
     _cat(env)
     sent = []
 

@@ -69,6 +69,9 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Generate test video asset
         run: |
+          # The ubuntu-latest image no longer ships ffmpeg — install it.
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
           # A small real webm (testsrc + sine) — CI-generated, no repo asset.
           ffmpeg -y -f lavfi -i testsrc=duration=2:size=320x240:rate=15 \
                  -f lavfi -i sine=frequency=440:duration=2 \

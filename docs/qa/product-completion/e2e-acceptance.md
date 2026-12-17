@@ -69,3 +69,30 @@ NOT_TESTED (prod, real TG, Android)**.
 - Итог прогона: `{"preview": 60, "http": 60, "sink": 60, "expected": 60}`.
 
 `tests/e2e/e2e_3141_reliability.py` — 41/41 после всех изменений fixture.
+
+## FINAL CORRECTNESS FIXES PASS — 26/26 + три состояния + CI-повторимость (17.12.2026)
+
+`tests/e2e/e2e_fr_completion.py` — **26 проверок, ok=true** (HEAD `91a1ff7`+):
+
+- **Фаза B5 (FR-06, новый)**: реальный UI на мобильном viewport 360×780.
+  Пост v16 с полными метаданными и активным фильтром `min_duration=60`:
+  ✕ INCOMPATIBLE с конкретной причиной («длительность 0с меньше минимума
+  60с») и ✓ COMPATIBLE для топика без фильтров; UNKNOWN-строки нет, где она
+  не нужна. Пост до v16 (`meta_json=NULL`): «⚠ … совместимость не
+  подтверждена (потенциально): нет данных (duration)» — БЕЗ зелёной ✓, и
+  НИКОГДА не подаётся как доказанное отклонение. Все состояния рендерятся
+  на узком viewport.
+- **C7 усилен**: `compare_witnesses()` сверяет ПОЛНЫЕ последовательности
+  preview (DOM-порядок карточек) == HTTP (порядок запросов, + `dest_channel`
+  как фактический id канала, `mode`, `dest_topic`) == sink (порядок записей,
+  фактический dest каждой). Дубли/пропуски/лишки — по кратности (Counter),
+  длины свидетелей явные. Прогон: 60/60/60, violations=[].
+- Fixture-sink хранит каждую отправку отдельно (order/kind/msg_id/dest/
+  reply_to) — QA-атрибуты только в fixture, продуктовый контракт не менялся.
+
+`tests/e2e/e2e_3141_reliability.py` — 41/41 после portability-правок
+(tempfile вместо Windows-пути).
+
+**Оба набора теперь исполняются в CI** (job `browser-e2e`: playwright +
+chromium --with-deps, CI-сгенерированный webm через ffmpeg, изолированный
+fixture, JSON-вердикты артефактами, pipefail) — commit `9a90fba`.

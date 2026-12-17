@@ -105,6 +105,7 @@ def test_b_late_forbidden_element_is_visible_to_preview(tmp_path):
     # route-preview (the REAL endpoint) refuses the legacy route with the
     # exact element; the album is not "compatible" anywhere.
     from fastapi.testclient import TestClient
+
     from app.api import build_app
     from app.core.accounts import AccountStore
     from app.core.auth import TelegramAuth
@@ -132,10 +133,10 @@ def test_b_late_forbidden_element_is_visible_to_preview(tmp_path):
         source_cache=None, refresher=None, post_store=st,
         access=Access(conn), account_store=AccountStore(conn),
         frame_dir=tmp_path / "frames", auth_required=False)
-    import time as _t
-    from urllib.parse import urlencode
     import hashlib
     import hmac
+    import time as _t
+    from urllib.parse import urlencode
     data = {"user": '{"id":1}', "auth_date": str(int(_t.time()))}
     secret = hmac.new(b"WebAppData", b"TEST:BOT", hashlib.sha256).digest()
     check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))

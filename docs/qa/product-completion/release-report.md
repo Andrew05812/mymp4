@@ -1,56 +1,106 @@
 # Release report — MYMP4 3.15.0 (ветка feat/product-completion, НЕ развёрнута)
 
-Дата: 16.12.2026, актуализировано 17.12.2026 (финальный correctness-pass).
-Prod: 3.14.3 @16e2579 (неизменён). Версия ветки поднята до
-3.15.0 (аддитивные фичи + schema v14/v15). Деплой — только после явного
-одобрения владельца.
+Дата: 16.12.2026, актуализировано 17.12.2026 (FINAL CORRECTNESS FIXES pass).
+Prod: 3.14.3 @16e2579 (неизменён, деплоя 3.15.0 нет). Версия ветки 3.15.0
+(schema v16). Деплой — только после явного одобрения владельца.
 
-## Состав релиза (коммиты `df517f8`…`a9d965c`)
+## Состав релиза
 
-- P1: status-guard `verify_and_retry` (класс дублей); журнал ошибок приёма
-  (schema v14); три бага честности UI.
-- FR-03: ноль тихих потерь элементов альбома на всех путях — capture держит
-  группу целиком + журнал `album_overflow`; auto-send аномальную группу
-  отклоняет (dead-letter), ручная — 409 с деталями; `[:10]` и молчаливые
-  подмены удалены из обоих путей отправки.
-- FR-04: «Новый кадр» в меню карточки + реальное обновление кадра в UI.
-- FR-05: лимиты 1024/4096 kind-aware + серверный caption-preview + режимы.
-- FR-06: блок «Предполагаемое назначение» в превью — реальный движок
-  маршрутизации (topics ✓/✕ с причинами, legacy-канал + совместимость),
-  отдельно от истории доставок + пауза видео по backdrop.
-- FR-08: тип `link`, ext/MIME-фильтры, keyword_mode для exclude (schema v15).
-- FR-09: предпросмотр КАЖДОГО выбранного поста (без cap 50, с per-post
-  ошибкой/ретраем, отправка заблокирована до полного предпросмотра,
-  отправляется снимок просмотренных id) + per-post результаты; исправлен
-  реально пустой список назначений (`window.S` → `window.tgvState`).
-- FR-01: ссылки на источник в истории/очереди/журнале; честная навигация.
-- FR-11: `readable_accounts` в каталоге (бейдж «👤 ×N»).
+Коммиты `df517f8`…`ee8c5a3` — продукт 3.15.0 (FR-01…FR-11, schema v14/v15/v16);
+`46bcd03`…`0c3eaee` — correctness pass; `f4140b0`…`3657c39` — FINAL DATA
+INTEGRITY PASS; **`19132e2`, `5e88e1d`, `91a1ff7`, `9a90fba` — FINAL
+CORRECTNESS FIXES pass (этот отчёт)**:
 
-## Проверки (финальный correctness-pass, HEAD `a9d965c`)
+- `19132e2` — **P0 FR-06**: `PostStore.capture_album()` при КАЖДОМ merge
+  пересобирает `posts.meta_json` из ПОЛНОГО канонического состава (merge
+  старых+новых метаданных по msg_id, дедуп, порядок == `post_items.pos`,
+  якорь — из строки `posts.origin_msg_id`, не из минимального id поздней
+  пачки; восстановимый якорь иначе — честный unknown). Всё в ОДНОЙ
+  транзакции с merge элементов: сбой = полный откат, ретрай безопасен.
+  Тесты A–E (`tests/test_fr06_meta_merge.py`, 6 шт., читая реальные строки
+  SQLite/PostStore): merge 101+102/102+103, поздний запрещённый элемент
+  через РЕАЛЬНЫЙ route-preview + rules-проверку, пачки не по порядку
+  (канонический якорь), чужие метаданные как якорь запрещены, идемпотентность,
+  откат транзакции.
+- `5e88e1d` — **P1 FR-06**: три честных состояния маршрута
+  COMPATIBLE / INCOMPATIBLE / UNKNOWN. `rules.preview_sufficiency()` (preview:
+  каждый активный фильтр, данные которого непроверяемы — включая ext/MIME для
+  постов до v16) + `rules.active_filter_gaps()` (send-path: непроверяемый
+  обязательный фильтр = permanent dead-letter, никогда «тихий pass»).
+  `route_preview` отдаёт `state` в каждой записи + отдельный список
+  `unknown_destinations` (контракты `route`/`destinations` не сломаны).
+  UI: зелёная ✓ только у подтверждённого; «⚠ Совместимость не подтверждена
+  (потенциально)» + список недостающих полей для UNKNOWN; ✕+причина для
+  INCOMPATIBLE; одинаково для legacy и Topics. 17 тестов через реальный JSON
+  API (`tests/test_fr06_unknown_states.py`).
+- `91a1ff7` — **P1 FR-09 C7**: тройной свидетель сравнивает ПОЛНЫЕ
+  ПОСЛЕДОВАТЕЛЬНОСТИ (порядок, кратность через Counter, extras/misses, длины,
+  dest_channel/dest_topic/mode каждого HTTP-запроса и фактический destination
+  каждой записи sink). Fake sink хранит КАЖДУЮ отправку отдельно (порядок,
+  kind, msg id, dest, reply_to — QA-атрибуты fixture, продуктовый контракт не
+  тронут). 12 тестов компаратора (`tests/test_c7_witnesses.py`): 10
+  негативных искажений + baseline + доказательство слепой зоны set-сравнения.
+  Browser E2E фаза B5: три состояния через реальный UI на мобильном viewport
+  360px.
+- `9a90fba` — **CI**: frontend-job исполняет ВСЕ node-тесты продукта
+  (раньше `tests/ui-posts.test.mjs` не запускался вообще — честный пробел
+  run 49946824825); новый `browser-e2e` job: playwright+chromium,
+  CI-сгенерированный webm-ассет, оба E2E-набора на изолированном fixture
+  (без реального Telegram), JSON-отчёты артефактами, pipefail.
 
-- pytest Windows: EXIT=0 (695 собрано: 693 pass + 2 skip, skip = POSIX-only).
-- pytest Docker/Linux: EXIT=0.
-- node: 54/54. ruff `app/ app.py`: All checks passed.
-- Browser E2E (fixture, Chromium): `e2e_3141` 41/41 ×2 + повторный 41/41 после
-  изменений; новый `e2e_fr_completion` 15/15 ×2 (FR-03/06/09 через реальный UI).
+Ранее (без изменений в этом pass): P1 status-guard + журнал приёма (v14);
+FR-03 ноль тихих потерь; FR-04 кадры; FR-05 caption-лимиты/режимы; FR-06
+блок назначения; FR-07 per-post действия; FR-08 link/ext/MIME (v15); FR-09
+полный предпросмотр; FR-10 пароль/lockout; FR-11 readable_accounts;
+v16 `posts.meta_json` + recover_album + visual cards.
+
+## Проверки (HEAD кода `9a90fba`)
+
+- pytest Windows: **771 collected, EXIT=0** (769 pass + 2 skip POSIX-only:
+  `test_startup_shutdown.py:244`, `test_telegram_resilience_20261212.py:180`).
+- pytest Docker/Linux: EXIT=0, все точки зелёные.
+- node: ui-logic 23/23, ui-ops 23/23, **ui-posts 9/9** — все три файла
+  теперь исполняются и локально, и в CI.
+- ruff `app/ app.py`: All checks passed.
+- Browser E2E (fixture, Chromium): `e2e_fr_completion` **26/26** (C7-свидетели
+  60/60/60 полными последовательностями + три состояния FR-06 + мобильный
+  viewport), `e2e_3141_reliability` **41/41**. Оба набора теперь ALSO в CI.
+- Миграции: `test_migration_v16` 4/4 (идемпотентность, integrity_check,
+  foreign_key_check, старые строки meta=NULL) — на обеих платформах.
+
+## Хронология проверок (этот pass)
+
+| Проверка | SHA | Платформа | Результат | Артефакт |
+|---|---|---|---|---|
+| pytest целевой (meta merge A–E) | `19132e2` | Windows | 6/6, EXIT=0 | — |
+| pytest полный + fr03/intake/v16/processor | `5e88e1d` | Windows | 771 collected, EXIT=0 | qa-artifacts/full_f.txt |
+| node ×3 файла | `5e88e1d` | Windows | 23+23+9, 0 fail | — |
+| E2E fr_completion (26/26, C7 60×3) | `91a1ff7` | Windows, Chromium | ok=true | qa-artifacts/e2e_pc8.json |
+| E2E 3141 (41/41) | `9a90fba` (после portability) | Windows, Chromium | ok=true | qa-artifacts/e2e_3141_final.json |
+| pytest полный | `9a90fba` | Docker Linux | EXIT=0 | — |
+| CI backend+frontend+browser-e2e | `9a90fba` | GitHub Actions | см. PR #2 (run 50011103037) | логи job'ов |
+
+Промежуточные прогоны этого pass (D1–D6 отладка фазы B5) выполнялись на
+незакоммиченных правках и в отчёте не фигурируют как доказательства —
+доказательства — только прогоны на зафиксированных SHA выше.
 
 ## Треки статусов (честно)
 
 | Трек | Статус |
 |---|---|
-| IMPLEMENTATION | DONE (final-pass + FINAL DATA INTEGRITY PASS: FR-02/03/06/09 закрыты; остаток — только BLOCKED_OWNER/прод-треки) |
-| AUTOMATED_TESTS | DONE (736 pytest ×2 платформы + 55 node + ruff clean) |
-| E2E_ACCEPTANCE | PASS (fixture-браузер: 41/41 ×3, 19/19 с тройным свидетелем preview==HTTP==sink) / NOT_TESTED (prod, real TG, Android) |
+| IMPLEMENTATION | DONE (P0 meta-merge + P1 UNKNOWN-состояния + P1 C7 закрыты в этом pass) |
+| AUTOMATED_TESTS | DONE (771 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
+| E2E_ACCEPTANCE | PASS (fixture-браузер: 26/26 + 41/41, оба набора в CI) / NOT_TESTED (prod, real TG, Android) |
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
-| CI | **GREEN** — PR #2 run **49946081041** на SHA **`494cd64`** (Python 3.12 backend: success; Frontend logic (node): success). История: 49924508642 на `0c3eaee` (correctness-pass), 49923749298 на `569a48e`; промежуточные `a6a8301`/`bd0d40a` были красными из-за старого ассерта в `test_multiaccount_3130` (исправлено в `a9d965c`) |
+| CI | run **50011103037** на `9a90fba` — результат в PR #2 (backend, frontend ×3 файла, browser-e2e). История greens: 49946824825 (`3657c39`), 49946081041 (`494cd64`), 49924508642 (`0c3eaee`) |
 
 ## План деплоя (по одобрению владельца)
 
 1. Backup: `data/data.db` (sqlite backup API) + integrity_check +
    `git archive` кода.
-2. `git checkout <release-sha>`; миграции v14/v15 выполняются приложением
+2. `git checkout <release-sha>`; миграции v14/v15/v16 выполняются приложением
    аддитивно при старте.
 3. `systemctl restart tg-video.service`; journalctl; healthz;
    telegram_connected=true; ~30 с на Flowseal-churn.

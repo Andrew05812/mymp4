@@ -89,3 +89,23 @@ smoke → приёмка) будет выполнен только по явно
 4. `55467d8` — FR-09: визуальные карточки предпросмотра (все элементы альбома,
    миниатюры, детали документа, полный текст, ссылка); E2E тройной свидетель;
    `CURRENT_VERSION=16` + тесты миграций.
+
+## FINAL CORRECTNESS FIXES PASS (17.12.2026)
+
+1. `19132e2` — FR-06 P0: `PostStore._rebuild_meta_json` — meta_json
+   пересобирается из ПОЛНОГО `post_items` при каждом `capture_album`
+   (merge старых+новых метаданных по msg_id; дедуп; порядок == pos; якорь —
+   из строки posts, честный unknown при невозможности восстановление);
+   одна транзакция с merge элементов (сбой = откат всего).
+2. `5e88e1d` — FR-06 P1: `rules.preview_sufficiency` (preview-unknown модель,
+   включая ext/MIME для постов до v16) + `rules.active_filter_gaps` (send:
+   непроверяемый обязательный фильтр = permanent dead-letter, не silent
+   pass); `route_preview.state` + `unknown_destinations`; UI ✓/⚠/✕ с
+   testids; 17 сценариев через JSON API.
+3. `91a1ff7` — FR-09: `compare_witnesses` (полные последовательности,
+   Counter-кратность, длины, dest/mode/topic каждого запроса, dest каждой
+   записи sink); fixture-sink хранит каждую отправку отдельно; E2E фаза B5
+   (три состояния, 360px viewport).
+4. `9a90fba` — CI: ui-posts.test.mjs в frontend-job; browser-e2e job
+   (playwright+chromium, ffmpeg webm, оба набора, артефакты, pipefail);
+   portability E2E-скриптов (tempfile).

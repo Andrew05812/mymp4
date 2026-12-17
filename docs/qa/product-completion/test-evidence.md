@@ -92,3 +92,37 @@
 - PR #2 run **49946081041** на SHA **`494cd64`** — **success** (оба job:
   «Python 3.12 backend», «Frontend logic (node)»). Предыдущие зелёные прогоны:
   49924508642 (`0c3eaee`), 49923749298 (`569a48e`).
+
+## FINAL CORRECTNESS FIXES PASS (17.12.2026, HEAD кода `9a90fba`)
+
+Исправления дефектов финального аудита (коммиты `19132e2`, `5e88e1d`,
+`91a1ff7`, `9a90fba` — см. release-report).
+
+| Проверка | SHA | Платформа | Результат | Артефакт |
+|---|---|---|---|---|
+| `test_fr06_meta_merge.py` (A–E) | `19132e2` | Windows py3.12 | 6/6 EXIT=0 | — |
+| Целевые: fr06_metadata + fr03_album_integrity + intake_recovery + migration_v16 + processor + topics + rules | `5e88e1d` | Windows | 97 зелёные | qa-artifacts/uk6.txt |
+| Полный `pytest tests/ -q -rs` | `9a90fba` | Windows | **771 collected, EXIT=0** (769 pass + 2 skip POSIX-only) | qa-artifacts/full_f.txt |
+| Полный `pytest tests/ -q -rs` | `9a90fba` | Docker Linux (`mp4linux-base`) | EXIT=0, все точки | — |
+| `node --test` пофайлово: ui-logic / ui-ops / ui-posts | `9a90fba` | node 22 | 23/23, 23/23, **9/9** | — |
+| `ruff check app/ app.py` | `9a90fba` | ruff | All checks passed | — |
+| `test_migration_v16.py -v` | `9a90fba` | Windows | 4/4 (идемпотентность, integrity_check, foreign_key_check, pre-v16 meta=NULL) | — |
+| `e2e_fr_completion.py --port 8097` | `91a1ff7`+fixture | Chromium fixture | **26/26 ok=true** (C7 60/60/60 ПОСЛЕДОВАТЕЛЬНОСТЯМИ, B5 три состояния + 360px) | qa-artifacts/e2e_pc8.json, pc_e2e_integrity6.json |
+| `e2e_3141_reliability.py --port 8099` | `9a90fba` (после portability-правок) | Chromium fixture | **41/41 ok=true** | qa-artifacts/e2e_3141_final.json |
+| `test_c7_witnesses.py` (10 негативных + baseline + слепая зона) | `9a90fba` | Windows | 12/12 | — |
+
+Прирост тестов: +6 `test_fr06_meta_merge`, +17 `test_fr06_unknown_states`
+(14 обязательных сценариев через реальный JSON API + processor safe-refusal +
+backwards-compat), +12 `test_c7_witnesses` = 736 → **771**.
+
+Негативные тесты C7 (каждый ОБЯЗАН ломать проверку — и ломает): дубль sink,
+пропуск sink, лишний sink, неверный порядок, неверный dest_channel, неверный
+dest_topic, неверный mode, дубль HTTP-запроса, лишний post_id, пропавший
+post_id. Отдельно доказано, что старое set-сравнение (`set()`+`sorted()`) НЕ
+ловит ни дубли, ни порядок — новый компаратор ловит.
+
+Отладочные прогон фазы B5 (D1–D6) на незакоммиченных правках доказательствами
+не являются; финальные прогоны — только на зафиксированных SHA (таблица выше).
+
+CI на `9a90fba`: run 50011103037 (backend + frontend ×3 файла + browser-e2e) —
+результат и логи job'ов в PR #2; ни один локальный прогон не выдаётся за CI.
