@@ -18,6 +18,7 @@ unit-testable with fake message objects.
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -346,8 +347,76 @@ class PostStore:
         self.conn.execute(
             "UPDATE posts SET file_names_l=? WHERE id=?",
             (_file_names_of(all_names), post_id))
+        # FR-06 (correctness pass): meta_json MUST describe the FULL canonical
+        # composition — every post_items element — not just the batch that
+        # happened to create the row. A late partial flush used to leave
+        # meta_json.items missing the late siblings, so the route preview
+        # could not see a forbidden element the send path would refuse.
+        # Rebuilt from the MERGED state, in the SAME transaction as the item
+        # merge: a failure rolls the whole thing back (no partial post).
+        try:
+            self._rebuild_meta_json(post_id, msgs)
+        except Exception:
+            self.conn.rollback()
+            raise
         self.conn.commit()
         return self.get(post_id)
+
+    def _rebuild_meta_json(self, post_id: int, batch_msgs: list) -> None:
+        """Rebuild posts.meta_json from the FULL post_items composition.
+
+        - previously stored item metadata is kept (a late partial batch must
+          never erase it); the current batch's metadata refreshes/extends it;
+        - dedup by msg_id; item order matches post_items.pos (msg-id order);
+        - the ANCHOR is the posts-row origin_msg_id, never «the first message
+          of this batch» (a late batch's smallest id is not the canonical
+          anchor). If the anchor's own metadata cannot be recovered,
+          anchor=None — an honest unknown, never someone else's metadata.
+        """
+        row = self.conn.execute(
+            "SELECT origin_msg_id, meta_json FROM posts WHERE id=?",
+            (post_id,)).fetchone()
+        if row is None:
+            raise sqlite3.OperationalError(f"post {post_id} vanished")
+        anchor_canon = int(row["origin_msg_id"])
+        stored = _parse_meta(row)
+        merged: dict[int, dict] = {}
+        for it in ((stored or {}).get("items") or []):
+            if isinstance(it, dict) and it.get("msg_id") is not None:
+                merged[int(it["msg_id"])] = dict(it)
+        for m in batch_msgs:
+            mid_ = int(getattr(m, "id", 0) or 0)
+            blob = _media_meta(m)
+            blob["msg_id"] = mid_
+            merged[mid_] = blob
+        items_out = []
+        for r2 in self.conn.execute(
+                "SELECT origin_msg_id, media_type, file_name, file_size "
+                "FROM post_items WHERE post_id=? ORDER BY pos", (post_id,)):
+            mid2 = int(r2["origin_msg_id"])
+            meta_i = merged.get(mid2)
+            if meta_i is None:
+                # An item whose metadata was never seen (cannot happen for a
+                # v16-captured album, but stay honest instead of guessing):
+                # only the stored item fields are known — mark it unknown.
+                meta_i = {"duration": None, "size": r2["file_size"],
+                          "width": None, "height": None,
+                          "file_name": r2["file_name"], "mime": None,
+                          "msg_id": mid2, "media_type": r2["media_type"],
+                          "unknown": True}
+            items_out.append(meta_i)
+        anchor_entry = merged.get(anchor_canon)
+        if anchor_entry is not None and anchor_entry.get("unknown"):
+            anchor_meta = None  # not reliably recoverable -> honest unknown
+        elif anchor_entry is not None:
+            anchor_meta = {k: v for k, v in anchor_entry.items()
+                           if k != "msg_id"}
+        else:
+            anchor_meta = None
+        blob = {"anchor": anchor_meta, "items": items_out}
+        self.conn.execute(
+            "UPDATE posts SET meta_json=? WHERE id=?",
+            (json.dumps(blob, ensure_ascii=False), post_id))
 
     # -- read --------------------------------------------------------------
     def _row(self, source_id: int, origin_msg_id: int) -> Post | None:
