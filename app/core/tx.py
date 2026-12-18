@@ -153,12 +153,15 @@ class AtomicOp:
                 exc.add_note(
                     f"tgv savepoint '{self.name}': cleanup failed "
                     f"({cleanup_exc!r}); "
-                    + ("the connection has been INVALIDATED and must not be "
+                    + ("the connection has been INVALIDATED (retired from "
+                       "its lifecycle and removed from the registry; a "
+                       "physical-close failure, if any, is diagnosable via "
+                       "the wrapper's close_failure_count) and must not be "
                        "reused" if callable(getattr(self.conn,
-                                                    "invalidate_current",
-                                                    None))
-                       else "no lifecycle owns this connection — it MUST NOT "
-                            "be reused"))
+                                                     "invalidate_current",
+                                                     None))
+                       else "no lifecycle owns this connection — it MUST "
+                            "NOT be reused"))
             except Exception:  # pragma: no cover - exotic exc types
                 _LOG.debug("could not attach cleanup diagnostics",
                            exc_info=True)

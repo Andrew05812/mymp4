@@ -10,12 +10,23 @@ import logging
 import sqlite3
 import threading
 import time
+from collections import deque
 
 from app.core import schema_v5
 from app.core import topics as _topics
 
 # Sentinel: "field not provided" for update_topic (distinct from None = set to NULL).
 _UNSET = object()
+
+
+# Upper bound of the poison diagnostic history (app/core/db.py, HARDENING
+# pass). `sqlite3.Connection` objects do NOT support weak references
+# (CPython: "cannot create weak reference to 'sqlite3.Connection' object"),
+# so the history holds STRONG references inside a maxlen deque: retention
+# is bounded at this many (already closed) connection objects regardless
+# of process lifetime, and identity comparisons stay exact because a held
+# object can never have its id() reused.
+_POISON_HISTORY = 64
 
 
 class ThreadLocalConnection:
@@ -42,7 +53,7 @@ class ThreadLocalConnection:
     """
 
     _INTERNAL = ("_path", "_timeout", "_row_factory", "_lock", "_conns", "_closed",
-                 "_poisoned")
+                 "_poisoned", "_close_failures")
 
     def __init__(self, path, *, timeout: float = 30.0,
                  row_factory=sqlite3.Row) -> None:
@@ -52,11 +63,19 @@ class ThreadLocalConnection:
         object.__setattr__(self, "_lock", threading.Lock())
         object.__setattr__(self, "_conns", {})
         object.__setattr__(self, "_closed", False)
-        object.__setattr__(self, "_poisoned", [])
+        object.__setattr__(self, "_poisoned", deque(maxlen=_POISON_HISTORY))
+        object.__setattr__(self, "_close_failures", 0)
 
     def _conn(self) -> sqlite3.Connection:
         tid = threading.get_ident()
         with self._lock:
+            if self._closed:
+                # SHUTDOWN CONTRACT: a closed wrapper never silently
+                # creates new connections again (the process is shutting
+                # down; creating fresh handles here would leak them).
+                raise RuntimeError(
+                    "ThreadLocalConnection is closed; no new connections "
+                    "are created after shutdown")
             c = self._conns.get(tid)
             if c is None:
                 c = sqlite3.connect(self._path, timeout=self._timeout,
@@ -80,6 +99,13 @@ class ThreadLocalConnection:
         setattr(self._conn(), name, value)
 
     def close(self) -> None:
+        """Idempotent shutdown: mark closed, close every registered
+        connection, empty the registry. After this, ``_conn()`` raises
+        instead of creating new connections. Concurrent callers are safe:
+        the check and the registry mutation happen under ``_lock``, so a
+        ``_conn()`` either completes before the shutdown captured the
+        registry (and is then closed by it) or sees ``_closed`` and
+        raises — there is no window that leaks a live connection."""
         with self._lock:
             self._closed = True
             for c in self._conns.values():
@@ -120,31 +146,71 @@ class ThreadLocalConnection:
         compared by identity: on mismatch the registry entry is left
         untouched — a failure on one connection must never retire another.
         Idempotent: invalidating an already-retired connection is a no-op.
-        Close errors are logged and never raised (they must not mask the
-        original operation error).
+        Close errors are logged, counted (:meth:`close_failure_count`) and
+        never raised (they must not mask the original operation error).
+
+        HONEST CONTRACT — two distinct states:
+
+        * State A (close succeeded): the object is out of the registry,
+          the wrapper hands out a fresh connection next, and even stale
+          raw references fail loudly (``sqlite3.ProgrammingError``).
+        * State B (physical close FAILED): the object is STILL out of the
+          registry for good and the wrapper never returns it again, but a
+          reference held OUTSIDE the lifecycle may physically keep
+          working — nothing can block it without a proxy layer this
+          architecture deliberately does not have. The failure is
+          diagnosable via :meth:`close_failure_count` and the logs.
+          Production stores keep no raw references (they all share the
+          one wrapper), so State B confines the risk to hypothetical
+          external holders only; this is documented, not papered over.
         """
         tid = threading.get_ident()
         with self._lock:
+            if self._closed:
+                return None  # shutdown: never resurrect, never re-create
             c = self._conns.get(tid)
             if c is None:
                 return None
             if expected is not None and c is not expected:
                 return None
             del self._conns[tid]          # out of the lifecycle for good
-            self._poisoned.append(c)      # identity record; never re-added
+            self._poisoned.append((c, False))  # closed_ok filled below
         log = logging.getLogger("app.core.db")
         log.error("invalidating thread %s connection: %s", tid, reason)
+        closed_ok = True
         try:
             c.close()
         except Exception:
+            closed_ok = False
+            with self._lock:
+                self._close_failures += 1
             log.exception("closing the invalidated connection failed; it is "
-                          "out of the registry either way")
+                          "out of the registry either way, but a reference "
+                          "held outside the lifecycle may still work")
+        with self._lock:
+            # refresh the history entry with the physical-close result
+            for i, (obj, _) in enumerate(self._poisoned):
+                if obj is c:
+                    self._poisoned[i] = (c, closed_ok)
+                    break
         return c
 
     def is_poisoned(self, conn) -> bool:
-        """True if ``conn`` was retired via :meth:`invalidate_current`."""
+        """True if ``conn`` was retired via :meth:`invalidate_current`
+        within the bounded diagnostic window (the last ``_POISON_HISTORY``
+        retirements). This is a DIAGNOSTIC journal, not the protection
+        mechanism: the actual guarantee is the registry removal (and the
+        physical close in State A). Older evicted entries return False by
+        design; a held object's identity can never alias a new connection.
+        """
         with self._lock:
-            return any(p is conn for p in self._poisoned)
+            return any(p[0] is conn for p in self._poisoned)
+
+    def close_failure_count(self) -> int:
+        """How many physical closes failed during invalidation (State B
+        diagnostics). Never part of the protection mechanism itself."""
+        with self._lock:
+            return self._close_failures
 
 CURRENT_VERSION = 16
 
