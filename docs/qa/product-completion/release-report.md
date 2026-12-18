@@ -1,7 +1,7 @@
 # Release report — MYMP4 3.15.0 (ветка feat/product-completion, НЕ развёрнута)
 
-Дата: 16.12.2026, актуализировано 18.12.2026 (FINAL CONNECTION
-INVALIDATION HARDENING pass).
+Дата: 16.12.2026, актуализировано 18.12.2026 (FINAL SQLITE RETIREMENT &
+SHUTDOWN RACE CLOSURE pass).
 Prod: 3.14.3 @16e2579 (неизменён, деплоя 3.15.0 нет). Версия ветки 3.15.0
 (schema v16). Деплой — только после явного одобрения владельца.
 
@@ -13,10 +13,22 @@ INTEGRITY PASS; `19132e2`…`3a62c92` — FINAL CORRECTNESS FIXES pass;
 `b82e817`…`3757a0f` — FINAL BLOCKER CLOSURE pass;
 `3792278` — FINAL TRANSACTION OWNERSHIP pass;
 `d8b5e54` — FINAL SQLITE CONNECTION INVALIDATION pass;
-**`afe71c0` — FINAL CONNECTION INVALIDATION HARDENING PASS (этот отчёт)**:
+`afe71c0`…`4752ed4` — FINAL CONNECTION INVALIDATION HARDENING pass;
+**`91a3a09` — FINAL SQLITE RETIREMENT & SHUTDOWN RACE CLOSURE PASS
+(этот отчёт)**:
 
-- `afe71c0` — **HARDENING invalidation-механизма** (три замечания аудита
-  + lifecycle-щель): (1) старый тест I нарушал собственный контракт
+- `91a3a09` — **RETIREMENT & SHUTDOWN RACE closure** (два замечания аудита,
+  оба воспроизведены до правки): (1) failed-close объекты больше НЕ
+  удерживаются нигде — `_poisoned` хранит только State-A (успешно
+  закрытые), State-B живёт метаданными `(token, tid, reason, close_ok)`
+  в bounded `_retirements`; (2) `close()` — lifecycle-барьер: ждёт
+  drain in-flight физических close (Condition-счётчик, ограниченные
+  30 с) вместо возврата «в пустоте»; бонус: лог-записи больше не
+  держат exception/traceback (pre-formatted `%r`-строка). Детали:
+  test-evidence.md, known-limitations #24–#29.
+- Предыдущий pass `afe71c0` — **HARDENING invalidation-механизма**
+  (три замечания аудита + lifecycle-щель): (1) старый тест I нарушал
+  собственный контракт
   (продолжал работать на bare-соединении после запрещённого к
   использованию cleanup failure) — разделён на I1 (ноль использования
   после сбоя, видимость только через второе соединение) и I2 (отдельное
@@ -116,16 +128,17 @@ FR-03 ноль тихих потерь; FR-04 кадры; FR-05 caption-лими
 полный предпросмотр; FR-10 пароль/lockout; FR-11 readable_accounts;
 v16 `posts.meta_json` + recover_album + visual cards.
 
-## Проверки (HEAD кода `afe71c0`)
+## Проверки (HEAD кода `91a3a09`)
 
-- pytest Windows: **836 collected, EXIT=0** (834 pass + 2 skip POSIX-only:
+- pytest Windows: **845 collected, EXIT=0** (843 pass + 2 skip POSIX-only:
   `test_startup_shutdown.py:244`, `test_telegram_resilience_20261212.py:180`).
-  Прирост к 824: +14 hardening (I1, I2, D1–D5, E1–E3, S1–S4).
-- pytest Docker/Linux: EXIT=0, все точки зелёные (836).
+  Прирост к 836: +9 (D6–D9, S5–S9).
+- pytest Docker/Linux: EXIT=0, все точки зелёные (845).
 - node: ui-logic 23/23, ui-ops 23/23, ui-posts 9/9 — все три файла
   исполняются и локально, и в CI.
 - ruff `app/ app.py`: All checks passed.
-- Browser E2E (fixture, Chromium): `e2e_fr_completion` **28/28** (C7-свидетели
+- Browser E2E (fixture, Chromium): `e2e_fr_completion` **28/28, ok=true,
+  `violations=[]`** (C7-свидетели
   60/60/60 полными последовательностями с ТОЧНЫМ сравнением topic/reply_to,
   `violations=[]`; состояния FR-06 D1–D8 включая смешанный кейс; мобильный
   viewport 360px), `e2e_3141_reliability` **41/41**. Оба набора ALSO в CI.
@@ -147,6 +160,9 @@ v16 `posts.meta_json` + recover_album + visual cards.
 | `test_transaction_ownership.py` A–K2 (после AtomicOp) | `3792278` | Windows | 14/14, EXIT=0 | qa-artifacts/own2.txt |
 | Полный pytest (810) + node ×3 + ruff + E2E 28/28 + 41/41 | `3792278` | Windows + Docker Linux | EXIT=0 везде | qa-artifacts/own_full.txt, own_linux.txt, e2e_own*.log |
 | CI (backend + frontend ×3 + browser-e2e) | `3792278` | GitHub Actions | **GREEN, run 50137406585, с первого attempt**; логи просмотрены построчно | qa-artifacts/ci_3792278.log |
+| Repro P1/P2 (retention + гонка) ДО правки | до `91a3a09` | Windows | оба дефекта подтверждены | временные скрипты |
+| Целевой invalidation+ownership, полный pytest 845, node ×3, ruff, E2E 28/28 + 41/41 | `91a3a09` | Windows + Docker Linux | EXIT=0 везде | qa-artifacts/race4.txt, full_race_win.txt, e2e_*_race.txt |
+| CI (backend + frontend + browser-e2e) | `91a3a09` | GitHub Actions | **GREEN, run 50289749694, 3/3**; ruff «All checks passed!», E2E ok | qa-artifacts/ci_91a3a09.log |
 
 Первый запуск run 50045162888 упал ТОЛЬКО на инфраструктуре раннера
 (`packages.microsoft.com` 403 при apt-обновлении внутри `playwright
@@ -158,16 +174,16 @@ v16 `posts.meta_json` + recover_album + visual cards.
 
 | Трек | Статус |
 |---|---|
-| IMPLEMENTATION | DONE (hardening invalidation закрыт в этом pass: честный close-контракт State A/B, bounded poison history, shutdown lifecycle) |
-| AUTOMATED_TESTS | DONE (836 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
+| IMPLEMENTATION | DONE (retirement & shutdown race закрыт в этом pass: history без failed-close retention, close() — lifecycle-барьер, лог-записи без exception-удержания) |
+| AUTOMATED_TESTS | DONE (845 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
 | E2E_ACCEPTANCE | PASS (fixture-браузер: 28/28 + 41/41, оба набора в CI) / NOT_TESTED (prod, real TG, Android) |
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
-| CI | **GREEN run 50251607106 на коде `afe71c0`** (3/3 с первого attempt; логи: ruff clean, pytest [100%], node 23+23+9 fail 0, FR E2E ok=true 28/28 `violations=[]`, REL E2E ok=true 41/41). Предыдущие: 50224199506 GREEN `75a644b`, 50223268909 GREEN `d8b5e54`, 50138551154 GREEN `f092615` |
+| CI | **GREEN run 50289749694 на коде `91a3a09`** (3/3; ruff «All checks passed!», E2E ok=true, `violations=[]`). Предыдущие: 50252756503 GREEN `4752ed4`, 50251607106 GREEN `afe71c0`, 50224199506 GREEN `75a644b`, 50223268909 GREEN `d8b5e54` |
 
-ША-разделение (без ложных циклических ссылок): реализация hardening
-проверена на `afe71c0`; CI run 50251607106 подтверждает именно `afe71c0`;
+ША-разделение (без ложных циклических ссылок): реализация закрытия гонки
+проверена на `91a3a09`; CI run 50289749694 подтверждает именно `91a3a09`;
 документационный коммит этого pass следует ЗА run-ом и подтверждается
 отдельным CI-прогоном на новом HEAD (см. test-evidence.md).
 

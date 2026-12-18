@@ -360,3 +360,81 @@ hardening, без переписывания архитектуры):
 
 Документационный коммит этого прохода идёт ПОСЛЕ CI-прогона на `afe71c0`;
 его собственный CI на новом HEAD фиксируется в описании PR #2.
+
+## FINAL SQLITE RETIREMENT & SHUTDOWN RACE CLOSURE (18.12.2026, код `91a3a09`)
+
+Два замечания аудита; оба Defect ЭMPIРИЧЕСКИ воспроизведены до правки
+(реальный `ThreadLocalConnection`, временные скрипты) и оба доказаны
+закрытыми после:
+
+1. **P1 — retention failed-close объектов**: bounded-летопись `_poisoned`
+   хранила СИЛЬНЫЕ ссылки на объекты с упавшим `close()` (воспроизведено:
+   `64/74` удержаны после gc при `close_failure_count=74`). Так как
+   `sqlite3.Connection` не поддерживает weakrefs (проверено CPython),
+   летопись РАСЩЕПЛЕНА: `_poisoned` держит ТОЛЬКО State-A (успешно
+   закрытые, безвредные) объекты для точной identity-диагностики;
+   State-B живёт ИСКЛЮЧИТЕЛЬНО метаданными `(token, tid, reason,
+   close_ok)` в bounded `_retirements` — монотонные токены, ноль
+   ссылок на объекты, ноль опасности переиспользования `id()`.
+2. **P2 — гонка shutdown**: `close()` возвращался, пока физический close
+   in-flight инвалидации ещё шёл (воспроизведено: `close() returned
+   BEFORE physical close finished: True` при блокирующем close).
+   `close()` теперь **lifecycle-барьер**: in-flight close считаются под
+   общим `Condition`-локом до snapshot'а registry; физические close
+   ВСЕГДА вне лока; `close()` ждёт drain (`wait_for`, ограниченные
+   30 с) и по таймауту логирует честное предупреждение вместо висения
+   или лжи.
+3. **Скрытый бонус-находка этого прохода**: `log.exception`/передача
+   объекта исключения в `log.error("%r", exc)` кладёт ИСКЛЮЧЕНИЕ (или
+   exc_info) в `record.args` — любой handler, удерживающий запись,
+   пинит traceback-кадры и все locals пути close (реальный production-
+   риск для in-memory handlers, не только pytest). Замены:
+   предформатированная `%r`-СТРОКА (`repr(exc)`), stage-теги
+   `[stage=invalidation]`/`[stage=shutdown]`, единый счётчик
+   `close_failure_count()`. `is_poisoned()` — семантика State-A окна
+   (production-вызовов нет — аудит; задокументировано, см.
+   known-limitations #24–#29).
+4. **Честная граница доказательств**: настоящий сбой `close()` у
+   здорового `sqlite3.Connection` недетерминируем — НЕ имитируем и не
+   выдаём за реальное поведение (тест D8 фиксирует это буквально).
+   State-B доказательства (не-retention через weakref+gc, счётчик,
+   лог, барьер) — синтетический delegate `BlockingClose` (D7/D9/S5–S9),
+   помечен как синтетический; на реальном объекте доказан State-A путь.
+   Ресурс-релиз доказан weakref+gc на wrapper-Delegate (единственном
+   Объекте, чьё удержание мы контролируем), не длиной deque'а.
+
+Новые тесты (+9, 836 → **845**): D6 State-A contract; D7 State-B
+не-retention (weakref+gc; внутреннее raw-соединение честно НЕ
+заявлено закрытым и освобождается явно — без утечки); D8 честное
+ограничение реального sqlite; D9 churn 200 циклов (100 fail / 100 ok):
+все failed-объекты освобождены, `_poisoned`/`_retirements` bounded (64),
+новых объектов `is_poisoned` не ложно срабатывает; S5 shutdown ЖДЁТ
+in-flight инвалидации (Event-синхронизация, не sleep-as-sync;
+порядок событий доказан); S6 shutdown выигрывает гонку (нет
+воскрешения, нет нового соединения); S7 упавший close во время
+shutdown посчитан и НЕ заменяет оригинальную ошибку AtomicOp;
+S8 конкурентные `close()` ×4 — без deadlock/двойных побочных эффектов;
+S9 повторная инвалидация — безопасный no-op (один физический close,
+летопись не повреждена).
+
+Синхронизационный контракт `close()` (обновлённый docstring db.py):
+возврат `close()` ⇒ registry пуст, `_inflight==0` (или честный warning
+по таймауту), ни один запущенный ранее физический close не «бежит»
+неучтённо; повторные инвалидации/`_conn()` после shutdown — no-op или
+RuntimeError.
+
+| Проверка | SHA | Платформа | Результат | Артефакт |
+|---|---|---|---|---|
+| Repro P1 (retention) и P2 (гонка) ДО правки | до `91a3a09` | Windows | оба дефекта подтверждены (64/74; close-before-finish=True) | временные скрипты |
+| Целевой: invalidation (36) + ownership (15) | `91a3a09` | Windows | EXIT=0, все зелёные | qa-artifacts/race4.txt |
+| Полный `pytest tests/ --ignore=tests/e2e -q` | `91a3a09` | Windows | **845 collected, EXIT=0** | qa-artifacts/full_race_win.txt |
+| Полный pytest | `91a3a09` | Docker Linux | [100%], EXIT=0 (845) | — |
+| `node --test` ×3 файла | `91a3a09` | node | 23/23, 23/23, 9/9, fail 0 | qa-artifacts/node_race*.txt |
+| `ruff check app/ app.py` | `91a3a09` | ruff | All checks passed | — |
+| `e2e_fr_completion.py --port 8913` | `91a3a09` | Chromium fixture | **ok=true, violations=[]**, C7 60/60/60/60 | qa-artifacts/e2e_fr_race.txt |
+| `e2e_3141_reliability.py --port 8914` | `91a3a09` | Chromium fixture | **ok=true, 41/41, failed=[]** | qa-artifacts/e2e_3141_race.txt |
+| CI (backend + frontend + browser-e2e) | `91a3a09` | GitHub Actions | **GREEN run 50289749694, 3/3**; ruff «All checks passed!», E2E-логи ok | qa-artifacts/ci_91a3a09.log |
+
+Документационный коммит этого прохода идёт ПОСЛЕ CI-прогона на `91a3a09`;
+его собственный CI на новом HEAD фиксируется в описании PR #2 (без ложных
+циклических ссылок).
