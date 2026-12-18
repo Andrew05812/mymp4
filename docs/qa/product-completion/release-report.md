@@ -1,7 +1,7 @@
 # Release report — MYMP4 3.15.0 (ветка feat/product-completion, НЕ развёрнута)
 
-Дата: 16.12.2026, актуализировано 18.12.2026 (FINAL SQLITE CONNECTION
-INVALIDATION pass).
+Дата: 16.12.2026, актуализировано 18.12.2026 (FINAL CONNECTION
+INVALIDATION HARDENING pass).
 Prod: 3.14.3 @16e2579 (неизменён, деплоя 3.15.0 нет). Версия ветки 3.15.0
 (schema v16). Деплой — только после явного одобрения владельца.
 
@@ -12,7 +12,29 @@ Prod: 3.14.3 @16e2579 (неизменён, деплоя 3.15.0 нет). Верс
 INTEGRITY PASS; `19132e2`…`3a62c92` — FINAL CORRECTNESS FIXES pass;
 `b82e817`…`3757a0f` — FINAL BLOCKER CLOSURE pass;
 `3792278` — FINAL TRANSACTION OWNERSHIP pass;
-**`d8b5e54` — FINAL SQLITE CONNECTION INVALIDATION PASS (этот отчёт)**:
+`d8b5e54` — FINAL SQLITE CONNECTION INVALIDATION pass;
+**`afe71c0` — FINAL CONNECTION INVALIDATION HARDENING PASS (этот отчёт)**:
+
+- `afe71c0` — **HARDENING invalidation-механизма** (три замечания аудита
+  + lifecycle-щель): (1) старый тест I нарушал собственный контракт
+  (продолжал работать на bare-соединении после запрещённого к
+  использованию cleanup failure) — разделён на I1 (ноль использования
+  после сбоя, видимость только через второе соединение) и I2 (отдельное
+  доказательство нормального cleanup); (2) честный контракт close():
+  State A (close УСПЕШЕН — registry-изоляция + физическое закрытие +
+  блокировка raw-ссылок `ProgrammingError`) и State B (close УПАЛ —
+  registry-изоляция гарантирована, `close_failure_count()` диагностирует,
+  но ссылка ВНЕ lifecycle может работать — D3 доказывает именно это
+  ограничение; production хранит ни одной raw-ссылки, риск локализован);
+  иерархия ошибок сохранена (D4), notes больше не заявляют физическое
+  закрытие; (3) `_poisoned` — bounded `deque(maxlen=64)` вместо
+  бесконечного списка (weak refs к `sqlite3.Connection` не поддерживаются
+  — проверено; bounded strong refs + identity); (4) shutdown: `_conn()`
+  после `close()` бросает RuntimeError (конкурентно безопасный детермин-
+  ированный исход, S4), `close()` идемпотентен. Тесты +14 (I1, I2, D1–D5,
+  E1–E3, S1–S4).
+
+Ранее (без изменений в этом pass): INVALIDATION — `d8b5e54`:
 
 - `d8b5e54` — **P0 инвалидация соединения**: предыдущий pass лишь
   ОБЪЯВЛЯЛ «connection must not be reused» в тексте ошибки, но registry
@@ -94,12 +116,12 @@ FR-03 ноль тихих потерь; FR-04 кадры; FR-05 caption-лими
 полный предпросмотр; FR-10 пароль/lockout; FR-11 readable_accounts;
 v16 `posts.meta_json` + recover_album + visual cards.
 
-## Проверки (HEAD кода `d8b5e54`)
+## Проверки (HEAD кода `afe71c0`)
 
-- pytest Windows: **824 collected, EXIT=0** (822 pass + 2 skip POSIX-only:
+- pytest Windows: **836 collected, EXIT=0** (834 pass + 2 skip POSIX-only:
   `test_startup_shutdown.py:244`, `test_telegram_resilience_20261212.py:180`).
-  Прирост к 810: +14 connection invalidation (I1–I7 + fault injection).
-- pytest Docker/Linux: EXIT=0, все точки зелёные (824).
+  Прирост к 824: +14 hardening (I1, I2, D1–D5, E1–E3, S1–S4).
+- pytest Docker/Linux: EXIT=0, все точки зелёные (836).
 - node: ui-logic 23/23, ui-ops 23/23, ui-posts 9/9 — все три файла
   исполняются и локально, и в CI.
 - ruff `app/ app.py`: All checks passed.
@@ -136,16 +158,16 @@ v16 `posts.meta_json` + recover_album + visual cards.
 
 | Трек | Статус |
 |---|---|
-| IMPLEMENTATION | DONE (P0 connection invalidation закрыт в этом pass: реальная инвалидация registry + полная таблица семантики AtomicOp) |
-| AUTOMATED_TESTS | DONE (824 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
+| IMPLEMENTATION | DONE (hardening invalidation закрыт в этом pass: честный close-контракт State A/B, bounded poison history, shutdown lifecycle) |
+| AUTOMATED_TESTS | DONE (836 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
 | E2E_ACCEPTANCE | PASS (fixture-браузер: 28/28 + 41/41, оба набора в CI) / NOT_TESTED (prod, real TG, Android) |
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
-| CI | **GREEN run 50223268909 на коде `d8b5e54`** (3/3 с первого attempt; логи: ruff clean, pytest [100%], node 23+23+9, FR E2E ok=true 28/28 `violations=[]`, REL E2E ok=true 41/41). Предыдущие: 50138551154 GREEN `f092615`, 50137406585 GREEN `3792278`, 50049802334 GREEN `3757a0f`, 50045162888 GREEN `37ae1cb` |
+| CI | **GREEN run 50251607106 на коде `afe71c0`** (3/3 с первого attempt; логи: ruff clean, pytest [100%], node 23+23+9 fail 0, FR E2E ok=true 28/28 `violations=[]`, REL E2E ok=true 41/41). Предыдущие: 50224199506 GREEN `75a644b`, 50223268909 GREEN `d8b5e54`, 50138551154 GREEN `f092615` |
 
-ША-разделение (без ложных циклических ссылок): реализация invalidation
-проверена на `d8b5e54`; CI run 50223268909 подтверждает именно `d8b5e54`;
+ША-разделение (без ложных циклических ссылок): реализация hardening
+проверена на `afe71c0`; CI run 50251607106 подтверждает именно `afe71c0`;
 документационный коммит этого pass следует ЗА run-ом и подтверждается
 отдельным CI-прогоном на новом HEAD (см. test-evidence.md).
 

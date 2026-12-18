@@ -288,3 +288,75 @@ UNCOMMITTED/OP/CALLER отброшены и это заявлено честно
 
 Документационный коммит этого прохода идёт ПОСЛЕ CI-прогона на `d8b5e54`;
 его собственный CI на новом HEAD фиксируется в описании PR #2.
+
+## FINAL CONNECTION INVALIDATION HARDENING PASS (18.12.2026, код `afe71c0`)
+
+Три замечания аудита invalidation-прохода + lifecycle-щель (узкий
+hardening, без переписывания архитектуры):
+
+1. **Старый тест I нарушал собственный контракт** — после проваленного
+   cleanup продолжал выполнять business-операции на том же bare
+   соединении и утверждать `conn.in_transaction == 1`. Разделён на
+   `test_i1_bare_cleanup_failure_forbids_reuse` (отдельное соединение;
+   оригинальное исключение + `tgv_savepoint_cleanup_error` + note +
+   ноль global rollback; НОЛЬ использования после сбоя — ни SQL, ни
+   commit/rollback, ни store-операций; видимость только через второе
+   соединение; безопасный teardown) и
+   `test_i2_normal_cleanup_keeps_caller_transaction` (отдельное
+   соединение; чистый cleanup: оригинал, внешняя транзакция выжила
+   открытой, следующая операция работает, независимая видимость).
+2. **Честный контракт close() — State A / State B** (разные гарантии:
+   отказ от повторного использования ≠ физическое закрытие ≠ блокировка
+   старых ссылок). State A (close УСПЕШЕН): объект вне registry, wrapper
+   выдаёт новый, устаревшие raw-ссылки мертвы (`ProgrammingError`).
+   State B (close УПАЛ): registry-изоляция и «wrapper никогда не выдаст»
+   по-прежнему гарантированы; close-failure считается
+   (`close_failure_count()`) и логируется; ссылка ВНЕ lifecycle может
+   физически продолжать работать — тест D3 доказывает именно это
+   ограничение, а не маскирует его. Production Store хранят ни одной
+   raw-ссылки (единый wrapper, app.py:103) — риск State B ограничен
+   гипотетическими внешними держателями; задокументировано. Иерархия
+   ошибок сохранена (D4: оба сценария — error-path и success-path
+   RELEASE failure): оригинал первичен, cleanup в
+   `tgv_savepoint_cleanup_error`, close-failure ни один не заменяет.
+   Notes в AtomicOp переформулированы: «INVALIDATED = retired from its
+   lifecycle and removed from the registry», без заявления о физическом
+   закрытии. D5: после cleanup failure никаких заявлений о судьбе внешней
+   транзакции — только факт видимости через независимое соединение
+   (ничего долговечного не произошло).
+3. **`_poisoned` был неограниченным списком** (потенциальная утечка).
+   Теперь `deque(maxlen=_POISON_HISTORY=64)` из `(conn, closed_ok)`:
+   `sqlite3.Connection` НЕ поддерживает weak references (проверено
+   CPython: "cannot create weak reference"), поэтому bounded strong refs
+   + identity-сравнение — единственный безопасный механизм; удерживаемый
+   объект физически жив, поэтому его id() никогда не переиспользуется
+   новым соединением. `is_poisoned()` — ЯВНО
+   ограниченная ДИАГНОСТИЧЕСКАЯ летопись, НЕ механизм защиты (защита —
+   registry removal + close). Tест E2: 2000 invalidation → размер
+   плоский (64). E3: вытеснение записи НИКОГДА не возвращает объект в
+   registry. E1: identity не даёт ложных срабатываний.
+4. **Shutdown lifecycle**: `_conn()` после `close()` бросает RuntimeError
+   («no new connections are created after shutdown») вместо тихого
+   создания новых соединений; `close()` идемпотентен; проверка и очистка
+   под `_lock` — конкурентный `_conn()` либо захвачен shutdown'ом (и
+   закрыт им), либо видит `_closed` и бросает; ни одно окно не течёт.
+   Production shutdown НЕ вызывает close() (аудит app.py) — поведение
+   прода не изменилось.
+
+| Проверка | SHA | Платформа | Результат | Артефакт |
+|---|---|---|---|---|
+| I1/I2 + D1–D5 + E1–E3 + S1–S4 (новых 14) | `afe71c0` | Windows | 25/25 в файле invalidation + 15/15 ownership, EXIT=0 | qa-artifacts/hard1.txt |
+| S4 стабильность (конкурентный churn vs close) | `afe71c0` | Windows | 5/5 прогонов EXIT=0 | — |
+| Полный `pytest tests/ --ignore=tests/e2e -q` | `afe71c0` | Windows | **836 collected, EXIT=0** | qa-artifacts/hard_full.txt |
+| Полный pytest | `afe71c0` | Docker Linux | EXIT=0 | qa-artifacts/hard_linux.txt |
+| `node --test` ×3 файла | `afe71c0` | node 22 | 23/23, 23/23, 9/9 | — |
+| `ruff check app/ app.py` | `afe71c0` | ruff | All checks passed | — |
+| `e2e_fr_completion.py --port 8945` | `afe71c0` | Chromium fixture | **28/28 ok=true** (`violations=[]`, C7 60/60/60) | qa-artifacts/e2e_hard.log |
+| `e2e_3141_reliability.py --port 8946` | `afe71c0` | Chromium fixture | **41/41 ok=true** | qa-artifacts/e2e_hard_rel.log |
+| CI (backend + frontend ×3 + browser-e2e) | `afe71c0` | GitHub Actions | **GREEN run 50251607106, 3/3 с первого attempt**; логи: ruff «All checks passed!», pytest [100%], node 23+23+9 fail 0, FR ok=true, REL ok=true, `violations=[]` | qa-artifacts/ci_afe71c0.log |
+
+Прирост тестов: 824 → **836** (+14: I1, I2, D1–D5, E1–E3, S1–S4; старый
+тест I заменён парой I1/I2).
+
+Документационный коммит этого прохода идёт ПОСЛЕ CI-прогона на `afe71c0`;
+его собственный CI на новом HEAD фиксируется в описании PR #2.
