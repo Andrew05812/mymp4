@@ -1282,3 +1282,48 @@ def test_shutdown_timeout_warning_reports_remaining_without_counting(
     # State A: the worker raw is physically closed (stale ref dies):
     with pytest.raises(sqlite3.ProgrammingError):
         state["worker_raw"].execute("SELECT 1")
+
+
+def test_shutdown_physical_close_failure_increments_counter(tl, caplog):
+    """DIRECT evidence for the SHUTDOWN SNAPSHOT path (Pass N.2.1):
+    tl.close() takes the delegate out of its OWN registry snapshot and
+    performs the failing physical close itself — no invalidate_current,
+    no AtomicOp, no threads, no artificial race. (D1/D4/D5/D7/S7 all
+    fail the close through the INVALIDATION path; the N.2 timeout test
+    proves the timeout alone counts nothing — this test is the missing
+    half of "both paths increment the counter".)
+
+    State B boundary honoured: the delegate raises BEFORE inner.close(),
+    so NO claim is made that the raw connection is closed; the raw is
+    released explicitly in finally (even on a failed assertion)."""
+    raw = tl.current_connection()
+    g = BlockingClose(raw, fail_after=True)   # raises BEFORE inner.close()
+    tl._conns[threading.get_ident()] = g
+    assert _registry_has(tl, g)               # delegate is in the registry
+    try:
+        with caplog.at_level(logging.ERROR, logger="app.core.db"):
+            tl.close()                        # must NOT raise outwards
+        # the snapshot path attempted the close exactly once and counted:
+        assert g.close_calls == 1
+        assert tl.close_failure_count() == 1
+        assert tl._conns == {}
+        assert tl._inflight == 0              # decremented despite the error
+        # the wrapper stays closed; no new connection is created:
+        with pytest.raises(RuntimeError):
+            tl._conn()
+        assert tl.current_connection() is None
+        # the failure is logged with the SHUTDOWN stage tag — not the
+        # invalidation one — and names the injected error:
+        errs = [r for r in caplog.records
+                if r.levelno == logging.ERROR
+                and "physical close FAILED" in r.getMessage()]
+        assert errs, "the shutdown close failure must be logged"
+        assert "[stage=shutdown]" in errs[0].getMessage()
+        assert "injected close failure" in errs[0].getMessage()
+        assert not any("[stage=invalidation]" in r.getMessage()
+                       for r in caplog.records)
+        # State B: nothing in the history claims the raw was closed:
+        assert all(p is not g for p in tl._poisoned)
+        assert tl.close_failure_count() == 1  # still exactly one
+    finally:
+        raw.close()   # the delegate never reached inner.close() — release
