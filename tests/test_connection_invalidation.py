@@ -8,9 +8,11 @@ supplementary only — the lifecycle itself is what gets asserted.
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 import time
+import types
 
 import pytest
 
@@ -807,50 +809,95 @@ def test_d9_churn_resources_are_released(tmp_path):
 
 # ---------------------------------------------------------------- S5 – S9 --
 def test_s5_shutdown_waits_for_inflight_invalidation(tl):
-    """The invalidation is already running (blocked inside physical
-    close); shutdown MUST NOT return before it finishes. Event-driven
-    synchronisation, no sleep-as-sync."""
-    raw = tl.current_connection()
-    gate = threading.Event()
-    closing = threading.Event()
-    g = BlockingClose(raw, gate=gate, closing=closing)
-    # NOTE: the delegate is registered ONLY on the worker's thread (inside
-    # `invalidator`) — the registry is per-thread, and injecting it on the
-    # main thread as well would make shutdown own a SECOND close of the
-    # same object (a different scenario, not the race under test).
-    events = []
-    res = {}
+    """Shutdown MUST NOT return while a worker's invalidation is still
+    inside its physical close.
+
+    THREAD-LOCAL RULE: every physical SQLite connection is created in
+    the thread it belongs to — the worker calls ``tl._conn()`` itself
+    and gets its OWN raw connection (asserted distinct from the main
+    thread's); the main-thread connection never crosses to the worker.
+
+    ASSERTION RULE: the barrier is proven against the PHYSICAL close
+    (Events set inside close()), never against the ordering of list
+    appends that happen after ``invalidate_current()`` returned —
+    ``_inflight`` may drain before such an append runs.
+    """
+    main_raw = tl.current_connection()
+    allow_close = threading.Event()       # gate: holds the worker's close
+    close_started = threading.Event()     # worker physical close BEGAN
+    close_finished = threading.Event()    # worker physical close FINISHED
+    waited = threading.Event()            # shutdown reached wait_for()
+    state = {}
+
+    # Test-only observation of the barrier: wrap THIS instance's
+    # Condition.wait_for (no production debug hook).
+    orig_wait_for = tl._cv.wait_for
+
+    def tracking_wait_for(pred, timeout=None):
+        waited.set()
+        result = orig_wait_for(pred, timeout)
+        # deterministic proof: when the barrier wait RETURNED, the
+        # worker's physical close was already finished:
+        state["finished_at_wait_return"] = close_finished.is_set()
+        return result
+
+    tl._cv.wait_for = tracking_wait_for
+
+    class WorkerClose(BlockingClose):
+        def close(self):
+            self.close_calls += 1
+            # the invalidation removed the registry entry BEFORE the
+            # physical close started (we are inside close() now):
+            state["entry_gone_before_close"] = (
+                threading.get_ident() not in tl._conns)
+            close_started.set()
+            allow_close.wait(timeout=10)
+            try:
+                return self._inner.close()
+            finally:
+                close_finished.set()
 
     def invalidator():
-        # the worker registers the delegate on ITS OWN thread (the
-        # registry is per-thread) and retires it:
-        tl._conns[threading.get_ident()] = g
-        res["ret"] = tl.invalidate_current("slow close", expected=g)
-        events.append("invalidation_done")
-
-    def shutdown():
-        tl.close()
-        events.append("close_returned")
+        worker_raw = tl._conn()      # the worker's OWN physical connection
+        state["worker_raw"] = worker_raw
+        state["distinct"] = worker_raw is not main_raw
+        g = WorkerClose(worker_raw)
+        state["delegate"] = g
+        tl._conns[threading.get_ident()] = g   # registered ONLY here
+        state["ret"] = tl.invalidate_current("slow close", expected=g)
 
     thA = threading.Thread(target=invalidator)
     thA.start()
-    assert closing.wait(timeout=10)        # invalidation blocked in close
-    thB = threading.Thread(target=shutdown)
+    assert close_started.wait(timeout=10), "worker physical close never began"
+    assert state["entry_gone_before_close"] is True
+    thB = threading.Thread(target=tl.close)
     thB.start()
+    # shutdown reached the barrier wait while the worker close is gated:
+    assert waited.wait(timeout=10), "shutdown never reached wait_for()"
+    assert not close_finished.is_set()
     thB.join(timeout=1)
-    # the shutdown MUST still be waiting — in-flight invalidation unfinished:
-    assert thB.is_alive(), "close() returned while invalidation in flight"
-    gate.set()
+    assert thB.is_alive(), "close() returned while worker close in flight"
+    allow_close.set()
     thA.join(timeout=10)
     thB.join(timeout=10)
     assert not thA.is_alive() and not thB.is_alive()
-    # barrier contract: close returned only AFTER the invalidation finished
-    assert events.index("close_returned") > events.index("invalidation_done")
+    # independent physical connections; distinct registry ownership:
+    assert state["distinct"] is True
+    assert state["finished_at_wait_return"] is True
+    g = state["delegate"]
+    assert g.close_calls == 1               # closed exactly once
+    assert state["ret"] is g
+    assert close_finished.is_set()
     assert tl._conns == {}
     assert tl._inflight == 0
-    assert tl.close_failure_count() == 0   # the gated close succeeded
-    assert g.close_calls == 1              # no late second close
-    assert res["ret"] is g
+    assert tl.close_failure_count() == 0    # the gated close succeeded
+    # State A: the worker raw connection is PHYSICALLY closed — a stale
+    # raw reference fails loudly (not merely an event bookkeeping claim):
+    with pytest.raises(sqlite3.ProgrammingError):
+        state["worker_raw"].execute("SELECT 1")
+    # after shutdown no new connection is created:
+    with pytest.raises(RuntimeError):
+        tl._conn()
 
 
 def test_s6_shutdown_wins_the_race(tl):
@@ -872,10 +919,36 @@ def test_s7_failed_close_during_shutdown_is_counted(tl):
     """An invalidation whose physical close FAILS runs concurrently with
     shutdown: shutdown waits for the (failing) result, the failure is
     counted, the AtomicOp original error was never replaced, and no
-    untracked cleanup outlives the shutdown."""
-    raw = tl.current_connection()
-    gate = threading.Event()
-    closing = threading.Event()
+    untracked cleanup outlives the shutdown.
+
+    THREAD-LOCAL RULE as in S5: the worker creates its OWN physical
+    connection via ``tl._conn()``; the main-thread connection never
+    crosses threads. ASSERTION RULE: the barrier is proven against the
+    physical close Events and the wait_for return, never against list
+    append ordering after ``invalidate_current()`` returned.
+
+    HONEST BOUNDARY: the close failure is INJECTED on a synthetic
+    delegate — a genuine close() failure on a healthy sqlite3.Connection
+    cannot be imposed deterministically (test D8). We do NOT claim the
+    worker raw connection is physically closed; the test releases it
+    explicitly.
+    """
+    main_raw = tl.current_connection()
+    allow_close = threading.Event()
+    close_started = threading.Event()
+    close_finished = threading.Event()
+    waited = threading.Event()
+    state = {}
+
+    orig_wait_for = tl._cv.wait_for
+
+    def tracking_wait_for(pred, timeout=None):
+        waited.set()
+        result = orig_wait_for(pred, timeout)
+        state["finished_at_wait_return"] = close_finished.is_set()
+        return result
+
+    tl._cv.wait_for = tracking_wait_for
 
     class CleanupFailGateClose(BlockingClose):
         """AtomicOp reaches invalidation ONLY when the savepoint cleanup
@@ -886,42 +959,64 @@ def test_s7_failed_close_during_shutdown_is_counted(tl):
                 raise sqlite3.OperationalError("injected cleanup failure")
             return self._inner.execute(sql, *a, **kw)
 
-    g = CleanupFailGateClose(raw, gate=gate, fail_after=True,
-                             closing=closing)
-    events = []
+        def close(self):
+            self.close_calls += 1
+            close_started.set()
+            allow_close.wait(timeout=10)
+            try:
+                raise sqlite3.DatabaseError("injected close failure")
+            finally:
+                close_finished.set()
 
     def invalidator():
-        tl._conns[threading.get_ident()] = g
+        worker_raw = tl._conn()      # the worker's OWN physical connection
+        state["worker_raw"] = worker_raw
+        state["distinct"] = worker_raw is not main_raw
+        g = CleanupFailGateClose(worker_raw)
+        state["delegate"] = g
+        tl._conns[threading.get_ident()] = g   # registered ONLY here
         try:
             with AtomicOp(tl, "sp"):
                 raise sqlite3.OperationalError("main op error")
         except sqlite3.OperationalError as e:
-            events.append(("original", str(e),
-                           getattr(e, "tgv_savepoint_cleanup_error", None)))
+            state["original"] = e
+            state["cleanup"] = getattr(e, "tgv_savepoint_cleanup_error", None)
 
     thA = threading.Thread(target=invalidator)
     thA.start()
-    assert closing.wait(timeout=10)
-    thB = threading.Thread(
-        target=lambda: (tl.close(), events.append("close_done")))
+    assert close_started.wait(timeout=10), "worker physical close never began"
+    thB = threading.Thread(target=tl.close)
     thB.start()
+    # shutdown reached the barrier while the (failing) close is gated:
+    assert waited.wait(timeout=10), "shutdown never reached wait_for()"
+    assert not close_finished.is_set()
     thB.join(timeout=1)
-    assert thB.is_alive()                  # shutdown waits for the failure
-    gate.set()
+    assert thB.is_alive(), "close() returned while worker close in flight"
+    allow_close.set()
     thA.join(timeout=10)
     thB.join(timeout=10)
+    assert not thA.is_alive() and not thB.is_alive()
+    # independent physical connections:
+    assert state["distinct"] is True
+    assert state["finished_at_wait_return"] is True
     # the original AtomicOp error survived (cleanup error + close failure
-    # never replaced it):
-    kind, msg, cleanup = events[0]
-    assert "main op error" in msg
-    assert isinstance(cleanup, sqlite3.OperationalError)  # the injected one
-    assert "injected cleanup failure" in str(cleanup)
-    # the failing physical close is counted; the barrier held:
+    # never replaced it); cleanup diagnostics remain accessible:
+    assert "main op error" in str(state["original"])
+    assert isinstance(state["cleanup"], sqlite3.OperationalError)
+    assert "injected cleanup failure" in str(state["cleanup"])
+    # the failing physical close is counted exactly once; State-B metadata
+    # records it; the failed-close object is NOT in the State-A history:
     assert tl.close_failure_count() == 1
+    assert state["delegate"].close_calls == 1
+    token, tid, reason, close_ok = tl._retirements[-1]
+    assert close_ok is False
+    assert all(p is not state["delegate"] for p in tl._poisoned)
+    # barrier held; registry drained; shutdown returned only after drain:
     assert tl._inflight == 0
     assert tl._conns == {}
-    assert events[-1] == "close_done"      # shutdown returned LAST
-    assert g.close_calls == 1
+    # honest limitation: the failed-close raw connection is NOT claimed
+    # physically closed — release it explicitly (no test resource leak):
+    state["worker_raw"].close()
 
 
 def test_s8_concurrent_close_calls_are_safe(tl):
@@ -968,3 +1063,134 @@ def test_s9_repeated_invalidation_is_a_safe_noop(tl):
     assert tl._inflight == 0
     with pytest.raises(sqlite3.ProgrammingError):
         raw.execute("SELECT 1")
+
+# ============== ATOMICOP LOG RECORD RETENTION (logging contract) ===========
+# A logging handler that RETAINS records must not be able to pin the
+# exception / traceback / frames of the failure path. Evidence: the
+# retained records themselves — exc_info is None and no BaseException /
+# traceback object appears in record.args.
+
+class RetainingHandler(logging.Handler):
+    """Keeps every LogRecord it receives (the scenario the contract
+    protects against). The test NEVER puts an exception into the handler
+    itself — it only inspects what production code put there."""
+
+    def __init__(self):
+        super().__init__(level=logging.DEBUG)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+def _assert_record_safe(record):
+    assert record.exc_info is None, f"exc_info retained: {record.msg}"
+    for arg in (record.args or ()):
+        assert not isinstance(arg, BaseException), \
+            f"exception object in record.args: {record.msg}"
+        assert not isinstance(arg, types.TracebackType), \
+            f"traceback object in record.args: {record.msg}"
+
+
+def test_tx_logging_retains_no_exception_or_traceback(tl):
+    """The full AtomicOp failure path (original error + failed cleanup +
+    failed invalidation) emits log records that a RETAINING handler can
+    hold safely: exc_info is None, record.args holds no exception or
+    traceback object, yet the diagnostics stay fully readable. The
+    original AtomicOp error and the cleanup diagnostics survive."""
+    raw = tl.current_connection()
+    flaky = _inject(tl, raw, fail_on="ROLLBACK TO")  # cleanup will fail
+
+    def exploding_invalidate(reason, expected=None):
+        raise RuntimeError("injected invalidation failure")
+
+    # instance-level override: shadows the method for this test only.
+    # NB: ThreadLocalConnection.__setattr__ FORWARDS unknown attributes to
+    # the thread connection — a plain assignment would never stick, so we
+    # set the instance attribute explicitly (test-local, no production
+    # hook):
+    object.__setattr__(tl, "invalidate_current", exploding_invalidate)
+
+    handler = RetainingHandler()
+    tx_log = logging.getLogger("app.core.tx")
+    # the records under test include DEBUG-level ones — the logger's
+    # effective level would otherwise filter them BEFORE the handler:
+    old_level = tx_log.level
+    tx_log.setLevel(logging.DEBUG)
+    tx_log.addHandler(handler)
+    try:
+        with pytest.raises(sqlite3.OperationalError) as ei:
+            with AtomicOp(tl, "sp"):
+                raise sqlite3.OperationalError("main op error")
+    finally:
+        tx_log.removeHandler(handler)
+        tx_log.setLevel(old_level)
+
+    # the lifecycle logging contract holds for EVERY retained record:
+    assert handler.records, "the failure path must log"
+    for record in handler.records:
+        _assert_record_safe(record)
+    # diagnostics are all present as STRINGS:
+    text = " | ".join(record.getMessage() for record in handler.records)
+    assert "injected: ROLLBACK TO" in text          # cleanup cause
+    assert "invalidation itself failed" in text     # invalidation failure
+    assert "injected invalidation failure" in text  # its repr
+
+    # the original error still propagates; cleanup diagnostics attached:
+    assert "main op error" in str(ei.value)
+    cleanup = getattr(ei.value, "tgv_savepoint_cleanup_error", None)
+    assert isinstance(cleanup, sqlite3.OperationalError)
+    assert "injected: ROLLBACK TO" in str(cleanup)
+    assert flaky.close_calls == 0  # invalidation was overridden, no close
+
+
+def test_tx_diagnostics_failure_path_logs_without_exc_info(tl):
+    """The exotic branch where attaching diagnostics to the original
+    exception fails (attribute assignment impossible) still logs a
+    STRING record — no exc_info, no exception object — and the original
+    error still propagates untouched."""
+    class NoAttrs(Exception):
+        # attribute assignment on the instance is BLOCKED (property
+        # without a setter) — the exotic branch where attaching the
+        # diagnostics to the original exception fails. (A plain
+        # ``__slots__ = ()`` does NOT block it: BaseException instances
+        # keep a __dict__ — verified on CPython 3.12.)
+        @property
+        def tgv_savepoint_cleanup_error(self):
+            raise RuntimeError("attribute blocked by test")
+
+    class FailRollback:
+        """Bare delegate (no lifecycle): cleanup fails, no invalidation."""
+
+        def execute(self, sql, *a, **kw):
+            if "ROLLBACK TO" in sql:
+                raise sqlite3.OperationalError("injected cleanup failure")
+            return None
+
+    handler = RetainingHandler()
+    tx_log = logging.getLogger("app.core.tx")
+    # the records under test include DEBUG-level ones — the logger's
+    # effective level would otherwise filter them BEFORE the handler:
+    old_level = tx_log.level
+    tx_log.setLevel(logging.DEBUG)
+    tx_log.addHandler(handler)
+    try:
+        with pytest.raises(NoAttrs) as ei:
+            with AtomicOp(FailRollback(), "sp"):
+                raise NoAttrs("main op error")
+    finally:
+        tx_log.removeHandler(handler)
+        tx_log.setLevel(old_level)
+
+    # the ORIGINAL error is the body's NoAttrs — cleanup failure and the
+    # diagnostics-attachment failure never replaced it:
+    assert isinstance(ei.value, NoAttrs)
+    assert "main op error" in str(ei.value)
+    for record in handler.records:
+        _assert_record_safe(record)
+    # the cleanup cause is still logged as a string, and the debug branch
+    # fired with a plain string record (no exc_info anywhere):
+    text = " | ".join(r.getMessage() for r in handler.records)
+    assert "injected cleanup failure" in text
+    assert any("could not attach cleanup diagnostics" in r.getMessage()
+               for r in handler.records)

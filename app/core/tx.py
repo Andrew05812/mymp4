@@ -86,15 +86,28 @@ class AtomicOp:
     # -- failure plumbing ---------------------------------------------------
 
     def _invalidate(self, what: str, cleanup_exc: Exception) -> None:
-        """Log the failure and retire the connection when a lifecycle owns it."""
-        _LOG.error("AtomicOp %s: %s: %r", self.name, what, cleanup_exc)
+        """Log the failure and retire the connection when a lifecycle owns it.
+
+        LOGGING CONTRACT (FINAL ATOMICOP LOGGING PASS): lifecycle log
+        records carry PRE-FORMATTED strings only — never exception
+        objects, tracebacks, or ``exc_info``. A handler that retains a
+        ``LogRecord`` (pytest capture, in-memory handlers, Sentry-like
+        breadcrumbs) would otherwise pin the traceback frames and every
+        local of the failure path for as long as it keeps the record.
+        """
+        _LOG.error("AtomicOp %s: %s: %s", self.name, what,
+                   repr(cleanup_exc))
         invalidate = getattr(self.conn, "invalidate_current", None)
         if callable(invalidate):
             try:
                 invalidate(f"AtomicOp {self.name} cleanup failure: {what}; "
                            f"cause: {cleanup_exc!r}", expected=self.raw)
-            except Exception:
-                _LOG.exception("connection invalidation itself failed")
+            except Exception as inv_exc:
+                # The ORIGINAL failure is already logged above and the
+                # caller's exception is untouched; this record must not
+                # retain the invalidation failure object either.
+                _LOG.error("[stage=invalidation] connection invalidation "
+                           "itself failed: %s", repr(inv_exc))
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         if exc_type is None:
@@ -162,7 +175,10 @@ class AtomicOp:
                                                      None))
                        else "no lifecycle owns this connection — it MUST "
                             "NOT be reused"))
-            except Exception:  # pragma: no cover - exotic exc types
-                _LOG.debug("could not attach cleanup diagnostics",
-                           exc_info=True)
+            except Exception as diag_exc:  # exotic exc types
+                # No exc_info and no exception object: the ORIGINAL
+                # operation error still propagates untouched; this is a
+                # diagnostic record only (string form, see contract above).
+                _LOG.debug("could not attach cleanup diagnostics to the "
+                           "operation error: %s", repr(diag_exc))
         return False  # the original operation error propagates
