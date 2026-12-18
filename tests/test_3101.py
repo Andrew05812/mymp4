@@ -240,13 +240,14 @@ def _msg(duration=60, text="hello", **kw):
 
 
 def _proc(db, sink):
+    from app.core.posts import PostStore
     ev = EventLog(db.conn)
     return VideoProcessor(
         resolver=RuleResolver(db.conn), is_sent=db.is_sent,
         mark_sent=db.mark_sent, events=ev, target_chat=-100,
         category_of=lambda sid: 1, category_topic=lambda cid: 7,
         category_name=lambda cid: "C1", source_info=lambda sid: ("Chan", "ch"),
-        sink=sink,
+        sink=sink, post_store=PostStore(db.conn),
         topics_provider=lambda: (db.get_routing_mode(), db.list_topics()))
 
 
@@ -265,6 +266,13 @@ def test_processor_album_routed_as_album_type(db):
     db.insert_topic(name="Albums", chat_id=-5001, forum_topic_id=11,
                     policy={"allow_album": True, "allow_photo": False,
                             "allow_video": False})
+    # FR-03 P0: canonical composition stored (verify-against-store contract)
+    from app.core.posts import PostStore as _PS
+    _cmsgs = [_A(id=i, chat_id=1001, date=datetime(2026, 5, 12, 10, 30),
+                 text="album", media=f"m{i}", grouped_id=777, video=None)
+              for i in (5, 6)]
+    _PS(db.conn).capture_album(source_id=1001, origin_chat=1001,
+                               grouped_id=777, messages=_cmsgs)
     q = Queue(db.conn)
     q.enqueue(1001, 5, grouped_id=777)
     album = [_A(id=i, grouped_id=777, media=f"m{i}") for i in (5, 6)]

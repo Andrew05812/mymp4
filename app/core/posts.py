@@ -17,9 +17,13 @@ unit-testable with fake message objects.
 """
 from __future__ import annotations
 
+import json
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from typing import Any
+
+from app.core.tx import AtomicOp
 
 # Post kinds (the content-type vocabulary the UI filters on).
 KIND_PHOTO = "photo"
@@ -142,6 +146,37 @@ def extract_media(message: Any) -> tuple[str | None, str | None, int | None]:
     return file_id, file_name, file_size
 
 
+def _media_meta(message) -> dict:
+    from .rules import media_meta
+    return media_meta(message)
+
+
+def _meta_blob(anchor, items=None) -> str:
+    """FR-06: the REAL capture-time metadata as JSON. ``anchor`` is the message
+    the send path routes on; ``items`` (albums only) records EVERY element's
+    metadata so the route preview can honestly check each one."""
+    from .rules import media_meta
+    blob = {"anchor": media_meta(anchor),
+            "items": [dict(media_meta(m),
+                           msg_id=int(getattr(m, "id", 0) or 0))
+                      for m in (items if items is not None else [anchor])]}
+    return json.dumps(blob, ensure_ascii=False)
+
+
+def _parse_meta(r) -> dict | None:
+    try:
+        raw = r["meta_json"]  # KeyError/IndexError on pre-v16 shapes
+    except Exception:
+        raw = None
+    if not raw:
+        return None
+    try:
+        blob = json.loads(raw)
+        return blob if isinstance(blob, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass
 class Post:
     id: int
@@ -166,6 +201,11 @@ class Post:
     # The capture-time original caption — preserved across edits so the
     # editor's "Оригинал" always restores the real original text.
     caption_original: str | None = None
+    # FR-06 (data-integrity pass): REAL capture-time media metadata
+    # (rules.media_meta shape) so the route preview and parity checks use the
+    # SAME metadata the send path saw. None for rows captured before schema
+    # v16 -> honest "unknown" verdicts, never a presumed-compatible pass.
+    meta: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -204,13 +244,13 @@ class PostStore:
             """INSERT OR IGNORE INTO posts
                (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
                 kind, media_type, caption, caption_mode, frame_source, ts,
-                caption_l, file_names_l, caption_original)
-               VALUES (?,?,?,?,?,?,?,?,'keep','none',?,?,?,?)
+                caption_l, file_names_l, caption_original, meta_json)
+               VALUES (?,?,?,?,?,?,?,?,'keep','none',?,?,?,?,?)
                ON CONFLICT(source_id, origin_msg_id) DO NOTHING""",
             (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
              kind, media, caption, ts,
              norm_search_text(caption), norm_search_text(file_name),
-             caption),
+             caption, _meta_blob(message)),
         )
         # Store the real media metadata as a single item so the Mini App can
         # show the actual asset (thumbnail / file), not a decorative icon.
@@ -246,6 +286,33 @@ class PostStore:
         # are written together with the row.
         item_names = _file_names_of(
             [{"file_name": extract_media(m)[1]} for m in msgs])
+        # P0 (transaction ownership): the ENTIRE write path of this operation
+        # — post insert-or-locate, post_items merge, position renumbering,
+        # file_names_l refresh and the meta_json rebuild — runs inside ONE
+        # savepoint (AtomicOp). It never calls a global commit()/rollback():
+        #   - no outer transaction  -> the top-level RELEASE commits exactly
+        #     this operation (the old commit() semantics);
+        #   - inside a CALLER's open transaction -> the savepoint nests:
+        #     RELEASE leaves the caller's transaction OPEN (the caller owns
+        #     the commit), a failure rolls back to OUR savepoint only — the
+        #     caller's pending work is neither committed nor destroyed.
+        # This closes the smuggling path where PostCapture._flush_album's
+        # IntakeErrorStore.record() used to commit this connection.
+        with AtomicOp(self.conn, "tgv_capture_album"):
+            post_id = self._capture_album_write(
+                source_id=source_id, grouped_id=grouped_id,
+                origin_chat=origin_chat, anchor_msg_id=anchor_msg_id,
+                caption=caption, ts=ts, item_names=item_names,
+                account_id=account_id, msgs=msgs)
+        return self.get(post_id)
+
+    def _capture_album_write(self, *, source_id: int, grouped_id: int,
+                             origin_chat: int, anchor_msg_id: int,
+                             caption, ts: float, item_names,
+                             account_id, msgs: list) -> int:
+        """The write path of capture_album — ONE atomic unit, run inside the
+        caller's SAVEPOINT. Never commits; returns the canonical post id.
+
         # 3.13.0 T3.1: one album post PER GROUP, keyed canonically.
         # A later flush can be PARTIAL (a late sibling after the settling
         # window opens a new buffer) and its first message may not be the
@@ -254,6 +321,7 @@ class PostStore:
         # post for this (source, group) already exists, it is canonical —
         # merge into it and keep its row (anchor, caption, ts). Otherwise
         # create the post with this batch's anchor.
+        """
         existing = self.conn.execute(
             """SELECT id FROM posts WHERE source_id=? AND grouped_id=?
                AND kind='album' ORDER BY origin_msg_id LIMIT 1""",
@@ -265,10 +333,11 @@ class PostStore:
                 """INSERT OR IGNORE INTO posts
                    (source_id, account_id, origin_chat, origin_msg_id, grouped_id,
                     kind, media_type, caption, caption_mode, frame_source, ts,
-                    caption_l, file_names_l, caption_original)
-                   VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?,?,?,?)""",
+                    caption_l, file_names_l, caption_original, meta_json)
+                   VALUES (?,?,?,?,?,'album','photo',?,'keep','none',?,?,?,?,?)""",
                 (source_id, account_id, origin_chat, anchor_msg_id, grouped_id,
-                 caption, ts, norm_search_text(caption), item_names, caption),
+                 caption, ts, norm_search_text(caption), item_names, caption,
+                 _meta_blob(msgs[0], items=msgs)),
             )
             post_id = int(self.conn.execute(
                 "SELECT id FROM posts WHERE source_id=? AND origin_msg_id=?",
@@ -308,8 +377,71 @@ class PostStore:
         self.conn.execute(
             "UPDATE posts SET file_names_l=? WHERE id=?",
             (_file_names_of(all_names), post_id))
-        self.conn.commit()
-        return self.get(post_id)
+        # FR-06 (correctness pass): meta_json MUST describe the FULL canonical
+        # composition — every post_items element — not just the batch that
+        # happened to create the row. A late partial flush used to leave
+        # meta_json.items missing the late siblings, so the route preview
+        # could not see a forbidden element the send path would refuse.
+        # Rebuilt from the MERGED state; any failure here unwinds the whole
+        # SAVEPOINT (no partial post) via the caller.
+        self._rebuild_meta_json(post_id, msgs)
+        return post_id
+
+    def _rebuild_meta_json(self, post_id: int, batch_msgs: list) -> None:
+        """Rebuild posts.meta_json from the FULL post_items composition.
+
+        - previously stored item metadata is kept (a late partial batch must
+          never erase it); the current batch's metadata refreshes/extends it;
+        - dedup by msg_id; item order matches post_items.pos (msg-id order);
+        - the ANCHOR is the posts-row origin_msg_id, never «the first message
+          of this batch» (a late batch's smallest id is not the canonical
+          anchor). If the anchor's own metadata cannot be recovered,
+          anchor=None — an honest unknown, never someone else's metadata.
+        """
+        row = self.conn.execute(
+            "SELECT origin_msg_id, meta_json FROM posts WHERE id=?",
+            (post_id,)).fetchone()
+        if row is None:
+            raise sqlite3.OperationalError(f"post {post_id} vanished")
+        anchor_canon = int(row["origin_msg_id"])
+        stored = _parse_meta(row)
+        merged: dict[int, dict] = {}
+        for it in ((stored or {}).get("items") or []):
+            if isinstance(it, dict) and it.get("msg_id") is not None:
+                merged[int(it["msg_id"])] = dict(it)
+        for m in batch_msgs:
+            mid_ = int(getattr(m, "id", 0) or 0)
+            blob = _media_meta(m)
+            blob["msg_id"] = mid_
+            merged[mid_] = blob
+        items_out = []
+        for r2 in self.conn.execute(
+                "SELECT origin_msg_id, media_type, file_name, file_size "
+                "FROM post_items WHERE post_id=? ORDER BY pos", (post_id,)):
+            mid2 = int(r2["origin_msg_id"])
+            meta_i = merged.get(mid2)
+            if meta_i is None:
+                # An item whose metadata was never seen (cannot happen for a
+                # v16-captured album, but stay honest instead of guessing):
+                # only the stored item fields are known — mark it unknown.
+                meta_i = {"duration": None, "size": r2["file_size"],
+                          "width": None, "height": None,
+                          "file_name": r2["file_name"], "mime": None,
+                          "msg_id": mid2, "media_type": r2["media_type"],
+                          "unknown": True}
+            items_out.append(meta_i)
+        anchor_entry = merged.get(anchor_canon)
+        if anchor_entry is not None and anchor_entry.get("unknown"):
+            anchor_meta = None  # not reliably recoverable -> honest unknown
+        elif anchor_entry is not None:
+            anchor_meta = {k: v for k, v in anchor_entry.items()
+                           if k != "msg_id"}
+        else:
+            anchor_meta = None
+        blob = {"anchor": anchor_meta, "items": items_out}
+        self.conn.execute(
+            "UPDATE posts SET meta_json=? WHERE id=?",
+            (json.dumps(blob, ensure_ascii=False), post_id))
 
     # -- read --------------------------------------------------------------
     def _row(self, source_id: int, origin_msg_id: int) -> Post | None:
@@ -340,6 +472,25 @@ class PostStore:
         """
         return self._row(source_id, origin_msg_id)
 
+    def get_by_grouped_id(self, source_id: int, grouped_id: int) -> Post | None:
+        """The canonical album post for a media group (FR-03 P0).
+
+        capture_album() keys album posts canonically on (source_id,
+        grouped_id); this lookup returns that post WITH its hydrated,
+        pos-ordered items so the send paths can verify the fetched group
+        against the STORED composition instead of trusting whatever
+        Telegram returns at send time. Returns None when no canonical
+        album exists for the group.
+        """
+        r = self.conn.execute(
+            """SELECT p.*, (SELECT COUNT(*) FROM post_items pi
+                            WHERE pi.post_id=p.id) AS nitems
+               FROM posts p
+               WHERE p.source_id=? AND p.grouped_id=? AND p.kind='album'
+               ORDER BY p.origin_msg_id LIMIT 1""",
+            (source_id, grouped_id)).fetchone()
+        return self._hydrate(r) if r else None
+
     def _hydrate(self, r, items=None) -> Post:
         # 3.13.0: the v13 columns are guaranteed present (created by the
         # migration on every connection), so the per-row `in r.keys()`
@@ -367,6 +518,7 @@ class PostStore:
             frame_path=r["frame_path"],
             frame_source=r["frame_source"] or "none", ts=r["ts"],
             deleted_at=r["deleted_at"], items=item_dicts,
+            meta=_parse_meta(r),
         )
 
     def _hydrate_many(self, rows) -> list[Post]:

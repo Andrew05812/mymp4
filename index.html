@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-title" content="mymp4">
 <title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=3.14.3"></script>
+<script src="/static/ui-logic.js?v=3.15.0"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/ui-ui.css?v=3.7.6">
 <style>
@@ -827,6 +827,12 @@ function renderSources() {
     const nameClass = 'name' + (s.username ? ' link' : '');
     const accBadge = (s.account_id && s.account_id !== 1)
       ? '<span class="badge acc" title="Обслуживает аккаунт #' + s.account_id + '">👤 акк. #' + s.account_id + '</span>' : '';
+    // FR-11 (product-completion): show EVERY reading account that can access
+    // this source (the source_accounts map), not only the assigned one — the
+    // media resolver falls back through them.
+    const readers = Array.isArray(s.readable_accounts) ? s.readable_accounts : [];
+    const readersBadge = readers.length > 1
+      ? '<span class="badge acc" title="Через эти аккаунты доступен источник: ' + esc(readers.map(a => '#' + a).join(', ')) + '">👤 ×' + readers.length + '</span>' : '';
     const notliveBadge = (s.live === false)
       ? '<span class="badge notlive" title="Источник настроен, но сейчас не виден из основного аккаунта">⚠ не читается</span>' : '';
     // 3.13.0 T9.4: a PRIVATE source has no openable web link — say so
@@ -845,7 +851,7 @@ function renderSources() {
         '<div class="' + nameClass + '"' + openAttr + '>' + esc(titleText) + '</div>' +
         '<div class="badges">' + kindBadge(s.kind) + privBadge +
           (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') +
-          accBadge + notliveBadge +
+          accBadge + readersBadge + notliveBadge +
           (S.paused && S.paused[s.id] ? '<span class="badge pause" data-paused="' + s.id + '" title="Пауза: ' + esc(pauseLabel(S.paused[s.id])) + '">⏸ ' + esc(pauseLabel(S.paused[s.id])) + '</span>' : '') + '</div>' +
         '<div class="meta">ID ' + s.id +
           (s.members != null ? ' · ' + fmtNum(s.members) + ' уч.' : '') +
@@ -1443,7 +1449,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.14.3"></script>
+<script src="/static/ui-ops.js?v=3.15.0"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1491,6 +1497,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.14.3"></script>
+<script src="/static/ui-posts.js?v=3.15.0"></script>
 </body>
 </html>

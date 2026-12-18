@@ -68,7 +68,7 @@ def test_v12_to_v13_lossless(tmp_path):
     db2 = Database(conn2)        # runs the v12 -> v13 migration
     ver = int(conn2.execute(
         "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0])
-    assert ver == 13 == CURRENT_VERSION
+    assert ver == CURRENT_VERSION and ver >= 13  # v13 objects, may chain higher
 
     # new objects exist
     pcols = {r[1] for r in conn2.execute("PRAGMA table_info(posts)")}
@@ -106,7 +106,7 @@ def test_v12_to_v13_lossless(tmp_path):
     conn3.row_factory = sqlite3.Row
     db3 = Database(conn3)
     assert int(conn3.execute(
-        "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == 13
+        "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == CURRENT_VERSION
     assert conn3.execute("PRAGMA foreign_key_check").fetchall() == []
     conn3.close()
 

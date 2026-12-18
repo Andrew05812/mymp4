@@ -154,8 +154,10 @@ def test_album_over_cap_is_honest_not_silent(tmp_path):
         logger.removeHandler(h)
     # the (impossible) over-cap case was logged, not swallowed
     assert any("10-item" in r for r in records), records
-    # the catalog holds exactly the first 10, in order
+    # 3.15.0 FR-03 (no-loss contract): the catalog keeps EVERY item in order —
+    # an over-cap group is never silently truncated; the anomaly is surfaced
+    # via the log (and the intake journal when a store is wired).
     posts = store.list_posts(source_id=10)
     assert len(posts) == 1
-    assert len(posts[0].items) == MAX_ALBUM_ITEMS
+    assert len(posts[0].items) == MAX_ALBUM_ITEMS + 2
     assert [it["origin_msg_id"] for it in posts[0].items][:3] == [100, 101, 102]

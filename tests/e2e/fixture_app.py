@@ -187,11 +187,28 @@ class FakeClient:
         bytes); everything else stays at the small placeholder size."""
         video = getattr(self, "_video_bytes", None)
         if video is not None:
-            return _MsgMedia(id_="qa-media", size=len(video))
-        return _MsgMedia(id_="qa-media", size=2048)
+            # FR-09 E2E: media id carries the msg id so the fake sink can be
+            # traced back to the exact post (custom-mode sends pass msg.media).
+            return _MsgMedia(id_=f"qa-media-{msg_id}", size=len(video))
+        return _MsgMedia(id_=f"qa-media-{msg_id}", size=2048)
+
+    #: injected-message registry (msg_id -> _Msg) so get_messages(ids=[...])
+    #: can serve REAL album members (grouped_id/chat_id/media) for the
+    #: FR-02/FR-03 intake-recovery path — a synthetic reply without
+    #: grouped_id would make every recovery fail validation.
+    injected = None
+
+    async def remember_injected(self, msg):
+        if self.injected is None:
+            self.injected = {}
+        self.injected[int(msg.id)] = msg
 
     async def get_messages(self, chat, ids=None, limit=None):
         ids = list(ids) if ids else []
+        if self.injected:
+            out = [self.injected[i] for i in ids if i in self.injected]
+            if len(out) == len(ids):
+                return out
         class _Msg:
             def __init__(s, mid):
                 s.id = mid
@@ -200,11 +217,15 @@ class FakeClient:
                 s.text = ""
         return [_Msg(i) for i in ids]
 
-    async def send_file(self, chat, media, *, caption, reply_to=None):
+    async def send_file(self, chat, media, *, caption=None, reply_to=None,
+                        parse_mode=None, **kw):
+        # 3.15.0: the custom-forward path sends with parse_mode/caption kwargs
+        # (FR-06 caption clamp); the fake must accept the real Telethon surface.
         if getattr(chat, "id", None) == 999999:
             raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
-        self._sends.append(("file", media, caption))
+        self._sends.append(("file", media, caption,
+                            getattr(chat, "id", chat), reply_to))
         class _R:
             id = 700000 + len(self._sends)
         return _R()
@@ -213,7 +234,8 @@ class FakeClient:
         if getattr(chat, "id", None) == 999999:
             raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
-        self._sends.append(("message", text, text))
+        self._sends.append(("message", text, text,
+                            getattr(chat, "id", chat), None))
         class _R:
             id = 710000 + len(self._sends)
         return _R()
@@ -222,7 +244,8 @@ class FakeClient:
         if getattr(dest, "id", None) == 999999:
             raise TimeoutError("simulated network timeout (unstable sink)")
         self._sends = getattr(self, "_sends", [])
-        self._sends.append(("forward", list(msgs), None))
+        self._sends.append(("forward", list(msgs), None,
+                            getattr(dest, "id", dest), reply_to))
         return list(msgs)
 
     async def download_media(self, target, file=None, **kw):
@@ -653,7 +676,42 @@ def make_app(workdir: Path, *, auth_required: bool = False,
     # delivery — see the /api/_qa/inject-message endpoint below).
     from app.core.account_manager import AccountManager
     from app.core.capture import PostCapture
-    post_capture = PostCapture(post_store)
+    # FR-02/FR-03 (product-completion): the fixture mirrors production wiring —
+    # capture failures and album anomalies are journalled in the intake store.
+    from app.core.intake import IntakeErrorStore
+    fixture_intake = IntakeErrorStore(conn)
+    post_capture = PostCapture(post_store, intake_store=fixture_intake)
+
+    async def _fixture_intake_readd(row: dict) -> None:
+        """Mirrors app.py _intake_readd: WHOLE-album atomic recovery for
+        capture failures with a recorded id list; album_overflow is refused."""
+        import json as _json
+        stage = row.get("stage")
+        src = row.get("source_id")
+        msg_id = row.get("tg_msg_id")
+        if not src or not msg_id:
+            raise RuntimeError("insufficient context to re-add this message")
+        if stage == "capture":
+            d = _json.loads(row.get("detail") or "{}")
+            ids = d.get("item_msg_ids") or []
+            gid = d.get("grouped_id")
+            if gid is not None and d.get("phase") == "flush" and ids:
+                await post_capture.recover_album(
+                    client, src, int(gid), ids,
+                    account_id=row.get("account_id"))
+                return
+            msg = await client.get_messages(src, ids=msg_id)
+            msg = (msg or [None])[0] if isinstance(msg, list) else msg
+            if msg is None:
+                raise RuntimeError("source message is no longer available")
+            await post_capture.on_message(msg, source_id=src,
+                                          account_id=row.get("account_id"))
+            return
+        if stage == "album_overflow":
+            raise RuntimeError(
+                "album group exceeds the Telegram 10-item cap; retry cannot "
+                "fix the anomaly")
+        raise RuntimeError(f"unknown intake stage: {stage}")
 
     def _qa_client_factory(session_name):
         return FakeClient()
@@ -694,7 +752,9 @@ def make_app(workdir: Path, *, auth_required: bool = False,
                      # E2E exercises the real native <video> streaming flow.
                      media_ticket_key=hmac.new(FIXTURE_TOKEN.encode("utf-8"),
                                                b"tg-video:media-ticket-v1",
-                                               hashlib.sha256).digest())
+                                               hashlib.sha256).digest(),
+                     intake_store=fixture_intake,
+                     intake_readd=_fixture_intake_readd)
 
     # QA-only: simulate an incoming Telegram message and drive it through the
     # REAL PostCapture (the isolated-transport boundary). Production has no such
@@ -723,6 +783,7 @@ def make_app(workdir: Path, *, auth_required: bool = False,
         m.document = _Media() if kind == "document" else None
         m.video = _Media() if kind == "video" else None
         m.photo = _Media() if kind in ("photo", "album") else None
+        await client.remember_injected(m)
         await post_capture.on_message(m, source_id=source_id,
                                       account_id=body.get("account_id"))
         return {"ok": True, "source_id": source_id, "msg_id": msg_id}
@@ -745,6 +806,72 @@ def make_app(workdir: Path, *, auth_required: bool = False,
     # how many iterators were closed, plus the full-file download counters.
     # This is the in-process proof that only the requested slice was fetched
     # (no full download) and that abandoned streams release their iterator.
+    # QA-only (FR-06 correctness pass): arm the three honest route states for
+    # the browser E2E — routing_mode=topics + two Topics (one with an active
+    # min_duration filter), and a way to simulate a pre-v16 post by clearing
+    # meta_json. TEST FIXTURE ONLY — never in the production contract.
+    @app.post('/api/_qa/fr06-setup', include_in_schema=False)
+    async def qa_fr06_setup(body: dict):
+        if body.get("routing_mode") == "topics":
+            database.set_routing_mode("topics")
+            # MIXED-STATE topic (final blocker closure pass): a proven
+            # caption violation PLUS an unverifiable numeric filter on a
+            # pre-v16 post — the tri-state priority (INCOMPATIBLE >
+            # UNKNOWN) must render it as ✕ with the proven reason, never as
+            # a bare "unknown". Distinct chat_id: route_topics collapses
+            # duplicate (chat, forum) destinations.
+            database.insert_topic(
+                name="FR06-MIX", chat_id=-1007770003, forum_topic_id=13,
+                policy={"allow_video": True, "min_duration": 60,
+                        "exclude_keywords": "fr06-mixed"})
+        min_dur = body.get("min_duration")
+        if min_dur is not None:
+            # DISTINCT destinations: route_topics collapses duplicate
+            # (chat_id, topic_forum_id) pairs into one record.
+            database.insert_topic(name="FR06-OK", chat_id=-1007770001,
+                                  policy={"allow_video": True})
+            database.insert_topic(
+                name="FR06-SHORT", chat_id=-1007770002,
+                policy={"allow_video": True, "min_duration": int(min_dur)})
+        return {"ok": True}
+
+    @app.post('/api/_qa/kill-meta', include_in_schema=False)
+    async def qa_kill_meta(body: dict):
+        conn.execute("UPDATE posts SET meta_json=NULL WHERE id=?",
+                     (int(body.get("post_id", 0)),))
+        conn.commit()
+        return {"ok": True}
+
+    @app.get('/api/_qa/sent', include_in_schema=False)
+    async def qa_sent():
+        """FR-09 E2E: the fake sink's recorded deliveries, so the test can
+        compare PREVIEW ids == HTTP ids == SINK ids. Native forwards record
+        ("forward", [msg...], None); custom sends record ("file", media, c)."""
+        out = []
+        for order, rec in enumerate(getattr(client, "_sends", [])):
+            if len(rec) == 3:  # legacy shape (defensive)
+                k, m, c = rec
+                dest, reply_to = None, None
+            else:
+                k, m, c, dest, reply_to = rec
+            if k == "forward":
+                for msg in (m or []):
+                    out.append({"kind": k, "order": order,
+                                "msg_id": int(getattr(msg, "id", 0)),
+                                "dest": dest, "reply_to": reply_to})
+            else:
+                mid = getattr(m, "id", None)
+                if mid is None and isinstance(m, (str, int)):
+                    mid = str(m)  # custom sends pass the raw file_id
+                out.append({"kind": k, "order": order, "media_id": mid,
+                            "caption": c, "dest": dest, "reply_to": reply_to})
+        return {"sends": out}
+
+    @app.post('/api/_qa/reset-sent', include_in_schema=False)
+    async def qa_reset_sent():
+        client._sends = []
+        return {"ok": True}
+
     @app.get('/api/_qa/stream-stats', include_in_schema=False)
     async def stream_stats():
         return {

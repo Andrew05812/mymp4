@@ -34,7 +34,7 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                 post_store=None, access=None, account_store=None,
                 account_manager=None,
                 frame_dir=None, auth_required=False, target_chat=None,
-                media_ticket_key=None):
+                media_ticket_key=None, intake_store=None, intake_readd=None):
     app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -105,6 +105,13 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
             d["category_id"] = assigns.get(src.id)
             d["archived"] = src.id in archived
             d["account_id"] = (src_rows.get(src.id) or {}).get("account_id")
+            # FR-11 (product-completion): surface the FULL source_accounts map —
+            # every reading account that has seen this channel (media fallback
+            # candidates), not only the currently assigned one.
+            try:
+                d["readable_accounts"] = database.accounts_for_channel(src.id)
+            except Exception:
+                d["readable_accounts"] = []
             d["live"] = True  # this account's client currently sees it
             items.append(d)
             seen.add(src.id)
@@ -116,10 +123,15 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
         for cid, meta in src_rows.items():
             if cid in seen:
                 continue
+            try:
+                _readers = database.accounts_for_channel(cid)
+            except Exception:
+                _readers = []
             items.append({"id": cid, "title": None, "username": None, "kind": None,
                           "members": None, "category_id": meta.get("category_id"),
                           "archived": cid in archived,
-                          "account_id": meta.get("account_id"), "live": False})
+                          "account_id": meta.get("account_id"), "live": False,
+                          "readable_accounts": _readers})
         return {"categories": cats, "sources": items,
                 "telegram": bool(_tg_conn),
                 # 3.7.5 §9: FFmpeg is a documented prerequisite for video frames.
@@ -236,6 +248,7 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                          account_store=account_store, account_manager=account_manager,
                          frame_dir=frame_dir,
                          auth_required=auth_required, target_chat=target_chat,
-                         media_ticket_key=media_ticket_key)
+                         media_ticket_key=media_ticket_key,
+                         intake_store=intake_store, intake_readd=intake_readd)
 
     return app

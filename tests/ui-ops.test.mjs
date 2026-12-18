@@ -320,3 +320,54 @@ test('T2.4: queue rows render selection checkboxes and a bulk-delete button', as
   const fn = src.match(/function tgvQueueRow\(t\) \{[\s\S]*?\n\}/)[0];
   assert.match(fn, /var check = deletable/, 'checkbox only for deletable rows');
 });
+
+test('intake-errors block (FR-02 product-completion): labels, row, handlers', async () => {
+  const { readFileSync } = await import('node:fs');
+  assert.equal(u.tgvIntakeStageLabel('capture'), 'Захват поста');
+  assert.equal(u.tgvIntakeStageLabel('queue_enqueue'), 'Добавление в очередь');
+  const row = u.tgvIntakeRow({
+    id: 5, stage: 'queue_enqueue', source_id: -100, source_title: '<b>K</b>',
+    tg_msg_id: 7, error_text: 'boom', error_class: 'RuntimeError',
+    occurrences: 3, last_seen_at: Date.now() / 1000,
+  });
+  assert.match(row, /data-testid="intake-row"/);
+  assert.match(row, /data-iretry="5"/);
+  assert.match(row, /data-idismiss="5"/);
+  assert.match(row, /Добавление в очередь/);
+  assert.match(row, /&lt;b&gt;K&lt;\/b&gt;/, 'source title is escaped');
+  assert.match(row, /повторено раз: 3/, 'occurrences shown when > 1');
+  // the queue renderer must pull the journal, and the pane must surface it
+  const src = readFileSync(new URL('../static/ui-ops.js', import.meta.url), 'utf8');
+  assert.match(src, /api\('\/api\/intake-errors'\)/, 'queue pane fetches the journal');
+  assert.match(src, /data-iretry/, 'retry handler exists');
+  assert.match(src, /data-idismiss/, 'dismiss handler exists');
+  assert.match(src, /intake-errors/, 'retry hits the journal endpoint');
+});
+
+test('album_overflow rows have NO fake retry button (FR-02 data-integrity)', async () => {
+  const u = await import('../static/ui-ops.js');
+  const row = u.tgvIntakeRow({
+    id: 9, stage: 'album_overflow', source_id: -100, source_title: 'Chan',
+    tg_msg_id: 7, error_text: 'album group has 11 items',
+    error_class: 'RuntimeError', occurrences: 1,
+    last_seen_at: Date.now() / 1000,
+  });
+  assert.doesNotMatch(row, /data-iretry/, 'a retry that cannot fix the anomaly must not be offered');
+  assert.match(row, /data-idismiss="9"/, 'dismissal stays available');
+  assert.match(row, /лимит Telegram/, 'the 10-item cap is explained');
+  // a normal capture error keeps its retry button
+  const row2 = u.tgvIntakeRow({
+    id: 10, stage: 'capture', source_id: -100, tg_msg_id: 8,
+    error_text: 'x', occurrences: 1, last_seen_at: Date.now() / 1000,
+  });
+  assert.match(row2, /data-iretry="10"/);
+});
+
+test('FR-01 (product-completion): source names in history/queue/intake are real links', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-ops.js', 'utf8');
+  assert.match(src, /data-gosrc=/, 'source links exist');
+  assert.match(src, /tgvPosts\.openPosts/, 'they navigate to the posts catalog');
+  const hist = src.match(/\(e\.source_id != null[\s\S]{0,400}?\)\s*\+/);
+  assert.ok(hist, 'history source title is an anchor');
+});

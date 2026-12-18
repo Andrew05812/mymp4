@@ -46,6 +46,21 @@
       body: body == null ? undefined : JSON.stringify(body),
       signal: ctrl ? ctrl.signal : opts.signal }).then(function (r) {
       if (timer) clearTimeout(timer);
+      // FR-10 (product-completion): MID-SESSION auth loss must be surfaced,
+      // not swallowed. 401 = initData expired; 403 = grant expired/revoked.
+      // WITHOUT this the app latched `authChecked` forever and every action
+      // then failed with a raw English error while the gate was never re-shown.
+      // Only access-related 403s trigger it — "owner only"/"not owner" are
+      // permission errors, not credential loss.
+      if ((r.status === 401 || r.status === 403) && !opts.noAuthGate) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          var d = (j && j.detail) || '';
+          if (r.status === 401 || /access expired|not granted/i.test(d)) {
+            _handleAuthLoss(r.status, d);
+          }
+          throw new Error(d || ('HTTP ' + r.status));
+        });
+      }
       return r.json().then(function (j) {
         if (!r.ok) throw new Error((j && j.detail) || ('HTTP ' + r.status));
         return j;
@@ -199,6 +214,24 @@
       if (el.getAttribute('data-thumb') === '1') loadThumb(post, pos, el);
       else loadMedia(post, pos, el);
     });
+  }
+  // FR-04 (product-completion): after a frame regeneration the cached blob is
+  // dropped (invalidateThumb) but the ALREADY RENDERED <img> elements keep the
+  // stale object URL forever. Re-run hydration for every visible thumbnail of
+  // this post so the operator really SEES the new frame, and refresh the open
+  // catalogs (card grids are rebuilt from fresh API data).
+  function rehydratePostThumbs(postId) {
+    document.querySelectorAll('.mreal[data-post="' + postId + '"][data-thumb="1"]').forEach(function (el) {
+      try { el.removeAttribute('src'); } catch (x) { /* noop */ }
+      el.style.display = 'none';
+      var ph = el.parentElement && el.parentElement.querySelector('.ph');
+      if (ph) ph.style.display = '';
+      loadThumb(postId, Number(el.getAttribute('data-pos') || 1), el);
+    });
+  }
+  function refreshPostCatalogs() {
+    try { if (state.sourceId) refreshPosts(); } catch (x) { /* noop */ }
+    try { if (allPostsTabActive()) loadAllPostsData(0, false); } catch (x) { /* noop */ }
   }
   function revokeMedia() {
     _mediaCache.forEach(function (e) { if (e.url) { try { URL.revokeObjectURL(e.url); } catch (x) { /* noop */ } } });
@@ -382,7 +415,7 @@
   function openPosts(sourceId) {
     state.sourceId = sourceId;
     state.selected = new Set();
-    var src = (window.S && S.sources || []).find(function (x) { return x.id === sourceId; });
+    var src = ((window.tgvState && window.tgvState.sources) || []).find(function (x) { return x.id === sourceId; });
     if (src) state.lastSource = src;
     var modal = byId('postsModal');
     if (byId('postsTitle')) byId('postsTitle').textContent = 'Посты: ' + (src ? src.title : sourceId);
@@ -480,7 +513,7 @@
       '<div id="allList"></div>' +
       '<div style="text-align:center;padding:10px"><button type="button" class="btn plain" id="allMore" style="display:none">Загрузить ещё</button></div>';
     var ssel = byId('allSrc');
-    (window.S && S.sources || []).forEach(function (s) {
+    ((window.tgvState && window.tgvState.sources) || []).forEach(function (s) {
       var o = document.createElement('option'); o.value = s.id; o.textContent = (s.title || ('#' + s.id)); ssel.appendChild(o);
     });
     ssel.value = allPostsState.source_id || '';
@@ -547,11 +580,19 @@
   // -- post menu (simple action sheet) ---------------------------------------
   function openPostMenu(postId, anchor) {
     var existing = byId('pmenuSheet'); if (existing) existing.remove();
+    // resolve the post from EITHER catalog list (per-source modal or the
+    // global «Все посты» tab) so the kind-conditional actions work everywhere.
     var p = state.posts.find(function (x) { return x.id === postId; });
+    if (!p && state.allPosts) {
+      p = state.allPosts.find(function (x) { return x.id === postId; });
+    }
     var sheet = el(
       '<div id="pmenuSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:220;width:calc(100% - 28px);max-width:300px;max-height:none;padding:6px">' +
       '  <button type="button" class="btn" data-act="preview" style="width:100%;margin:3px 0">Просмотр</button>' +
       '  <button type="button" class="btn" data-act="edit" style="width:100%;margin:3px 0">Редактировать описание</button>' +
+      (p && p.kind === 'video'
+        ? '  <button type="button" class="btn" data-act="frame" style="width:100%;margin:3px 0" title="Сгенерировать новый случайный кадр для видео">Новый кадр</button>'
+        : '') +
       '  <button type="button" class="btn" data-act="send" style="width:100%;margin:3px 0">Переслать</button>' +
       '  <button type="button" class="btn" data-act="open" style="width:100%;margin:3px 0">Открыть в Telegram</button>' +
       '  <button type="button" class="btn" data-act="delete" style="width:100%;margin:3px 0;background:var(--dest);color:#fff">Удалить</button>' +
@@ -563,6 +604,25 @@
       sheet.remove();
       if (act === 'preview') openPreview(postId);
       else if (act === 'edit') openEditor(postId);
+      else if (act === 'frame') {
+        // FR-04 (product-completion): the regen action is reachable straight
+        // from the card menu (not only inside the preview); the visible card
+        // image really updates (rehydrate + catalog refresh).
+        var fb = b; fb.disabled = true; fb.textContent = 'Генерация…';
+        api('/api/posts/' + postId + '/regenerate-frame', 'POST')
+          .then(function () {
+            toast('Кадр обновлён');
+            invalidateThumb(postId, 1);
+            rehydratePostThumbs(postId);
+            refreshCatalog();
+          })
+          .catch(function (e) {
+            var why = (typeof explainError === 'function') ? explainError(e.message) : e.message;
+            toast(e.message === 'busy' ? 'Кадр уже генерируется — подождите'
+              : 'Не удалось создать кадр: ' + why, 'error');
+            fb.disabled = false; fb.textContent = 'Новый кадр';
+          });
+      }
       else if (act === 'send') { state.selected = new Set([postId]); openForward(); }
       else if (act === 'open') { api('/api/posts/' + postId).then(function (d) { if (d.link && d.link.url) window.open(d.link.url, '_blank'); else toast('Ссылка недоступна', 'error'); }); }
       else if (act === 'delete') {
@@ -654,6 +714,7 @@
         '<div class="pmedia">' + media + '</div>' +
         '<div class="pcaption">' + cap + '</div>' +
         '<div class="prow"><span>' + esc(fmtDate(d.ts)) + '</span><span>№' + d.origin_msg_id + '</span>' + links + '</div>' +
+        '<div class="proute" data-testid="post-route-plan"><span class="hint">Предполагаемое назначение: загрузка…</span></div>' +
         '<div class="pfwd" data-testid="post-forward-history"><span class="hint">История ручных отправок: загрузка…</span></div>' +
         '<div class="pactions">' +
         '  <button type="button" class="btn" data-act="edit">Описание</button>' +
@@ -664,6 +725,11 @@
       byId('previewModal').classList.add('open');
       hydrateMedia(sheet);
       mountVideoPlayers(sheet);
+      // FR-06 (product-completion): «Предполагаемое назначение» — the PLANNED
+      // route from the REAL backend routing engine (route_topics/rules.evaluate
+      // — the same logic the auto-send uses), kept strictly separate from the
+      // actual delivery history below it.
+      loadRoutePlan(sheet, d.id);
       // 3.13.0 T8.3: manual-forward delivery history (who/when, with an
       // honest note for unknown deliveries) — same ledger the forward dialog
       // pre-checks, so the operator sees the full picture in the preview.
@@ -692,10 +758,103 @@
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };
       var back = sheet.querySelector('[data-act="back"]'); if (back) back.onclick = function () { closePreview(); navigateToSource(d.source && d.source.channel_id); };
-      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () { fr.disabled = true; fr.textContent = 'Генерация…'; api('/api/posts/' + d.id + '/regenerate-frame', 'POST').then(function (r) { invalidateThumb(d.id, 1); toast('Кадр обновлён'); openPreview(d.id); }).catch(function (e) { toast(e.message, 'error'); fr.disabled = false; fr.textContent = 'Новый кадр'; }); };
+      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () { fr.disabled = true; fr.textContent = 'Генерация…'; api('/api/posts/' + d.id + '/regenerate-frame', 'POST').then(function (r) { invalidateThumb(d.id, 1); toast('Кадр обновлён'); openPreview(d.id); rehydratePostThumbs(d.id); refreshPostCatalogs(); }).catch(function (e) { toast(e.message, 'error'); fr.disabled = false; fr.textContent = 'Новый кадр'; }); };
     }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });
   }
   function kindIcon(k) { return KIND_ICON[k] || '▪️'; }
+
+  // FR-06 (product-completion): planned-destination block inside the post
+  // preview. Uses ONLY the server's routing verdict (POST
+  // /api/topics/route-preview — route_topics + rules.evaluate, the same
+  // engine as the send path); the client never re-derives a route.
+  function loadRoutePlan(sheet, postId) {
+    var el = sheet.querySelector('.proute');
+    if (!el) return;
+    api('/api/topics/route-preview', 'POST', { post_id: postId }).then(function (r) {
+      if (!sheet.querySelector('.proute')) return;
+      var html = '<b style="font-size:13px">Предполагаемое назначение</b>';
+      // FR-06 (data-integrity pass): honest reporting — an album element
+      // refused by the file filters, or metadata that never arrived, must
+      // never render as a confident ✓.
+      if (r.album_violation) {
+        var av = r.album_violation;
+        html += '<div style="font-size:13px;color:var(--warn,#e0a030)" '
+          + 'data-testid="route-album-violation">⚠ Альбом отклонён: элемент №'
+          + esc(String(av.pos)) + (av.msg_id != null ? ' (сообщение '
+            + esc(String(av.msg_id)) + ')' : '') + ': '
+          + esc(av.reason || 'фильтр не пройден') + '</div>';
+      }
+      if (r.routing_mode === 'topics') {
+        // FR-06 (correctness pass): THREE honest states, never collapsed.
+        // COMPATIBLE = зелёная галочка; UNKNOWN = «Совместимость не
+        // подтверждена» (потенциальное назначение, без галочки); INCOMPATIBLE
+        // = ✕ с конкретной причиной. Отсутствие данных НЕ доказывает
+        // несовместимость — и НЕ подтверждает её.
+        var route_all = r.route || [];
+        // Use the BACKEND's computed state (single source of truth) — the
+        // client must never re-derive compatibility (final blocker closure:
+        // a record can be BOTH proven-incompatible AND have unknown fields;
+        // re-deriving from reason+fields masks the proven violation).
+        function _bucket(x) {
+          if (x.state) return x.state;
+          if (x.reason != null) return 'incompatible';
+          if ((x.meta_unverified_fields || []).length) return 'unknown';
+          return 'compatible';
+        }
+        var route = route_all.filter(function (x) {
+          return _bucket(x) === 'compatible'; });
+        var unknown = route_all.filter(function (x) {
+          return _bucket(x) === 'unknown'; });
+        var rejected = route_all.filter(function (x) {
+          return _bucket(x) === 'incompatible'; });
+        if (!route.length && !unknown.length && !rejected.length) {
+          html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-undetermined">Маршрут не определён: включённых Topics нет.</div>';
+        } else if (!route.length && !unknown.length) {
+          html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-incompatible">Не подходит под фильтры: ни один Topic не принимает этот пост.</div>';
+        } else {
+          html += route.map(function (x) {
+            var tname = x.topic_name || (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
+            var where = x.chat_id != null
+              ? 'чат ' + x.chat_id + (x.topic_forum_id != null ? ' · топик ' + x.topic_forum_id : '')
+              : 'целевой канал';
+            return '<div style="font-size:13px" data-testid="route-compatible">✓ ' + esc(tname) + ' · ' + esc(where) + ' · совместимость подтверждена</div>';
+          }).join('');
+          html += unknown.map(function (x) {
+            var tname = x.topic_name || (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
+            var where = x.chat_id != null
+              ? 'чат ' + x.chat_id + (x.topic_forum_id != null ? ' · топик ' + x.topic_forum_id : '')
+              : 'целевой канал';
+            return '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-unknown">⚠ ' + esc(tname)
+              + ' · ' + esc(where) + ' — совместимость не подтверждена (потенциально): нет данных (' + esc((x.meta_unverified_fields || []).join(', ')) + ')</div>';
+          }).join('');
+        }
+        rejected.forEach(function (x) {
+          var tname = x.topic_name || (r.topic_names || {})[x.topic_id] || ('Топик #' + x.topic_id);
+          var extra = (x.meta_unverified_fields || []).length
+            ? ' (кроме того, не проверено: '
+              + esc((x.meta_unverified_fields || []).join(', ')) + ')' : '';
+          html += '<div class="hint" style="font-size:12px" data-testid="route-incompatible">✕ ' + esc(tname) + ': ' + esc(x.reason) + extra + '</div>';
+        });
+      } else {
+        var tgt = r.legacy || {};
+        html += '<div style="font-size:13px">Режим legacy · целевой канал: ' +
+          (tgt.target_chat != null ? esc(String(tgt.target_chat)) : 'не определён') + '</div>';
+        if (tgt.allowed === true) {
+          html += '<div style="font-size:13px" data-testid="route-compatible">✓ совместим с правилами (подтверждено)</div>';
+        } else if (tgt.allowed === false) {
+          html += '<div style="font-size:13px;color:var(--warn,#e0a030)" data-testid="route-incompatible">Не подходит под фильтры: ' + esc(tgt.reason || 'причина не указана') + '</div>';
+        } else {
+          html += '<div class="hint" style="font-size:12px;color:var(--warn,#e0a030)" data-testid="route-unknown">Совместимость не подтверждена (потенциально): ' + esc(tgt.reason || 'совместимость неизвестна') + '</div>';
+        }
+      }
+      html += '<div class="hint" style="font-size:11px;margin-top:4px">Планируемый маршрут; фактические доставки — ниже. Найденный маршрут НЕ означает успешную доставку.</div>';
+      el.innerHTML = html;
+    }).catch(function (e) {
+      if (!sheet.querySelector('.proute')) return;
+      el.innerHTML = '<b style="font-size:13px">Предполагаемое назначение</b>' +
+        '<div class="hint" style="font-size:12px">Маршрут не определён: не удалось получить данные (' + esc(e.message) + ')</div>';
+    });
+  }
   function fmtBytes(n) { if (!n) return ''; if (n < 1024) return n + ' Б';
     if (n < 1048576) return (n / 1024).toFixed(1) + ' КБ';
     if (n < 1073741824) return (n / 1048576).toFixed(1) + ' МБ';
@@ -723,6 +882,9 @@
         '<textarea id="edText" aria-label="Текст описания">' + esc(caption) + '</textarea>' +
         '<div class="emode">' +
         '  <button type="button" class="btn" data-mode="replace">Заменить</button>' +
+        '  <button type="button" class="btn" data-mode="prepend">В начало</button>' +
+        '  <button type="button" class="btn" data-mode="append">В конец</button>' +
+        '  <button type="button" class="btn" data-mode="remove">Удалить</button>' +
         '  <button type="button" class="btn" data-mode="original">Оригинал</button>' +
         '  <button type="button" class="btn" data-mode="tpl">Маска</button>' +
         '  <button type="button" class="btn" id="edRules" title="Вернуть авто-описание по правилам канала/источника">По правилам</button>' +
@@ -737,41 +899,76 @@
         '</div>';
       byId('editorModal').classList.add('open');
       var textarea = byId('edText'), mode = hasTpl ? 'tpl' : 'replace';
-      function compute() {
+      // FR-05 (product-completion): the preview is SERVER-RENDERED — the same
+      // function the send path uses (POST /api/posts/{id}/caption-preview).
+      // The old client-side applyTemplate stayed only as an OFFLINE fallback;
+      // the server answer always wins when it arrives. Debounced 300ms.
+      var _srvPreview = { text: null, limit: null, seq: 0 };
+      var _pvTimer = null;
+      function draftBody() {
         var text = textarea.value;
-        var rendered = applyTemplate(text, d);
-        byId('edPreview').textContent = rendered || '—';
-        // 3.14.1: count CODE POINTS like the server (an emoji is 1 character);
-        // the old str.length counted UTF-16 units and over-reported emoji.
-        var len = Array.from(rendered).length;
-        var over = len > 4096;
-        byId('edLimit').textContent = len + ' / 4096 символов';
+        if (mode === 'tpl') return { caption: text, mode: 'replace', template: text };
+        if (mode === 'original') return { caption: original, mode: 'keep', template: null };
+        if (mode === 'prepend' || mode === 'append')
+          return { caption: original, mode: mode, template: text };
+        if (mode === 'remove') return { caption: original, mode: 'remove', template: null };
+        return { caption: text, mode: 'replace', template: null };
+      }
+      function paintLimit(len, limit) {
+        var over = limit != null ? len > limit : false;
+        byId('edLimit').textContent = len + ' / ' + (limit || 4096) + ' символов';
         byId('edLimit').classList.toggle('over', over);
+        return over;
+      }
+      function compute() {
+        // instant client paint (advisory), server paint replaces it on arrival
+        var rendered = applyTemplate(textarea.value, d);
+        byId('edPreview').textContent = _srvPreview.text != null ? _srvPreview.text : (rendered || '—');
+        var len = Array.from(rendered).length;
+        var over = paintLimit(len, _srvPreview.limit);
+        if (_srvPreview.text != null) {
+          len = Array.from(_srvPreview.text).length;
+          over = paintLimit(len, _srvPreview.limit);
+        }
+        if (_pvTimer) clearTimeout(_pvTimer);
+        var seq = ++_srvPreview.seq;
+        var body = draftBody();
+        _pvTimer = setTimeout(function () {
+          api('/api/posts/' + d.id + '/caption-preview', 'POST', body)
+            .then(function (r) {
+              if (seq !== _srvPreview.seq) return; // a newer draft exists
+              var rr = r.rendered || {};
+              _srvPreview.text = rr.text != null ? rr.text : null;
+              _srvPreview.limit = rr.limit || null;
+              byId('edPreview').textContent = _srvPreview.text || '—';
+              paintLimit(Array.from(_srvPreview.text || '').length, _srvPreview.limit);
+            })
+            .catch(function () { /* offline / older server: client fallback stands */ });
+        }, 300);
         return { rendered: rendered, over: over, length: len };
       }
       textarea.addEventListener('input', compute);
       function setMode(m) { mode = m;
         if (m === 'original') textarea.value = original;
+        if (m === 'prepend') textarea.value = '';
+        if (m === 'append') textarea.value = '';
         var hint = byId('edTplHint');
-        if (hint) hint.style.display = (m === 'tpl') ? 'block' : 'none';
+        if (hint) hint.style.display = (m === 'tpl' || m === 'prepend' || m === 'append') ? 'block' : 'none';
         compute();
         sheet.querySelectorAll('[data-mode]').forEach(function (b) { b.classList.toggle('plain', b.getAttribute('data-mode') !== mode); }); }
       sheet.querySelectorAll('[data-mode]').forEach(function (b) { b.onclick = function () { setMode(b.getAttribute('data-mode')); }; });
       byId('edSave').onclick = function () {
-        var r = compute(); if (r.over) { toast('Текст длиннее 4096', 'error'); return; }
-        // 3.13.0 T1.5: send the TEMPLATE to the server in mask mode — the
-        // server renderer substitutes the variables at send time (the old
-        // code sent the mask as a literal caption and never sent the
-        // template, so "{{TITLE}}" was delivered verbatim to the channel).
-        var body;
-        if (mode === 'tpl') {
-          body = { caption: textarea.value, mode: 'replace', template: textarea.value };
-        } else if (mode === 'original') {
-          body = { caption: original, mode: 'keep', template: null };
-        } else {
-          body = { caption: textarea.value, mode: 'replace', template: null };
+        var r = compute();
+        var limit = _srvPreview.limit || 4096;
+        var checkLen = _srvPreview.text != null
+          ? Array.from(_srvPreview.text).length : r.length;
+        if (checkLen > limit) {
+          toast('Текст длиннее ' + limit + ' — Telegram не примет такую подпись', 'error');
+          return;
         }
-        api('/api/posts/' + d.id + '/caption', 'PUT', body)
+        // FR-05 (product-completion): the body matches the server preview EXACTLY
+        // (same mode/template mapping the caption-preview endpoint rendered).
+        api('/api/posts/' + d.id + '/caption', 'PUT', draftBody())
           .then(function () { toast('Сохранено'); closeEditor(); refreshCatalog(); })
           .catch(function (e) { toast(e.message, 'error'); });
       };
@@ -825,6 +1022,7 @@
   function openForward() {
     var body = byId('forwardBody');
     body.innerHTML = '<p style="font-size:13px;color:var(--hint)">' + state.selected.size + ' пост(ов) выбрано. Выберите назначение (канал или Topic):</p>' +
+      '<div id="fwdSelPreview" data-testid="fwd-selected-preview"><div class="hint">Загрузка выбранных постов…</div></div>' +
       '<select id="fwdDest" aria-label="Назначение"></select>' +
       '<div class="emode" style="margin-top:12px">' +
       '  <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px;min-height:44px"><input type="checkbox" id="fwdUseCaption" style="margin-top:3px" checked> <span><b>Переслать с описанием поста.</b> Используется описание из редактора (рассчитывается тем же механизмом, что предпросмотр).</span></label>' +
@@ -835,7 +1033,7 @@
     byId('forwardModal').classList.add('open');
     // populate destinations: channels from sources + enabled Topics (3.10.1).
     var dest = byId('fwdDest');
-    (window.S && S.sources || []).forEach(function (s) {
+    ((window.tgvState && window.tgvState.sources) || []).forEach(function (s) {
       if (s.kind === 'channel') { var o = document.createElement('option'); o.value = 'ch:' + s.id; o.textContent = s.title + ' (ID ' + s.id + ')'; dest.appendChild(o); }
     });
     api('/api/topics', 'GET').then(function (tj) {
@@ -879,6 +1077,147 @@
       });
     }).catch(function () { /* Topics tab optional; channels stay */ });
     byId('fwdCancel').onclick = closeForward;
+    // FR-09 (product-completion): the preview must cover EVERY selected post —
+    // no hidden cap, no swallowed load errors. Batched loading with a
+    // generation guard (a selection change can never render a stale result),
+    // visible per-post errors with retry/remove, and the send is blocked until
+    // every post's content is confirmed. The send loop uses the PREVIEWED ids
+    // (a snapshot), never a set that drifted from what the operator saw.
+    var fwdEntries = [];
+    state.fwdGen = (state.fwdGen || 0) + 1;
+    var fwdGen = state.fwdGen;
+
+    function fwdPending() {
+      return fwdEntries.filter(function (e) { return e.status !== 'ok'; }).length;
+    }
+    function fwdRenderPreview() {
+      var box = byId('fwdSelPreview');
+      if (!box || state.fwdGen !== fwdGen) return;
+      var okN = fwdEntries.length - fwdPending();
+      var head = '<b style="font-size:13px">Будут отправлены:</b> ' +
+        okN + ' из ' + fwdEntries.length + ' загружено';
+      var rows = fwdEntries.map(function (e) {
+        if (e.status === 'loading') {
+          return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)">' +
+            '<b>#' + e.id + '</b> · <span class="hint">загрузка…</span></div>';
+        }
+        if (e.status === 'error') {
+          return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)" data-fwd-entry="' + e.id + '">' +
+            '<b>#' + e.id + '</b> · <span style="color:var(--err,#e05555)">не загружено: ' + esc(e.err || 'ошибка') + '</span>' +
+            '<div class="pactions" style="margin-top:4px">' +
+            '<button type="button" class="ghost" data-fwd-retry="' + e.id + '">Повторить</button> ' +
+            '<button type="button" class="ghost" data-fwd-drop="' + e.id + '">Убрать из выборки</button></div></div>';
+        }
+        var p = e.post || {};
+        var cap = (p.rendered_caption && p.rendered_caption.text) || p.caption || '';
+        cap = String(cap);
+        var capShort = Array.from(cap).slice(0, 90).join('');
+        var src = (p.source && p.source.title) ? p.source.title : ('ID ' + (p.source_id || '?'));
+        var itemsCount = Array.isArray(p.items) ? p.items.length : 0;
+        var date = p.ts ? fmtDate(p.ts) : '';
+        var kind = p.kind || '?';
+        // FR-09 (data-integrity pass): REAL VISUAL cards — the operator sees
+        // the actual media the forward will deliver: photo/video thumbnails
+        // (compact endpoint, LRU blob cache with revocation), EVERY album
+        // item in order, and honest document details (name / ext / MIME /
+        // size) from the stored metadata. No decorative icon standing in
+        // for real media.
+        var visItems = (p.items && p.items.length) ? p.items : [{ pos: 1, media_type: kind }];
+        var metaItems = (p.meta && Array.isArray(p.meta.items)) ? p.meta.items : [];
+        var vis = visItems.map(function (it, idx) {
+          var pos = it.pos || (idx + 1);
+          var mtype = it.media_type || kind;
+          var ki = kindInfo(mtype);
+          var mi = metaItems[idx] || {};
+          var doc = '';
+          if (String(mtype).indexOf('document') === 0) {
+            var fn = it.file_name || mi.file_name || '';
+            var ext = (fn.indexOf('.') >= 0) ? fn.split('.').pop().toLowerCase() : '';
+            var sz = (it.file_size != null) ? it.file_size : mi.size;
+            doc = '<div class="hint" style="font-size:11px;word-break:break-all">' +
+              esc(fn || '(имя файла неизвестно)') +
+              (ext ? ' · .' + esc(ext) : '') +
+              (mi.mime ? ' · ' + esc(mi.mime) : '') +
+              (sz != null ? ' · ' + esc(fmtBytes(sz) || String(sz)) : '') + '</div>';
+          }
+          var lab = visItems.length > 1
+            ? '<div class="hint" style="font-size:11px">эл. ' + esc(String(pos)) +
+              (it.origin_msg_id != null ? ' · msg ' + esc(String(it.origin_msg_id)) : '') + '</div>'
+            : '';
+          return '<div style="flex:0 0 auto;width:104px">' +
+            mediaImg(p, pos, ki.icon, mtype, true) + lab + doc + '</div>';
+        }).join('');
+        var linkLine = (p.link && p.link.url)
+          ? '<a href="' + esc(p.link.url) + '" target="_blank" rel="noopener" style="font-size:12px">Открыть в Telegram</a>'
+          : '';
+        return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)" data-fwd-entry="' + e.id + '" data-fwd-post="' + esc(String(p.id != null ? p.id : e.id)) + '">' +
+          '<b>#' + p.id + '</b> · ' + esc(kind) +
+          (p.kind === 'album' && itemsCount ? ' · ' + itemsCount + ' эл.' : '') +
+          ' · ' + esc(src) + (date ? ' · ' + esc(date) : '') +
+          '<div style="display:flex;gap:8px;align-items:flex-start;margin-top:4px" data-testid="fwd-visual">' + vis + '</div>' +
+          (linkLine ? '<div style="margin-top:2px">' + linkLine + '</div>' : '') +
+          (capShort ? '<div class="hint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(capShort) + '</div>' : '') +
+          (cap.length > 90 ? '<details style="font-size:12px"><summary class="hint">полный текст</summary><div class="hint" style="white-space:pre-wrap">' + esc(cap) + '</div></details>' : '') +
+          '</div>';
+      }).join('');
+      var warn = fwdPending() > 0
+        ? '<div class="hint" style="color:var(--err,#e05555);margin-top:6px" data-testid="fwd-preview-incomplete">' +
+          'Предпросмотр не завершён: пересылка заблокирована, пока все посты не загружены.</div>'
+        : '<div class="hint" style="margin-top:6px" data-testid="fwd-preview-complete">Предпросмотр полный: ' + okN + ' пост(ов).</div>';
+      box.innerHTML = head + (rows || '<div class="hint">Нет выбранных постов</div>') + warn;
+      // FR-09: hydrate the visual thumbnails (compact endpoint, LRU blob
+      // cache with revocation — shared with the history tab).
+      hydrateMedia(box);
+    }
+    function fwdFetchEntry(e) {
+      return api('/api/posts/' + e.id).then(function (p) {
+        if (state.fwdGen !== fwdGen) return;
+        e.post = p; e.status = 'ok'; e.err = null;
+      }).catch(function (err) {
+        if (state.fwdGen !== fwdGen) return;
+        e.status = 'error'; e.err = (err && err.message) || 'ошибка загрузки';
+      });
+    }
+    (function loadAllSelected() {
+      var box = byId('fwdSelPreview');
+      if (!box) return;
+      fwdEntries = Array.from(state.selected).map(function (pid) {
+        return { id: pid, status: 'loading', err: null, post: null };
+      });
+      var BATCH = 15;
+      var i = 0;
+      function step() {
+        if (state.fwdGen !== fwdGen || !byId('fwdSelPreview')) return;
+        var chunk = fwdEntries.slice(i, i + BATCH);
+        i += BATCH;
+        if (!chunk.length) { fwdRenderPreview(); return; }
+        Promise.all(chunk.map(fwdFetchEntry)).then(function () {
+          fwdRenderPreview();
+          if (i < fwdEntries.length) step();
+        });
+      }
+      fwdRenderPreview();
+      step();
+      box.addEventListener('click', function (ev) {
+        var rb = ev.target.closest('[data-fwd-retry]');
+        if (rb) {
+          var e1 = fwdEntries.find(function (x) { return x.id === Number(rb.dataset.fwdRetry); });
+          if (e1) { e1.status = 'loading'; e1.err = null; fwdRenderPreview();
+            fwdFetchEntry(e1).then(fwdRenderPreview); }
+          return;
+        }
+        var dbtn = ev.target.closest('[data-fwd-drop]');
+        if (dbtn) {
+          var id = Number(dbtn.dataset.fwdDrop);
+          fwdEntries = fwdEntries.filter(function (x) { return x.id !== id; });
+          state.selected.delete(id);
+          var c = document.querySelector('[data-pcheck="' + id + '"]');
+          if (c) { c.textContent = ''; c.classList.remove('on'); }
+          try { updateForwardBar(); } catch (x) { /* noop */ }
+          fwdRenderPreview();
+        }
+      });
+    })();
     // 3.13.0 FR-09.3: warn BEFORE sending if the selected posts were already
     // forwarded to the chosen destination (server resolves it the same way
     // forward_post does). The operator can still override with a checkbox.
@@ -916,6 +1255,12 @@
     byId('fwdUseCaption').addEventListener('change', checkForwarded);
     checkForwarded();
     byId('fwdGo').onclick = function () {
+      // FR-09: the send is blocked until EVERY previewed post is confirmed —
+      // the operator may never send a set whose content was not seen.
+      if (fwdPending() > 0) {
+        toast('Предпросмотр не завершён: ' + fwdPending() + ' пост(ов) без подтверждения содержимого. Повторите загрузку или уберите проблемные посты.', 'error');
+        return;
+      }
       var raw = byId('fwdDest').value;
       if (!raw) { toast('Выберите назначение', 'error'); return; }
       var isTopic = raw.indexOf('tp:') === 0;
@@ -933,22 +1278,63 @@
         byId('fwdGo').disabled = false;
         return;
       }
-      toast('Пересылка ' + state.selected.size + ' пост(ов)…');
-      // forward each selected post to the destination via the API.
-      var ids = Array.from(state.selected);
-      var done = 0, failed = 0;
+      // forward each SELECTED post to the destination via the API. FR-09:
+      // the ids are the PREVIEWED snapshot — exactly the set the operator
+      // saw in full, never a drifted state.selected.
+      var ids = fwdEntries.map(function (e) { return e.id; });
+      if (!ids.length) { toast('Нет выбранных постов', 'error'); return; }
+      var results = []; // {id, state: ok|unknown|error, detail}
       (function next(i) {
-        if (i >= ids.length) { byId('fwdGo').disabled = false; closeForward(); state.selected = new Set();
+        if (i >= ids.length) { byId('fwdGo').disabled = false; state.selected = new Set();
           if (state.sourceId) refreshPosts();
           if (allPostsTabActive()) loadAllPostsData(0, false);
-          toast(failed ? 'Готово: ' + (ids.length - failed) + ' ок, ' + failed + ' ошиб.' : 'Переслано ' + ids.length);
+          var okN = results.filter(function (r) { return r.state === 'ok'; }).length;
+          var unkN = results.filter(function (r) { return r.state === 'unknown'; }).length;
+          var errN = results.length - okN - unkN;
+          // HONEST per-post outcome (FR-08): a panel replaces the bare toast —
+          // the operator sees WHICH post succeeded, which is unconfirmed and
+          // which failed, and why. A 200 {ok:false, delivery_unknown} is NEVER
+          // counted as delivered.
+          var panel = '<div data-testid="fwd-results"><b>Результат пересылки</b>' +
+            results.map(function (r) {
+              var tone = r.state === 'ok' ? '' : (r.state === 'unknown' ? 'var(--warn,#e0a030)' : 'var(--err,#e05555)');
+              var label = r.state === 'ok' ? 'доставлено' : (r.state === 'unknown' ? 'доставка не подтверждена — проверьте в Telegram' : 'ошибка');
+              return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)">' +
+                '<b>#' + r.id + '</b> · <span style="color:' + tone + '">' + label + '</span>' +
+                (r.detail ? '<div class="hint">' + esc(String(r.detail).slice(0, 160)) + '</div>' : '') +
+                '</div>';
+            }).join('') +
+            '<div style="margin-top:8px;font-size:13px">Итого: ' + okN + ' ок' +
+            (unkN ? ', ' + unkN + ' не подтверждено' : '') +
+            (errN ? ', ' + errN + ' ошиб.' : '') + '</div>' +
+            '<div class="pactions" style="margin-top:12px"><button type="button" class="btn" data-fwd-close>Закрыть</button></div></div>';
+          var bEl = byId('forwardBody');
+          if (bEl) {
+            bEl.innerHTML = panel;
+            var cb = bEl.querySelector('[data-fwd-close]');
+            if (cb) cb.onclick = closeForward;
+          }
+          if (unkN || errN) {
+            toast('Пересылка завершена с замечаниями — смотрите результаты', 'error');
+          } else {
+            toast('Переслано ' + okN);
+            closeForward();
+          }
           return; }
         var mode = byId('fwdUseCaption').checked ? 'custom' : 'original';
         var payload = { post_id: ids[i], dest_channel: destId, mode: mode };
         if (isTopic) payload.dest_topic = destId; // server resolves chat/forum
         if (allowDup) payload.allow_duplicate = true;
         api('/api/forward-post', 'POST', payload)
-          .then(function () { done++; }).catch(function (e) { failed++; console.warn('forward', e.message); })
+          .then(function (r) {
+            if (r && r.ok === false) {
+              results.push({ id: ids[i], state: 'unknown', detail: r.status || r.reason || '' });
+            } else {
+              results.push({ id: ids[i], state: 'ok', detail: '' });
+            }
+          }).catch(function (e) {
+            results.push({ id: ids[i], state: 'error', detail: e.message });
+          })
           .then(function () { next(i + 1); });
       })(0);
     };
@@ -957,15 +1343,20 @@
 
   // -- cross-navigation: source -> posts, post -> source ---------------------
   function navigateToSource(sourceId) {
-    // switch to the Sources tab and select this source
+    // FR-01 (product-completion): honest navigation to the Sources tab —
+    // switch, scroll the source card into view and briefly highlight it.
+    // (The old «mark selected via window.state» block referenced a global
+    // that never existed — dead code that pretended to select.)
     if (window.TG_APP && TG_APP.show) { try { TG_APP.show('srcs'); } catch (e) {} }
     var tab = byId('tab-srcs'); if (tab) tab.click();
-    // mark the source selected (best-effort via the app's state)
-    try {
-      if (window.state && window.state.selected) { window.state.selected = new Set([sourceId]); if (window.render) render(); }
-    } catch (e) {}
     var srcEl = document.querySelector('.src select[data-assign="' + sourceId + '"]');
-    if (srcEl) srcEl.closest('.src').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (srcEl && srcEl.closest('.src')) {
+      var card = srcEl.closest('.src');
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      var prev = card.style.outline;
+      card.style.outline = '2px solid var(--accent, #4a9eff)';
+      setTimeout(function () { card.style.outline = prev || ''; }, 1600);
+    }
   }
 
   // -- accounts section (real runtime: connect / QR login / status / pause) --
@@ -1277,7 +1668,7 @@
   }
   function checkAuth() {
     if (authChecked) return Promise.resolve(true);
-    return api('/api/auth/status').then(function (st) {
+    return api('/api/auth/status', 'GET', null, { noAuthGate: true }).then(function (st) {
       authChecked = true;
       setAccessTabVisible(!!st.is_owner);
       // Open mode (gate off, no password): nothing to gate, just open.
@@ -1300,7 +1691,35 @@
       }
       showAuthScreen(st.locked, st.lockout_remaining);
       return false;
-    }).catch(function (e) { authChecked = true; return true; /* no auth wired -> open */ });
+    }).catch(function (e) {
+      // NOTE: do NOT latch authChecked on a failed status probe — the next
+      // action re-checks instead of permanently assuming "open". The UI still
+      // opens (the SERVER enforces the gate on every request either way).
+      return true; /* no auth wired / probe failed -> open, server enforces */
+    });
+  }
+  // FR-10 (product-completion): mid-session re-auth prompt. Debounced so a
+  // burst of 401/403 responses shows the gate exactly once.
+  var _authLossPrompted = false;
+  function _handleAuthLoss(status, detail) {
+    if (_authLossPrompted) return;
+    _authLossPrompted = true;
+    setTimeout(function () { _authLossPrompted = false; }, 5000);
+    authChecked = false;
+    var msg = status === 401
+      ? 'Сессия Telegram истекла. Откройте Mini App заново из чата с ботом.'
+      : 'Доступ истёк или отозван. Введите пароль для повторного входа.';
+    try {
+      if (status === 401) {
+        var nm = byId('noticeMsg');
+        if (nm) { nm.textContent = msg; _showAuthForm('noticeForm'); return; }
+      } else {
+        showAuthScreen(false, 0);
+        var ae = byId('authErr'); if (ae) ae.textContent = msg;
+        return;
+      }
+    } catch (x) { /* fall through to toast */ }
+    try { toast(msg, 'error'); } catch (y) { /* noop */ }
   }
   function showAuthScreen(locked, remaining) {
     _showAuthForm('verifyForm');
@@ -1428,9 +1847,18 @@
     document.body.appendChild(bar);
     if (byId('fwdOpen')) byId('fwdOpen').onclick = openForward;
     if (byId('fwdClear')) byId('fwdClear').onclick = function () { state.selected = new Set(); document.querySelectorAll('[data-pcheck]').forEach(function (c) { c.textContent = ''; c.classList.remove('on'); }); updateForwardBar(); };
-    // modal close on backdrop click
+    // modal close on backdrop click — FR-06: closing the PREVIEW via backdrop
+    // must also stop its video players (the ✕ button already did; backdrop
+    // silently left the audio running).
     ['previewModal', 'editorModal', 'postsModal', 'forwardModal'].forEach(function (id) {
-      var m = byId(id); if (m) m.addEventListener('click', function (e) { if (e.target === m) m.classList.remove('open'); });
+      var m = byId(id); if (!m) return;
+      m.addEventListener('click', function (e) {
+        if (e.target !== m) return;
+        if (id === 'previewModal') {
+          try { m.querySelectorAll('video.vplayer').forEach(function (v) { v.pause(); }); } catch (x) { /* noop */ }
+        }
+        m.classList.remove('open');
+      });
     });
     if (byId('postsClose')) byId('postsClose').onclick = function () { byId('postsModal').classList.remove('open'); };
     // 3.7.5: revoke all private-media Blob URLs when the posts view is torn

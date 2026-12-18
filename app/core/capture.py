@@ -28,14 +28,17 @@ import asyncio
 import logging
 import time
 
+from .intake import STAGE_CAPTURE
 from .posts import Post, PostStore
 
 log = logging.getLogger(__name__)
 
 # Default settling window for a media group to finish arriving.
 ALBUM_SETTLE_SECONDS = 3.0
-# Telegram media groups are capped at 10 items; we never buffer more than this
-# per group (defensive; Telegram enforces it).
+# Telegram media groups are capped at 10 items SERVER-SIDE. The cap is NEVER
+# enforced by deleting buffered items (that was silent data loss); an
+# over-cap group is journalled as an intake anomaly and the AUTOMATIC send
+# paths refuse it (permanent dead_letter with diagnostics).
 MAX_ALBUM_ITEMS = 10
 
 
@@ -48,13 +51,16 @@ class PostCapture:
     """
 
     def __init__(self, post_store: PostStore, *, album_timeout: float = ALBUM_SETTLE_SECONDS,
-                 clock=time.time, loop: asyncio.AbstractEventLoop | None = None) -> None:
+                 clock=time.time, loop: asyncio.AbstractEventLoop | None = None,
+                 intake_store=None) -> None:
         self.store = post_store
         self.album_timeout = album_timeout
         self._clock = clock
         self._loop = loop
+        self.intake_store = intake_store
         self._buffers: dict[tuple[int, int], list] = {}
         self._timers: dict[tuple[int, int], asyncio.TimerHandle] = {}
+        self._overflow_journalled: set[tuple[int, int]] = set()
 
     # -- public API --------------------------------------------------------
     async def on_message(self, message, *, source_id: int,
@@ -85,19 +91,41 @@ class PostCapture:
         if any(int(getattr(m, "id", 0)) == mid for m in buf):
             return None
         buf.append(message)
-        # Telegram media groups are hard-capped at 10 items SERVER-SIDE, so a
-        # larger buffer is impossible in practice; the guard is defensive and
-        # now HONEST: a 3.13.0 T3.2 warning makes the (impossible) case
-        # diagnosable instead of silently dropping a tail item.
+        # FR-03 (product-completion, P0): the buffer is NEVER truncated.
+        # Telegram caps media groups at 10 items server-side, so >10 is an
+        # ANOMALY: journal it once (source, grouped_id, count, positions) and
+        # keep every item so nothing is silently lost. The automatic send
+        # paths refuse an over-cap group (permanent dead_letter with
+        # diagnostics); the operator sees the anomaly in the intake journal.
         if len(buf) > MAX_ALBUM_ITEMS:
-            buf.sort(key=lambda m: int(getattr(m, "id", 0)))
-            dropped = len(buf) - MAX_ALBUM_ITEMS
-            del buf[MAX_ALBUM_ITEMS:]
-            log.warning(
-                "album source=%s grouped=%s exceeded the Telegram 10-item "
-                "media-group cap; keeping the first %d, dropping %d tail "
-                "item(s) (should never happen)",
-                source_id, grouped_id, MAX_ALBUM_ITEMS, dropped)
+            count = len(buf)
+            key_now = (source_id, int(grouped_id))
+            if key_now not in self._overflow_journalled:
+                self._overflow_journalled.add(key_now)
+                log.warning(
+                    "album source=%s grouped=%s has %d items (> Telegram "
+                    "10-item cap): keeping ALL items, auto-send will refuse "
+                    "the group",
+                    source_id, grouped_id, count)
+            # Journal update on EVERY overflow (dedup by (source, anchor,
+            # stage) keeps it ONE entry whose count stays current).
+            if self.intake_store is not None:
+                try:
+                    self.intake_store.record(
+                        stage="album_overflow", source_id=source_id,
+                        tg_msg_id=int(getattr(buf[0], "id", 0)),
+                        exc=RuntimeError(
+                            f"album group has {count} items; Telegram "
+                            f"allows at most {MAX_ALBUM_ITEMS} per media "
+                            "group"),
+                        detail={"grouped_id": int(grouped_id),
+                                "item_count": count,
+                                "overflow_positions": list(
+                                    range(MAX_ALBUM_ITEMS, count)),
+                                "item_msg_ids": sorted(
+                                    int(getattr(m, "id", 0)) for m in buf)})
+                except Exception:
+                    log.exception("album_overflow journal failed")
         self._arm_timer(key, account_id)
         return None
 
@@ -123,6 +151,7 @@ class PostCapture:
         buf = self._buffers.pop(key, None)
         if not buf:
             return
+        self._overflow_journalled.discard(key)
         source_id, grouped_id = key
         try:
             anchor_chat = int(getattr(buf[0], "chat_id", 0) or 0)
@@ -133,11 +162,86 @@ class PostCapture:
                 messages=buf,
                 account_id=account_id,
             )
-        except Exception:  # never let one bad album stop the pipeline
+        except Exception as exc:  # never let one bad album stop the pipeline
             log.exception("album capture failed for source=%s grouped=%s",
                           source_id, grouped_id)
+            # FR-03 (3.5): an async album-capture failure must NOT vanish
+            # into the logs — journal it (dedup by (source, anchor msg,
+            # stage) keeps a retry from becoming a second independent error).
+            if self.intake_store is not None:
+                try:
+                    self.intake_store.record(
+                        stage=STAGE_CAPTURE, source_id=source_id,
+                        tg_msg_id=int(getattr(buf[0], "id", 0)),
+                        exc=exc,
+                        detail={"grouped_id": grouped_id,
+                                "item_count": len(buf),
+                                "item_msg_ids": sorted(
+                                    int(getattr(m, "id", 0)) for m in buf),
+                                "phase": "flush"})
+                except Exception:
+                    log.exception("album flush journal failed")
 
     # -- control -----------------------------------------------------------
+    async def recover_album(self, client, source_id: int, grouped_id: int,
+                            msg_ids, *, account_id=None):
+        """FR-02/FR-03: re-capture a WHOLE album from the intake journal's
+        recorded canonical id list.
+
+        The generic retry (`on_message` per message) cannot rebuild an album:
+        the settle timer could flush a partial composition between deliveries.
+        This path is atomic instead: fetch EVERY recorded id in one call,
+        verify existence / source membership / grouped_id / media, then a
+        SINGLE canonical ``capture_album()`` write, then verify the stored
+        result. Raises RuntimeError with exact diagnostics on any gap — the
+        caller keeps the intake error OPEN unless full verification passed.
+
+        Idempotent: capture_album() merges by (post_id, origin_msg_id), so a
+        retry after a success neither duplicates nor destroys the composition,
+        and a late sibling still merges into the canonical post.
+        """
+        ids = sorted({int(i) for i in (msg_ids or []) if i is not None})
+        if not ids:
+            raise RuntimeError("no item ids recorded for this album")
+        msgs = await client.get_messages(source_id, ids=ids)
+        by_id = {}
+        for m in (msgs or []):
+            if m is not None:
+                by_id[int(getattr(m, "id", 0))] = m
+        missing = [i for i in ids if i not in by_id]
+        if missing:
+            raise RuntimeError(
+                f"recovery impossible: message ids no longer available: "
+                f"{missing}")
+        bad_group = [i for i in ids
+                     if int(getattr(by_id[i], "grouped_id", 0) or 0)
+                     != int(grouped_id)]
+        if bad_group:
+            raise RuntimeError(
+                f"recovery impossible: ids no longer in group {grouped_id}: "
+                f"{bad_group}")
+        no_media = [i for i in ids
+                    if getattr(by_id[i], "media", None) is None]
+        if no_media:
+            raise RuntimeError(
+                f"recovery impossible: album items without media: {no_media}")
+        anchor = by_id[ids[0]]
+        self.store.capture_album(
+            source_id=source_id,
+            origin_chat=int(getattr(anchor, "chat_id", 0) or 0),
+            grouped_id=int(grouped_id),
+            messages=[by_id[i] for i in ids],
+            account_id=account_id)
+        canon = self.store.get_by_grouped_id(source_id, int(grouped_id))
+        have = {int(it["origin_msg_id"]) for it in (canon.items or [])} \
+            if canon else set()
+        gap = [i for i in ids if i not in have]
+        if gap:
+            raise RuntimeError(
+                f"post-store verification failed after write; still missing: "
+                f"{gap}")
+        return canon
+
     def pending_groups(self) -> list[tuple[int, int, int]]:
         """Currently-gathering groups as (source_id, grouped_id, item_count).
         Useful for UI status and tests."""

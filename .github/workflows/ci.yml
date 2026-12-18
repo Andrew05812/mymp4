@@ -40,7 +40,83 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Frontend tests
+      # ALL product-logic node tests — each file separately so a failure names
+      # the file; node --test exits non-zero on any failing assertion.
+      - name: ui-logic.test.js
+        run: node --test tests/frontend/ui-logic.test.js
+      - name: ui-ops.test.mjs
+        run: node --test tests/ui-ops.test.mjs
+      - name: ui-posts.test.mjs
+        run: node --test tests/ui-posts.test.mjs
+
+  # Browser E2E on an isolated fixture app + fake Telegram client (no real
+  # Telegram, no production data): the FR product-completion suite and the
+  # 3.14.1 reliability suite, both driving the real UI in Chromium.
+  browser-e2e:
+    name: Browser E2E (playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - name: Install deps
         run: |
-          node --test tests/frontend/ui-logic.test.js
-          node --test tests/ui-ops.test.mjs
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Generate test video asset
+        run: |
+          # The ubuntu-latest image no longer ships ffmpeg — install it.
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          # A real 60 s mp4 (testsrc + sine, faststart). WHY mp4, not webm:
+          # a lavfi-generated webm carries no Duration element in its header,
+          # so Chromium reports duration=Infinity, `currentTime = duration*0.9`
+          # seeks nowhere and the ticket-expiry phase (F) can never complete —
+          # reproduced locally against the exact CI generator. mp4+faststart
+          # exposes the duration up front, and at ~120 kbit/s the file stays
+          # partially buffered under the phase-F 25 KB/s throttle, so the
+          # 90%-seek genuinely triggers a new (expired-ticket) range request.
+          ffmpeg -y -f lavfi -i "testsrc=duration=60:size=320x240:rate=15" \
+                 -f lavfi -i "sine=frequency=440:duration=60" \
+                 -c:v libx264 -preset veryfast -pix_fmt yuv420p \
+                 -c:a aac -movflags +faststart "$RUNNER_TEMP/e2e.mp4"
+          ls -l "$RUNNER_TEMP/e2e.mp4"
+      - name: FR product-completion E2E (fixture + fake client)
+        run: |
+          set -o pipefail
+          python tests/e2e/e2e_fr_completion.py --port 8097 \
+            --video-file "$RUNNER_TEMP/e2e.mp4" \
+            --workdir "$RUNNER_TEMP/qa-frcompl" \
+            | tee e2e_fr_completion.json
+        env:
+          API_ID: '1'
+          API_HASH: '0123456789abcdef0123456789abcdef'
+          BOT_TOKEN: 'TEST:BOT'
+          OWNER_ID: '1'
+          TARGET_CHAT: '-1000000000001'
+      - name: 3.14.1 reliability E2E (fixture + fake client)
+        run: |
+          set -o pipefail
+          python tests/e2e/e2e_3141_reliability.py --port 8099 \
+            --video-file "$RUNNER_TEMP/e2e.mp4" \
+            --workdir "$RUNNER_TEMP/qa-3141" \
+            | tee e2e_3141_reliability.json
+        env:
+          API_ID: '1'
+          API_HASH: '0123456789abcdef0123456789abcdef'
+          BOT_TOKEN: 'TEST:BOT'
+          OWNER_ID: '1'
+          TARGET_CHAT: '-1000000000001'
+      - name: Upload E2E artifacts (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-reports
+          path: |
+            e2e_fr_completion.json
+            e2e_3141_reliability.json
+          if-no-files-found: warn

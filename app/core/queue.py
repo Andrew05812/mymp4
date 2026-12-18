@@ -273,11 +273,19 @@ class Queue:
         return ok
 
     def verify_and_retry(self, task_id: int) -> bool:
-        """Operator confirms a delivery_unknown task may be retried."""
+        """Operator confirms a delivery_unknown task may be retried.
+
+        STATUS GUARD (product-completion P1): only a task that is CURRENTLY
+        `delivery_unknown` may be reset to pending. Without the guard a
+        stray call could reset a succeeded/processing/sending task and
+        re-send an already-delivered video (duplicate-send incident class
+        D-357-2). Returns False for every other state (task missing, still
+        succeeded, lease held, ...)."""
         cur = self.conn.execute(
             "UPDATE queue SET status=?, next_attempt_at=?, attempts=0, "
-            "last_error=NULL, lease_until=NULL, lease_owner=NULL WHERE id=?",
-            (STATUS_PENDING, self._now_ts(), task_id))
+            "last_error=NULL, lease_until=NULL, lease_owner=NULL "
+            "WHERE id=? AND status=?",
+            (STATUS_PENDING, self._now_ts(), task_id, STATUS_UNKNOWN))
         self.conn.commit()
         return cur.rowcount > 0
 

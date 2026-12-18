@@ -6,15 +6,27 @@ Versioned, transactional, idempotent migrations preserve v1 data
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
+from collections import deque
 
 from app.core import schema_v5
 from app.core import topics as _topics
 
 # Sentinel: "field not provided" for update_topic (distinct from None = set to NULL).
 _UNSET = object()
+
+
+# Upper bound of the poison diagnostic history (app/core/db.py, HARDENING
+# pass). `sqlite3.Connection` objects do NOT support weak references
+# (CPython: "cannot create weak reference to 'sqlite3.Connection' object"),
+# so the history holds STRONG references inside a maxlen deque: retention
+# is bounded at this many (already closed) connection objects regardless
+# of process lifetime, and identity comparisons stay exact because a held
+# object can never have its id() reused.
+_POISON_HISTORY = 64
 
 
 class ThreadLocalConnection:
@@ -40,7 +52,9 @@ class ThreadLocalConnection:
     cursors. A per-connection commit flushes that thread's writes to the file.
     """
 
-    _INTERNAL = ("_path", "_timeout", "_row_factory", "_lock", "_conns", "_closed")
+    _INTERNAL = ("_path", "_timeout", "_row_factory", "_lock", "_conns", "_closed",
+                 "_poisoned", "_close_failures", "_cv", "_inflight",
+                 "_retirements", "_retire_seq")
 
     def __init__(self, path, *, timeout: float = 30.0,
                  row_factory=sqlite3.Row) -> None:
@@ -50,10 +64,33 @@ class ThreadLocalConnection:
         object.__setattr__(self, "_lock", threading.Lock())
         object.__setattr__(self, "_conns", {})
         object.__setattr__(self, "_closed", False)
+        object.__setattr__(self, "_poisoned", deque(maxlen=_POISON_HISTORY))
+        object.__setattr__(self, "_close_failures", 0)
+        # Lifecycle synchronisation (RETIREMENT & SHUTDOWN RACE CLOSURE):
+        # every physical close in flight — from invalidation or from
+        # shutdown — is counted in `_inflight` under the same lock; close()
+        # is the lifecycle barrier and WAITS for the counter to drain, so
+        # when close() returns no physical close started earlier is left
+        # running behind it.
+        object.__setattr__(self, "_cv", threading.Condition(self._lock))
+        object.__setattr__(self, "_inflight", 0)
+        # Bounded METADATA-ONLY retirement history (no object references):
+        # (token, thread_id, reason, close_ok). Tokens are monotonic; ids of
+        # retired objects are NEVER stored, so a reused Python id can never
+        # produce a false diagnosis.
+        object.__setattr__(self, "_retirements", deque(maxlen=_POISON_HISTORY))
+        object.__setattr__(self, "_retire_seq", 0)
 
     def _conn(self) -> sqlite3.Connection:
         tid = threading.get_ident()
         with self._lock:
+            if self._closed:
+                # SHUTDOWN CONTRACT: a closed wrapper never silently
+                # creates new connections again (the process is shutting
+                # down; creating fresh handles here would leak them).
+                raise RuntimeError(
+                    "ThreadLocalConnection is closed; no new connections "
+                    "are created after shutdown")
             c = self._conns.get(tid)
             if c is None:
                 c = sqlite3.connect(self._path, timeout=self._timeout,
@@ -77,16 +114,196 @@ class ThreadLocalConnection:
         setattr(self._conn(), name, value)
 
     def close(self) -> None:
-        with self._lock:
-            self._closed = True
-            for c in self._conns.values():
-                try:
-                    c.close()
-                except sqlite3.Error:
-                    pass
-            self._conns.clear()
+        """Idempotent shutdown — and the LIFECYCLE BARRIER.
 
-CURRENT_VERSION = 13
+        Contract (RETIREMENT & SHUTDOWN RACE CLOSURE):
+
+        * marks the wrapper closed and empties the registry under the
+          lock; ``_conn()`` raises from then on (no new connections);
+        * takes responsibility for every registered connection by counting
+          its physical close as an in-flight operation BEFORE releasing
+          the lock — a concurrent :meth:`invalidate_current` can no longer
+          pick up those connections (the registry is already empty);
+        * WAITS for ``_inflight`` to drain: every invalidation started
+          before or during the shutdown has finished its physical close
+          (success or counted failure) before this method returns. When
+          close() returns, no physical close started earlier is still
+          running behind it;
+        * physical closes run OUTSIDE the lock (a close may block; the
+          lock is never held across it) and every failure is counted in
+          the unified :meth:`close_failure_count` and logged with its
+          stage — shutdown never claims "all connections closed" when a
+          failure occurred, and never raises (it must not replace a
+          caller's exception when shutdown is an error path);
+        * a drain that cannot finish within the bounded wait is logged
+          honestly instead of hanging shutdown forever; physical close
+          failures remain visible via the counter and logs;
+        * repeated concurrent close() calls are safe: each drains the same
+          counter; the registry snapshot makes double-closing impossible
+          (only the caller that captured an entry closes it).
+        """
+        with self._cv:
+            self._closed = True
+            snapshot = list(self._conns.values())
+            self._conns.clear()
+            self._inflight += len(snapshot)   # shutdown owns these closes
+        log = logging.getLogger("app.core.db")
+        for c in snapshot:
+            try:
+                c.close()
+            except Exception as exc:
+                with self._cv:
+                    self._close_failures += 1
+                # NB: pre-formatted %r string — see the invalidation path.
+                log.error("[stage=shutdown] physical close FAILED during "
+                          "shutdown: %r; the object is out of the registry "
+                          "but cannot be claimed closed", repr(exc))
+            finally:
+                with self._cv:
+                    self._inflight -= 1
+                    self._cv.notify_all()
+        with self._cv:
+            self._cv.wait_for(lambda: self._inflight == 0, timeout=30)
+            if self._inflight:
+                # NB: the counter tracks FAILED PHYSICAL closes only — a
+                # remaining in-flight close may finish successfully and
+                # never touch it; the timeout itself is never counted.
+                log.warning("shutdown: %s in-flight close(s) still running "
+                            "after the bounded wait; they continue "
+                            "independently; any physical close failures "
+                            "are counted by close_failure_count()",
+                            self._inflight)
+
+    # -- connection invalidation (FINAL SQLITE CONNECTION INVALIDATION PASS) --
+
+    def current_connection(self) -> sqlite3.Connection | None:
+        """This thread's registered connection WITHOUT creating one."""
+        with self._lock:
+            return self._conns.get(threading.get_ident())
+
+    def invalidate_current(self, reason: str,
+                           expected: sqlite3.Connection | None = None,
+                           ) -> sqlite3.Connection | None:
+        """Permanently retire this thread's connection.
+
+        The connection is removed from the registry FOR GOOD (the next
+        ``_conn()`` creates a fresh one), recorded in ``_poisoned`` and
+        CLOSED. Closing is the only hard guarantee that even a raw
+        reference kept elsewhere cannot quietly keep working: any further
+        use of the closed object raises ``sqlite3.ProgrammingError``.
+
+        Closing DISCARDS whatever uncommitted state the connection held —
+        including an outer transaction opened by the caller. That is a
+        deliberate, documented sacrifice: invalidation happens only when a
+        savepoint cleanup failed, i.e. when the connection's state is no
+        longer known, and claiming "the caller's transaction survived" at
+        that point would be a lie (see AtomicOp). This is NOT the forbidden
+        global-``rollback()`` fallback: no rollback is issued on a healthy
+        connection, and other threads' connections are never touched.
+
+        ``expected`` (the connection whose cleanup actually failed) is
+        compared by identity: on mismatch the registry entry is left
+        untouched — a failure on one connection must never retire another.
+        Idempotent: invalidating an already-retired connection is a no-op
+        (no second physical close, no history damage). Close errors are
+        logged with their stage, counted (:meth:`close_failure_count`) and
+        never raised (they must not mask the original operation error).
+
+        HONEST CONTRACT — two distinct states, and the diagnostic history
+        NEVER holds a failed-close object:
+
+        * State A (close succeeded): the object is out of the registry,
+          the wrapper hands out a fresh connection next, and even stale
+          raw references fail loudly (``sqlite3.ProgrammingError``). A
+          closed object is harmless, so it MAY be kept in the bounded
+          ``_poisoned`` window for exact identity diagnosis.
+        * State B (physical close FAILED): the object is STILL out of the
+          registry for good and the wrapper never returns it again, but a
+          reference held OUTSIDE the lifecycle may physically keep
+          working — nothing can block it without a proxy layer this
+          architecture deliberately does not have. The wrapper keeps ONLY
+          metadata (``_retirements``: token, thread, reason, close_ok) and
+          releases every object reference as soon as the close attempt is
+          over — a potentially open connection with unknown transaction
+          state is never retained for diagnostics. The failure is
+          diagnosable via :meth:`close_failure_count`, the retirement log
+          and the stage-tagged error logs. Production stores keep no raw
+          references (they all share the one wrapper), so State B confines
+          the risk to hypothetical external holders only.
+
+        SYNCHRONISATION: the physical close runs as an in-flight tracked
+        operation (``_inflight`` under the shared lock). A concurrent
+        :meth:`close` (shutdown) is the lifecycle barrier: it waits for
+        every invalidation started before or during the shutdown to finish
+        its physical close before returning.
+        """
+        tid = threading.get_ident()
+        with self._cv:
+            if self._closed:
+                return None  # shutdown: never resurrect, never re-create
+            c = self._conns.get(tid)
+            if c is None:
+                return None
+            if expected is not None and c is not expected:
+                return None
+            del self._conns[tid]          # out of the lifecycle for good
+            self._retire_seq += 1
+            token = self._retire_seq
+            self._inflight += 1           # close() must wait for us
+        log = logging.getLogger("app.core.db")
+        log.error("invalidating thread %s connection (retirement #%s): %s",
+                  tid, token, reason)
+        closed_ok = True
+        try:
+            c.close()
+        except Exception as exc:
+            closed_ok = False
+            with self._cv:
+                self._close_failures += 1
+            # NB: pre-formatted %r string, NOT the exception object and
+            # NOT exc_info — a retained log record holding either pins the
+            # traceback (frames -> every local the close path touched) for
+            # as long as ANY handler keeps the record. The record must
+            # carry only immutable strings.
+            log.error("[stage=invalidation] physical close of retired "
+                      "connection #%s FAILED: %r; it is out of the registry "
+                      "either way, but a reference held outside the "
+                      "lifecycle may still work", token, repr(exc))
+        with self._cv:
+            if closed_ok:
+                # a CLOSED object is harmless: bounded identity diagnosis
+                self._poisoned.append(c)
+            # metadata-only record in BOTH states — failed-close objects
+            # are never retained by the wrapper
+            self._retirements.append((token, tid, reason, closed_ok))
+            self._inflight -= 1
+            self._cv.notify_all()
+        return c
+
+    def is_poisoned(self, conn) -> bool:
+        """True if ``conn`` was retired via :meth:`invalidate_current` AND
+        physically closed (State A) within the bounded diagnostic window
+        (the last ``_POISON_HISTORY`` State-A retentions).
+
+        This is a DIAGNOSTIC journal, not the protection mechanism: the
+        actual guarantee is the registry removal (plus the physical close
+        in State A). State-B objects (failed close) are deliberately NOT
+        retained — they are not reported here; their retirement is visible
+        in the ``_retirements`` metadata log and ``close_failure_count()``.
+        Evicted entries return False by design; a held object's identity
+        can never alias a new connection.
+        """
+        with self._lock:
+            return any(p is conn for p in self._poisoned)
+
+    def close_failure_count(self) -> int:
+        """How many physical closes failed across the WHOLE wrapper
+        lifecycle — invalidations AND shutdowns (single unified counter).
+        Diagnostics only; never part of the protection mechanism."""
+        with self._lock:
+            return self._close_failures
+
+CURRENT_VERSION = 16
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -335,6 +552,49 @@ class Database:
                     "INSERT INTO meta(key,value) VALUES('schema_version','13') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
+            if version < 14:
+                # product-completion / FR-02: intake-error journal. Messages
+                # whose capture or queue-add FAILED were previously lost in
+                # the logs; the operator now sees, dismisses and safely
+                # re-adds them in the UI. Purely additive (new table, no
+                # existing object touched): the v13 code simply never reads
+                # `intake_errors`, so rollback = deploy v13 code or restore
+                # a backup. CREATE IF NOT EXISTS keeps it idempotent.
+                from app.core.intake import INTAKE_ERRORS_SQL
+                conn.executescript(INTAKE_ERRORS_SQL)
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','14') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 15:
+                # product-completion / FR-07: link-vs-text distinction and
+                # document extension/MIME filters. Additive nullable columns
+                # on the three rule tables; NULL means "not set":
+                #   allow_link NULL -> follows allow_text (legacy behaviour),
+                #   file_exts/file_mimes NULL/empty -> filter inactive.
+                # Existing configurations keep their exact routing behaviour.
+                for _tbl in ("source_settings", "category_settings", "topics"):
+                    self._ensure_column(_tbl, "allow_link", "INTEGER")
+                    self._ensure_column(_tbl, "file_exts", "TEXT")
+                    self._ensure_column(_tbl, "file_mimes", "TEXT")
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','15') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 16:
+                # data-integrity pass / FR-06: the REAL capture-time media
+                # metadata (duration/size/resolution/mime/file_name via
+                # rules.media_meta) as JSON, so the route preview and parity
+                # checks use the SAME metadata the send path had — not None
+                # placeholders. NULL for rows captured before v16 (old posts
+                # report honest "unknown" verdicts). Additive nullable column;
+                # no existing object touched, idempotent, v13/v15 code simply
+                # never reads the column.
+                self._ensure_column("posts", "meta_json", "TEXT")
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','16') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
             conn.commit()
         except Exception:
             conn.rollback()
@@ -408,7 +668,8 @@ class Database:
     # Additive routing destinations. Deleting/disabling a Topic never touches
     # posts / post_items / sent / queue history.
     _TOPICS_POLICY_BOOL = ("allow_video", "allow_video_note", "allow_animation",
-                           "allow_photo", "allow_document", "allow_album", "allow_text")
+                           "allow_photo", "allow_document", "allow_album", "allow_text",
+                           "allow_link")
     _TOPICS_POLICY_INT = ("min_duration", "max_duration", "min_size", "max_size",
                           "min_resolution", "max_resolution")
 
@@ -651,6 +912,16 @@ class Database:
                 "VALUES (?,?,?)", (cid, int(account_id), now))
         self.conn.commit()
         return {"added": added, "existing": len(ids) - added}
+
+    def accounts_for_channel(self, channel_id: int) -> list[int]:
+        """FR-11 (product-completion): which reading accounts have SEEN this
+        channel (the source_accounts map). The unified catalog shows this so
+        the operator knows who can resolve the source's media, not just who
+        is currently ASSIGNED."""
+        rows = self.conn.execute(
+            "SELECT account_id FROM source_accounts WHERE channel_id=? "
+            "ORDER BY account_id", (int(channel_id),)).fetchall()
+        return [int(r[0]) for r in rows]
 
     def bulk_unassign(self, channel_ids) -> None:
         if not channel_ids:

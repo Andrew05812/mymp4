@@ -236,7 +236,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                  post_store=None, access=None, account_store=None,
                  account_manager=None,
                  frame_dir=None, auth_required=False, target_chat=None,
-                 media_ticket_key=None):
+                 media_ticket_key=None, intake_store=None, intake_readd=None):
     """Register management routes on an existing FastAPI app."""
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
@@ -504,10 +504,78 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
     @app.post("/api/queue/{task_id}/verify-retry", dependencies=[Depends(auth_dep)])
     def queue_verify_retry(task_id: int):
-        """Operator confirms a delivery_unknown task may be retried."""
+        """Operator confirms a delivery_unknown task may be retried.
+
+        Honest failure split (product-completion): 404 = task missing;
+        409 = task exists but is NOT delivery_unknown (e.g. succeeded or
+        still sending) and must not be reset — re-sending a delivered task
+        would be a duplicate."""
+        row = queue.get(task_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="task not found")
         ok = queue.verify_and_retry(task_id)
         if not ok:
-            raise HTTPException(status_code=404, detail="task not retryable")
+            raise HTTPException(
+                status_code=409,
+                detail=(f"only delivery_unknown tasks can be verified for retry "
+                        f"(current status: {row.get('status')})"))
+        return {"ok": True}
+
+    # -- intake errors (FR-02, product-completion) --------------------------
+    # Messages whose capture / queue-add FAILED are journaled by the intake
+    # pipeline (app.py) and surfaced here: the operator sees the cause, can
+    # dismiss the record, or safely re-add the message when possible.
+
+    @app.get("/api/intake-errors", dependencies=[Depends(auth_dep)])
+    def intake_errors_list(include_resolved: int = 0, limit: int = 100):
+        if intake_store is None:
+            return {"items": [], "open": 0}
+        items = intake_store.list(include_resolved=bool(include_resolved),
+                                  limit=max(1, min(int(limit), 500)))
+        return {"items": items, "open": intake_store.open_count()}
+
+    @app.post("/api/intake-errors/{error_id}/dismiss", dependencies=[Depends(auth_dep)])
+    def intake_error_dismiss(error_id: int):
+        if intake_store is None or not intake_store.dismiss(error_id):
+            raise HTTPException(status_code=404, detail="open intake error not found")
+        return {"ok": True}
+
+    @app.post("/api/intake-errors/{error_id}/retry", dependencies=[Depends(auth_dep)])
+    async def intake_error_retry(error_id: int):
+        """Safely re-add the failed message. The re-add itself (work_queue
+        enqueue or media re-capture) lives in the app-level `intake_readd`
+        callable; a failure re-journals the error (occurrences++) instead of
+        silently dropping it."""
+        if intake_store is None:
+            raise HTTPException(status_code=404, detail="intake journal unavailable")
+        row = intake_store.get(error_id)
+        if not row or row.get("status") != "open":
+            raise HTTPException(status_code=404, detail="open intake error not found")
+        if row.get("stage") == "album_overflow":
+            # FR-02 (data-integrity pass): retry CANNOT repair an over-cap
+            # group (Telegram's 10-item server limit). Never pretend to
+            # "recover" it — tell the operator what to do instead.
+            raise HTTPException(
+                status_code=409,
+                detail=("группа превышает лимит Telegram в 10 элементов — "
+                        "повтор не исправит аномалию; скрыйте запись или "
+                        "обработайте пост вручную (автоотправка группы "
+                        "отклоняется)"))
+        if intake_readd is None:
+            raise HTTPException(status_code=409, detail="re-add unavailable")
+        try:
+            await intake_readd(row)
+        except Exception as exc:  # honest re-journal, then 409
+            intake_store.record(
+                stage=row["stage"], source_id=row["source_id"],
+                tg_msg_id=row["tg_msg_id"], exc=exc,
+                source_title=row.get("source_title"),
+                account_id=row.get("account_id"),
+                detail={"retry_of": error_id})
+            raise HTTPException(
+                status_code=409,
+                detail=f"re-add failed: {exc.__class__.__name__}: {str(exc)[:200]}") from None
+        intake_store.mark_retried(error_id)
         return {"ok": True}
 
     # -- source pause -----------------------------------------------------
@@ -601,6 +669,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         include_keywords: str | None = None
         exclude_keywords: str | None = None
         keyword_mode: str | None = None
+        # FR-07 (product-completion): link-vs-text split + document filters.
+        # allow_link None = «follow allow_text»; file_exts/file_mimes are
+        # comma-separated lists, empty/None = filter inactive.
+        allow_link: bool | None = None
+        file_exts: str | None = Field(default=None, max_length=500)
+        file_mimes: str | None = Field(default=None, max_length=500)
         # 3.13.0 T1.2: validate against the rules engine's lexicon. Before
         # this the API accepted anything (the 3.10 topic form offered
         # none/original/template, silently treated as "keep").
@@ -642,7 +716,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     def put_global_rules(r: RulesIn = Body(...)):
         for k, v in _rules_payload(r).items():
             if k in ("allow_video", "allow_video_note", "allow_animation",
-                     "allow_photo", "allow_document", "allow_album"):
+                     "allow_photo", "allow_document", "allow_album",
+                     "allow_text", "allow_link"):
                 v = "1" if v else "0"
             elif v is None:
                 v = "null"
@@ -710,6 +785,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         include_keywords: str | None = None
         exclude_keywords: str | None = None
         keyword_mode: str | None = None
+        # FR-07 (product-completion): same additions as RulesIn.
+        allow_link: bool | None = None
+        file_exts: str | None = Field(default=None, max_length=500)
+        file_mimes: str | None = Field(default=None, max_length=500)
         # 3.13.0 T1.2: same lexicon validation as RulesIn.
         caption_mode: str | None = Field(
             default=None, pattern="^(keep|replace|prepend|append|remove)$")
@@ -873,7 +952,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     @app.post("/api/topics/route-preview", dependencies=[Depends(auth_dep)])
     def route_preview(p: TopicRoutePreviewIn):
         """For a given post: which enabled Topics would receive it (and why).
-        Uses the SAME evaluate() the send path uses."""
+        Uses the SAME evaluate() the send path uses AND the SAME stored
+        capture-time metadata (FR-06 data-integrity pass): no None-filled
+        placeholders, no fabricated verdicts for posts captured before v16."""
         if post_store is None:
             raise HTTPException(status_code=503, detail="post library unavailable")
         post = post_store.get(p.post_id)
@@ -881,9 +962,77 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             raise HTTPException(status_code=404, detail="post not found")
         cat = database.assignment_for(post.source_id)
         media_type = _post_topic_media_type(post)
-        route = topics_mod.route_topics(
-            database.list_topics(), post.source_id, cat,
-            media_type, {}, post.caption or "")
+        # FR-06: the metadata the SEND path will be evaluated against.
+        # post.meta is the REAL capture-time blob (anchor + every item).
+        # None -> the post predates v16 storage: verdicts that need metadata
+        # are honestly "unverified", never a silent pass.
+        meta = {}
+        meta_unknown = post.meta is None
+        if not meta_unknown:
+            meta = dict((post.meta.get("anchor")) or {})
+        cfg = None
+        if rule_resolver is not None:
+            try:
+                cfg = rule_resolver.effective(post.source_id, cat)
+            except Exception:
+                cfg = None
+        # Album semantics (ONE rule, both modes, preview AND send): every
+        # item must pass the category file filters; the first failing item is
+        # reported with its position and reason.
+        album_violation = None
+        if cfg is not None and post.kind == "album" and post.meta is not None:
+            pos, mid, why = rulesmod.album_item_violations(
+                cfg, (post.meta.get("items")) or [])
+            if pos is not None:
+                album_violation = {"pos": pos, "msg_id": mid, "reason": why}
+        if album_violation is not None:
+            route = []
+        else:
+            route = topics_mod.route_topics(
+                database.list_topics(), post.source_id, cat,
+                media_type, meta, post.caption or "")
+            for rec in route:
+                t = database.get_topic(rec["topic_id"])
+                if t is None:
+                    continue
+                # THREE honest states — never collapse them:
+                #   compatible   — every active filter verified and passed
+                #   unknown      — an active filter's data is not verifiable
+                #   incompatible — a filter violation is proven
+                missing = rulesmod.preview_sufficiency(t.policy, meta)
+                rec["topic_name"] = t.name if t is not None else None
+                rec["meta_unknown"] = meta_unknown
+                if missing:
+                    rec["meta_unverified_fields"] = missing
+                # TRI-STATE PRIORITY (final blocker closure pass):
+                # INCOMPATIBLE > UNKNOWN > COMPATIBLE. A PROVEN violation
+                # (evaluate() found a violated filter on data we HAVE) is
+                # never masked by other unknown fields — absence of extra
+                # metadata cannot undo a demonstrated breach. Exception:
+                # with metadata ENTIRELY absent, the file-filter refusal is
+                # "cannot verify" (an allowed file may exist) — UNKNOWN.
+                proven = (rec["reason"] is not None and not (
+                    meta_unknown
+                    and rulesmod.file_refusal_is_unverifiable(
+                        t.policy, meta, rec["reason"])))
+                if proven:
+                    rec["state"] = "incompatible"
+                elif missing:
+                    rec["state"] = "unknown"
+                else:
+                    rec["state"] = "compatible"
+            for rec in route:
+                if rec.get("state") != "unknown":
+                    continue
+                rec["destination"] = (
+                    ("чат " + str(rec["chat_id"]) +
+                     (" · топик " + str(rec["topic_forum_id"])
+                      if rec.get("topic_forum_id") is not None else ""))
+                    if rec.get("chat_id") is not None else "целевой канал")
+                rec["reason"] = rec.get("reason") or (
+                    "совместимость не подтверждена: нет данных ("
+                    + ", ".join(rec["meta_unverified_fields"]) + ")")
+        unknown = [r for r in route if r.get("state") == "unknown"]
         names = {r["topic_id"]: (database.get_topic(r["topic_id"]).name
                                  if database.get_topic(r["topic_id"]) else "?")
                  for r in route}
@@ -905,7 +1054,73 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         return {"post_id": post.id, "routing_mode": database.get_routing_mode(),
                 "route": route,
                 "destinations": topics_mod.allowed_destinations(route),
-                "topic_names": names, "captions": captions}
+                "topic_names": names, "captions": captions,
+                # FR-06 (product-completion): the LEGACY route too — the
+                # single target chat plus the SAME evaluate() verdict the
+                # auto-send path will reach, so the preview never invents a
+                # route it cannot verify.
+                "target_chat": target_chat,
+                "legacy": _legacy_route_preview(post, cat, media_type, cfg),
+                "meta_unknown": meta_unknown,
+                "album_violation": album_violation,
+                # The explicit three-state model for the frontend — `route`
+                # and `destinations` keep their existing contract.
+                "unknown_destinations": unknown}
+
+    def _legacy_route_preview(post, cat, media_type, cfg=None):
+        """FR-06: legacy-mode destination + compatibility via the real rules
+        and the REAL stored capture-time metadata. Never raises: on any
+        infrastructure gap the verdict is honestly UNKNOWN rather than
+        fabricated. An allowed verdict is only returned when the active
+        numeric filters could actually be verified against the metadata."""
+        out = {"target_chat": target_chat, "allowed": None, "reason": None}
+        if rule_resolver is None:
+            out["reason"] = "проверка совместимости недоступна (правила не инициализированы)"
+            return out
+        try:
+            if cfg is None:
+                cfg = rule_resolver.effective(post.source_id, cat)
+            # FR-06: REAL stored metadata, not None placeholders.
+            meta = {}
+            if post.meta is not None:
+                meta = dict(post.meta.get("anchor") or {})
+            if post.kind == "album" and post.meta is not None:
+                pos, mid, why = rulesmod.album_item_violations(
+                    cfg, (post.meta.get("items")) or [])
+                if pos is not None:
+                    out["allowed"] = False
+                    out["reason"] = (f"элемент альбома №{pos}"
+                                     f"{f' (сообщение {mid})' if mid else ''}: "
+                                     f"{why}")
+                    return out
+            # Numeric/file filters active but unverifiable (old post, or the
+            # field never arrived): honest UNKNOWN — evaluate() silently
+            # skips None-valued fields, so its verdict would be a false pass.
+            # TRI-STATE PRIORITY (final blocker closure pass): run evaluate()
+            # FIRST and let a PROVEN violation win — an unrelated missing
+            # field must not mask a demonstrated breach (and vice versa, a
+            # violated type/keyword on a metadata-less post is INCOMPATIBLE,
+            # never "unknown").
+            missing = rulesmod.preview_sufficiency(cfg, meta)
+            allowed, reason = rulesmod.evaluate(
+                cfg, media_type or "other", meta, post.caption or "")
+            if not allowed and not (
+                    post.meta is None
+                    and rulesmod.file_refusal_is_unverifiable(cfg, meta,
+                                                              reason)):
+                out["allowed"] = False
+                out["reason"] = reason
+            elif missing:
+                out["allowed"] = None
+                out["reason"] = ("метаданные не подтверждены ("
+                                 + ", ".join(missing)
+                                 + "): фильтр не проверен")
+            else:
+                out["allowed"] = bool(allowed)
+                out["reason"] = reason
+        except Exception:
+            out["reason"] = "проверка совместимости не выполнена (внутренняя ошибка)"
+        return out
 
     # -- monitoring -------------------------------------------------------
     @app.get("/api/monitoring", dependencies=[Depends(auth_dep)])
@@ -1368,6 +1583,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=404, detail="post not found")
             from app.core import links as tglinks
             d = p.to_dict()
+            # FR-09 (data-integrity pass): the REAL capture-time metadata
+            # (per-item mime/file_name/duration) so the forward preview can
+            # show honest document details. Detail endpoint only — the list
+            # payload stays lean.
+            d["meta"] = p.meta
             src = _source_meta(database, p.source_id, source_cache)
             d["source"] = src
             d["link"] = tglinks.message_link(
@@ -1396,6 +1616,42 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # 3.13.0 T1.1: drop the explicit flag — the post returns to the
             # rules (auto-send re-renders the caption from the rules).
             reset_to_rules: bool = False
+
+        class CaptionPreviewIn(BaseModel):
+            caption: str = Field(max_length=100000)
+            mode: str = Field(pattern="^(keep|replace|prepend|append|remove)$")
+            template: str | None = Field(default=None, max_length=2000)
+            reset_to_rules: bool = False
+
+        @app.post("/api/posts/{post_id}/caption-preview", dependencies=[Depends(auth_dep)])
+        def post_caption_preview(post_id: int, r: CaptionPreviewIn):
+            """FR-05 (product-completion): render the DRAFT caption through the
+            exact send mechanism (post_render.render_post_caption / the rules)
+            WITHOUT saving anything. The editor shows this server-rendered text,
+            so the preview can never diverge from what will be delivered.
+
+            Returns the final text, the deliverable limit (1024 for media
+            posts, 4096 for text-only), the truncation flag and the code-point
+            length the UI counter should show."""
+            if post_store is None:
+                raise HTTPException(status_code=503, detail="post library unavailable")
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            from app.core import post_render
+            src = _source_meta(database, p.source_id, source_cache)
+            if r.reset_to_rules:
+                rendered = _post_rendered_caption(p, src, database, rule_resolver)
+            else:
+                import dataclasses
+                draft = dataclasses.replace(
+                    p, caption=r.caption, caption_mode=r.mode,
+                    caption_template=r.template, caption_explicit=1)
+                rendered = post_render.render_post_caption(
+                    draft, vars_=_caption_vars(p, src))
+            return {"rendered": rendered.to_dict(),
+                    "over_limit": bool(rendered.truncated),
+                    "length": len(rendered.text)}
 
         class ForwardPostRequest(BaseModel):
             post_id: int
@@ -2502,14 +2758,32 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                 raise HTTPException(status_code=400, detail="album has no media items")
             if via_secondary:
                 local = []
+                missing = []
                 for it in post.items:
                     if not it.get("file_id"):
+                        missing.append(it["pos"])
                         continue
                     pth = await _local_media(it["file_id"], int(it["pos"]))
                     if pth is not None:
                         local.append(str(pth))
-                # Enforce Telegram's media-group cap (defensive; albums are ≤10).
-                local = local[:10]
+                    else:
+                        missing.append(it["pos"])
+                # FR-03 (product-completion): a PARTIAL album is never sent
+                # silently — the operator must know exactly which items are
+                # missing instead of receiving an incomplete media group.
+                if len(post.items) > 10:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(f"album has {len(post.items)} items; Telegram "
+                                f"allows at most 10 per media group"))
+                if missing:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=("album items no longer available via this "
+                                "account (positions " +
+                                ", ".join(str(m) for m in missing) +
+                                "); re-capture the album or forward via the "
+                                "primary account"))
                 if not local:
                     raise HTTPException(status_code=404, detail="album media no longer available")
                 sm = await _src_message()
@@ -2520,8 +2794,20 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
             else:
                 msgs = await client.get_messages(post.origin_chat, ids=ids)
                 media = [m.media for m in (msgs or []) if m is not None and m.media is not None]
-                # Enforce Telegram's media-group cap (defensive; albums are ≤10).
-                media = media[:10]
+                # FR-03: never truncate an album silently — Telegram's server
+                # cap is 10, so >10 means the capture itself was wrong; say so
+                # instead of delivering an incomplete group.
+                if len(post.items) > 10:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(f"album has {len(post.items)} items; Telegram "
+                                f"allows at most 10 per media group"))
+                if len(media) < len(ids):
+                    gone = len(ids) - len(media)
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(f"{gone} of {len(ids)} album items are no "
+                                f"longer available in the source"))
                 if not media:
                     raise HTTPException(status_code=404, detail="album media no longer available")
                 # the album caption lives on the first item that carries one
