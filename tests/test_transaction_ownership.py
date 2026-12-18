@@ -382,10 +382,13 @@ def test_h_meta_failure_both_modes(env):
 # ---------------------------------------------------------------- I -------
 def test_i_cleanup_failure_never_global_rolls_back(env):
     """When ROLLBACK TO itself fails there is NO silent global-rollback
-    fallback: the failure surfaces as a chained RuntimeError, the original
-    error is preserved, and the global rollback was never called (it would
-    destroy a caller-owned transaction). The connection is declared
-    untrusted — the error text says so."""
+    fallback and the ORIGINAL exception is never replaced: it propagates
+    with structured diagnostics (tgv_savepoint_cleanup_error + note), the
+    global rollback was never called (it would destroy a caller-owned
+    transaction), and — on this BARE connection with no lifecycle — the
+    connection is declared unusable by its note. Full invalidation through
+    the real ThreadLocalConnection lifecycle is proven in
+    tests/test_connection_invalidation.py (I1–I7)."""
     conn = env["conn"]
     flaky = FlakyConn(conn, fail_on="UPDATE posts SET file_names_l", hit=1)
     # make the SAVEPOINT CLEANUP fail as well:
@@ -397,11 +400,14 @@ def test_i_cleanup_failure_never_global_rolls_back(env):
 
     df = DoubleFlaky(conn, fail_on="UPDATE posts SET file_names_l", hit=1)
     _foreign(conn)
-    with pytest.raises(RuntimeError) as ei:
+    with pytest.raises(sqlite3.OperationalError) as ei:
         PostStore(df).capture_album(source_id=1001, origin_chat=1001,
                                     grouped_id=42, messages=_two(env))
-    assert "must not be reused" in str(ei.value)
-    assert isinstance(ei.value.__cause__, sqlite3.OperationalError)
+    # original error preserved; cleanup error attached as diagnostics
+    cleanup_err = getattr(ei.value, "tgv_savepoint_cleanup_error", None)
+    assert isinstance(cleanup_err, sqlite3.OperationalError)
+    assert any("must not be reused" in n.lower()
+               for n in ei.value.__notes__)
     assert df.global_rollbacks == 0  # the caller's txn was NOT destroyed
     # the single-flaky path (cleanup succeeds) still behaves cleanly:
     with pytest.raises(sqlite3.OperationalError):

@@ -6,6 +6,7 @@ Versioned, transactional, idempotent migrations preserve v1 data
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -40,7 +41,8 @@ class ThreadLocalConnection:
     cursors. A per-connection commit flushes that thread's writes to the file.
     """
 
-    _INTERNAL = ("_path", "_timeout", "_row_factory", "_lock", "_conns", "_closed")
+    _INTERNAL = ("_path", "_timeout", "_row_factory", "_lock", "_conns", "_closed",
+                 "_poisoned")
 
     def __init__(self, path, *, timeout: float = 30.0,
                  row_factory=sqlite3.Row) -> None:
@@ -50,6 +52,7 @@ class ThreadLocalConnection:
         object.__setattr__(self, "_lock", threading.Lock())
         object.__setattr__(self, "_conns", {})
         object.__setattr__(self, "_closed", False)
+        object.__setattr__(self, "_poisoned", [])
 
     def _conn(self) -> sqlite3.Connection:
         tid = threading.get_ident()
@@ -85,6 +88,63 @@ class ThreadLocalConnection:
                 except sqlite3.Error:
                     pass
             self._conns.clear()
+
+    # -- connection invalidation (FINAL SQLITE CONNECTION INVALIDATION PASS) --
+
+    def current_connection(self) -> sqlite3.Connection | None:
+        """This thread's registered connection WITHOUT creating one."""
+        with self._lock:
+            return self._conns.get(threading.get_ident())
+
+    def invalidate_current(self, reason: str,
+                           expected: sqlite3.Connection | None = None,
+                           ) -> sqlite3.Connection | None:
+        """Permanently retire this thread's connection.
+
+        The connection is removed from the registry FOR GOOD (the next
+        ``_conn()`` creates a fresh one), recorded in ``_poisoned`` and
+        CLOSED. Closing is the only hard guarantee that even a raw
+        reference kept elsewhere cannot quietly keep working: any further
+        use of the closed object raises ``sqlite3.ProgrammingError``.
+
+        Closing DISCARDS whatever uncommitted state the connection held —
+        including an outer transaction opened by the caller. That is a
+        deliberate, documented sacrifice: invalidation happens only when a
+        savepoint cleanup failed, i.e. when the connection's state is no
+        longer known, and claiming "the caller's transaction survived" at
+        that point would be a lie (see AtomicOp). This is NOT the forbidden
+        global-``rollback()`` fallback: no rollback is issued on a healthy
+        connection, and other threads' connections are never touched.
+
+        ``expected`` (the connection whose cleanup actually failed) is
+        compared by identity: on mismatch the registry entry is left
+        untouched — a failure on one connection must never retire another.
+        Idempotent: invalidating an already-retired connection is a no-op.
+        Close errors are logged and never raised (they must not mask the
+        original operation error).
+        """
+        tid = threading.get_ident()
+        with self._lock:
+            c = self._conns.get(tid)
+            if c is None:
+                return None
+            if expected is not None and c is not expected:
+                return None
+            del self._conns[tid]          # out of the lifecycle for good
+            self._poisoned.append(c)      # identity record; never re-added
+        log = logging.getLogger("app.core.db")
+        log.error("invalidating thread %s connection: %s", tid, reason)
+        try:
+            c.close()
+        except Exception:
+            log.exception("closing the invalidated connection failed; it is "
+                          "out of the registry either way")
+        return c
+
+    def is_poisoned(self, conn) -> bool:
+        """True if ``conn`` was retired via :meth:`invalidate_current`."""
+        with self._lock:
+            return any(p is conn for p in self._poisoned)
 
 CURRENT_VERSION = 16
 
