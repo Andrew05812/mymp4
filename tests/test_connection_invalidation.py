@@ -1194,3 +1194,91 @@ def test_tx_diagnostics_failure_path_logs_without_exc_info(tl):
     assert "injected cleanup failure" in text
     assert any("could not attach cleanup diagnostics" in r.getMessage()
                for r in handler.records)
+
+
+def test_shutdown_timeout_warning_reports_remaining_without_counting(
+        tl, caplog):
+    """The bounded-wait timeout branch: the warning must report the
+    remaining in-flight count, state that they continue independently,
+    and mention close_failure_count() ONLY in the context of physical
+    close failures — never as if the in-flight operations themselves
+    were counted. Behaviourally: the timeout alone must NOT increment
+    the counter (no physical failure happened).
+
+    Mechanism (no real 30 s wait, no sleep-as-sync): a worker holds an
+    invalidation gated inside its physical close (the S5 idiom, its OWN
+    physical connection), and THIS instance's Condition.wait_for is
+    wrapped to a zero-timeout evaluation — the real Condition API with
+    the 30 s bound simply expiring immediately. The gate is released
+    before the test ends; nothing is left inconsistent.
+    """
+    main_raw = tl.current_connection()
+    gate = threading.Event()
+    close_started = threading.Event()
+    timed_out = threading.Event()
+    state = {}
+
+    class GatedClose(BlockingClose):
+        def close(self):
+            self.close_calls += 1
+            close_started.set()
+            gate.wait(timeout=10)
+            return self._inner.close()
+
+    orig_wait_for = tl._cv.wait_for
+
+    def instant_timeout(pred, timeout=None):
+        # simulate the bounded wait expiring while work is in flight:
+        result = orig_wait_for(pred, timeout=0)
+        timed_out.set()
+        return result
+
+    tl._cv.wait_for = instant_timeout
+
+    def invalidator():
+        worker_raw = tl._conn()          # the worker's OWN connection
+        state["worker_raw"] = worker_raw
+        g = GatedClose(worker_raw)
+        state["delegate"] = g
+        tl._conns[threading.get_ident()] = g
+        state["ret"] = tl.invalidate_current("gated", expected=g)
+
+    thA = threading.Thread(target=invalidator)
+    thA.start()
+    assert close_started.wait(timeout=10), "worker physical close never began"
+
+    with caplog.at_level(logging.WARNING, logger="app.core.db"):
+        tl.close()
+    assert timed_out.is_set(), "the timeout branch was not reached"
+    warns = [r for r in caplog.records
+             if r.levelno == logging.WARNING
+             and "bounded wait" in r.getMessage()]
+    assert warns, "the bounded-wait warning must be logged"
+    msg = warns[0].getMessage()
+    # (2) the remaining in-flight count is reported:
+    assert "1 in-flight" in msg
+    # (5) the timeout itself did NOT touch the counter:
+    assert tl.close_failure_count() == 0
+    # (3)+(4) the message ties the counter ONLY to physical close
+    # failures — the clause introducing the counter must speak about
+    # failures, not about the still-running operations. (The old
+    # ambiguous phrasing "…still running …; they finish on their own,
+    # counted by close_failure_count()" fails this check.)
+    assert "close_failure_count" in msg
+    counter_clause = msg.split("close_failure_count")[0].rsplit(";", 1)[-1]
+    assert "failur" in counter_clause.lower(), \
+        f"counter mentioned outside a failure context: {msg!r}"
+    assert "independently" in msg        # they are NOT claimed finished
+
+    # release the gate; the late close succeeds — the counter stays at 0:
+    gate.set()
+    thA.join(timeout=10)
+    assert not thA.is_alive()
+    assert state["ret"] is state["delegate"]
+    assert state["delegate"].close_calls == 1
+    assert tl._inflight == 0             # fully drained, no residue
+    assert tl.close_failure_count() == 0
+    assert tl._conns == {}
+    # State A: the worker raw is physically closed (stale ref dies):
+    with pytest.raises(sqlite3.ProgrammingError):
+        state["worker_raw"].execute("SELECT 1")

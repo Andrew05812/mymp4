@@ -165,9 +165,13 @@ class ThreadLocalConnection:
         with self._cv:
             self._cv.wait_for(lambda: self._inflight == 0, timeout=30)
             if self._inflight:
+                # NB: the counter tracks FAILED PHYSICAL closes only — a
+                # remaining in-flight close may finish successfully and
+                # never touch it; the timeout itself is never counted.
                 log.warning("shutdown: %s in-flight close(s) still running "
-                            "after the bounded wait; they finish on their "
-                            "own, counted by close_failure_count()",
+                            "after the bounded wait; they continue "
+                            "independently; any physical close failures "
+                            "are counted by close_failure_count()",
                             self._inflight)
 
     # -- connection invalidation (FINAL SQLITE CONNECTION INVALIDATION PASS) --
