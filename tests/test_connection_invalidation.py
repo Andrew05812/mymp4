@@ -389,9 +389,11 @@ def test_d1_close_failure_never_reissues_the_old_object(tl):
                       sqlite3.OperationalError)
     # 2. close diagnostics: the failed close is counted, not hidden
     assert tl.close_failure_count() == 1
-    # 3. old object is out of the registry for good
+    # 3. old object is out of the registry for good. State B: the wrapper
+    # retains NO object reference — diagnosis lives in the metadata log
     assert not _registry_has(tl, flaky)
-    assert tl.is_poisoned(flaky)
+    assert all(p is not flaky for p in tl._poisoned)
+    assert tl._retirements[-1][3] is False   # close_ok=False recorded
     # 4. the next lifecycle call hands out a NEW object that runs real SQL
     fresh = tl._conn()
     assert fresh is not flaky and fresh is not raw
@@ -478,7 +480,9 @@ def test_d4_close_failure_does_not_mask_the_success_path_exception(tl):
     assert "cannot be confirmed" in str(ei.value)
     assert tl.close_failure_count() == 1
     assert not _registry_has(tl, flaky)
-    assert tl.is_poisoned(flaky)
+    # State B: no object retention, metadata only
+    assert all(p is not flaky for p in tl._poisoned)
+    assert tl._retirements[-1][3] is False
     fresh = tl._conn()
     assert fresh is not flaky
     tl.execute("SELECT 1")
@@ -530,8 +534,8 @@ def test_e1_history_bounded_eviction_and_identity(tmp_path):
     # evicted oldest entries are no longer reported (diagnostic window):
     assert t.is_poisoned(evicted[0]) is False
     assert t.is_poisoned(evicted[-1]) is False
-    # the most recent retirement is still recognised:
-    assert t.is_poisoned(t._poisoned[-1][0]) is True
+    # the most recent retirement is still recognised (State A entries):
+    assert t.is_poisoned(t._poisoned[-1]) is True
     # eviction never puts anything back into the registry:
     assert t.current_connection() is None
     # a NEW connection is never falsely poisoned: comparison is identity
@@ -569,6 +573,8 @@ def test_e3_history_is_diagnostic_not_protection(tl):
     assert tl.is_poisoned(flaky) is False       # evicted from the journal
     assert not _registry_has(tl, flaky)         # STILL out of the registry
     assert flaky.close_calls == 1               # STILL physically closed
+    # the METADATA record survives eviction — diagnosis without retention:
+    assert tl._retirements[-1][3] is True
     with pytest.raises(sqlite3.ProgrammingError):
         raw.execute("SELECT 1")
 
@@ -651,3 +657,314 @@ def test_s4_concurrent_conn_and_close(tl):
     for c in conns:
         with pytest.raises(sqlite3.ProgrammingError):
             c.execute("SELECT 1")
+# ================= RETIREMENT & SHUTDOWN RACE CLOSURE =====================
+# The diagnostic history must NEVER hold a failed-close connection, and
+# close() is the lifecycle BARRIER: when it returns, no physical close
+# started earlier is still running. sqlite3.Connection has no weak
+# references, so resource-release proof uses weakrefs on the (Python
+# object) delegate wrappers — the objects whose retention we control.
+
+class BlockingClose:
+    """Delegate whose close() can block on a gate and optionally fail
+    after the gate; `close_calls` counts physical close attempts."""
+
+    def __init__(self, inner, gate=None, fail_after=False, closing=None):
+        self._inner = inner
+        self._gate = gate
+        self._fail_after = fail_after
+        self._closing = closing
+        self.close_calls = 0
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def execute(self, sql, *a, **kw):
+        return self._inner.execute(sql, *a, **kw)
+
+    def close(self):
+        self.close_calls += 1
+        if self._closing is not None:
+            self._closing.set()      # the physical close has STARTED
+        if self._gate is not None:
+            self._gate.wait(timeout=10)
+        if self._fail_after:
+            raise sqlite3.DatabaseError("injected close failure")
+        return self._inner.close()
+
+
+# ---------------------------------------------------------------- D (new) --
+def test_d6_state_a_history_retains_closed_object(tl):
+    """State A: a CLOSED object is harmless and MAY be kept in the bounded
+    window for exact identity diagnosis; is_poisoned reports it."""
+    raw = tl.current_connection()
+    flaky = _inject(tl, raw, fail_on="ROLLBACK TO")  # close succeeds
+    with pytest.raises(sqlite3.OperationalError):
+        with AtomicOp(tl, "sp"):
+            raise sqlite3.OperationalError("main")
+    assert tl.is_poisoned(flaky)
+    assert flaky in list(tl._poisoned)
+    token, tid, reason, close_ok = tl._retirements[-1]
+    assert close_ok is True and token >= 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        raw.execute("SELECT 1")
+
+
+def test_d7_state_b_failed_close_object_is_not_retained(tmp_path):
+    """State B (synthetic delegate): after the invalidation completes the
+    wrapper holds NO reference to the failed-close object — proven with a
+    weakref + gc, not just a deque length. The metadata record and the
+    unified counter survive. The old inner connection is NOT claimed
+    closed; the test releases it explicitly and does not leak it."""
+    import gc
+    import weakref
+    t = ThreadLocalConnection(str(tmp_path / "stateb.sqlite3"), timeout=5)
+    raw = t._conn()
+    d = BlockingClose(raw, fail_after=True)
+    t._conns[threading.get_ident()] = d
+    ref = weakref.ref(d)
+    ret = t.invalidate_current("state B", expected=d)
+    assert ret is d
+    assert t.close_failure_count() == 1
+    # metadata-only diagnosis:
+    assert len(t._poisoned) == 0                      # no object retained
+    token, tid, reason, close_ok = t._retirements[-1]
+    assert close_ok is False and "state B" in reason
+    # The wrapper released every reference to the failed object. (The
+    # production log lines carry a pre-formatted %r STRING, never the
+    # exception object/exc_info — a retained record must not pin the
+    # traceback frames of the close path.)
+    del ret, d
+    gc.collect()
+    assert ref() is None
+    # the inner raw connection was NOT physically closed — stated as a
+    # limitation, then released explicitly (no leaked resource):
+    raw.execute("SELECT 1")
+    raw.close()
+
+
+def test_d8_real_sqlite_close_failure_cannot_be_imposed(tmp_path):
+    """D3 (real SQLite): a genuine close() failure on a bare
+    sqlite3.Connection cannot be reproduced deterministically — close()
+    on a healthy connection does not fail. We do NOT imitate one and
+    pass it off as real behaviour. What IS proven on the real object:
+    the State-A path (physical close succeeds, stale refs die) and the
+    resource lifecycle. The State-B behaviour evidence is the synthetic
+    delegate (D7) and is labelled as such everywhere."""
+    t = ThreadLocalConnection(str(tmp_path / "real.sqlite3"), timeout=5)
+    raw = t._conn()
+    retired = t.invalidate_current("real close", expected=raw)
+    assert retired is raw
+    assert t.close_failure_count() == 0
+    assert t.is_poisoned(raw)          # State A, exact identity
+    with pytest.raises(sqlite3.ProgrammingError):
+        raw.execute("SELECT 1")
+    assert t.current_connection() is None
+
+
+def test_d9_churn_resources_are_released(tmp_path):
+    """D4 (churn): 200 retirements — successful and failed closes — keep
+    the diagnostic history bounded AND release every failed-close object
+    (weakref + gc). History is a journal, never a resource-retention
+    mechanism."""
+    import gc
+    import weakref
+    from app.core.db import _POISON_HISTORY
+    t = ThreadLocalConnection(str(tmp_path / "churn.sqlite3"), timeout=5)
+    failed_refs = []
+    ok_refs = []
+
+    def failing_close():
+        raise sqlite3.DatabaseError("injected close failure")
+
+    for i in range(200):
+        raw = t._conn()
+        d = BlockingClose(raw)
+        fail = i % 2 == 0
+        if fail:
+            d.close = failing_close
+        t._conns[threading.get_ident()] = d
+        ref = weakref.ref(d)
+        (failed_refs if fail else ok_refs).append(ref)
+        t.invalidate_current(f"cycle {i}", expected=d)
+        if fail:
+            raw.close()               # the TEST releases the resource
+    # release the test's own references, then gc:
+    del d, raw, ref
+    gc.collect()
+    # failed-close objects: released, not retained:
+    assert all(r() is None for r in failed_refs)
+    # State-A objects: bounded window only — older ones released:
+    alive_ok = sum(1 for r in ok_refs if r() is not None)
+    assert alive_ok <= _POISON_HISTORY
+    assert len(t._poisoned) == _POISON_HISTORY   # State A only, bounded
+    assert len(t._retirements) == _POISON_HISTORY
+    assert t.close_failure_count() == 100
+    # new connections are never falsely poisoned:
+    fresh = t._conn()
+    assert t.is_poisoned(fresh) is False
+    fresh.close()
+
+
+# ---------------------------------------------------------------- S5 – S9 --
+def test_s5_shutdown_waits_for_inflight_invalidation(tl):
+    """The invalidation is already running (blocked inside physical
+    close); shutdown MUST NOT return before it finishes. Event-driven
+    synchronisation, no sleep-as-sync."""
+    raw = tl.current_connection()
+    gate = threading.Event()
+    closing = threading.Event()
+    g = BlockingClose(raw, gate=gate, closing=closing)
+    # NOTE: the delegate is registered ONLY on the worker's thread (inside
+    # `invalidator`) — the registry is per-thread, and injecting it on the
+    # main thread as well would make shutdown own a SECOND close of the
+    # same object (a different scenario, not the race under test).
+    events = []
+    res = {}
+
+    def invalidator():
+        # the worker registers the delegate on ITS OWN thread (the
+        # registry is per-thread) and retires it:
+        tl._conns[threading.get_ident()] = g
+        res["ret"] = tl.invalidate_current("slow close", expected=g)
+        events.append("invalidation_done")
+
+    def shutdown():
+        tl.close()
+        events.append("close_returned")
+
+    thA = threading.Thread(target=invalidator)
+    thA.start()
+    assert closing.wait(timeout=10)        # invalidation blocked in close
+    thB = threading.Thread(target=shutdown)
+    thB.start()
+    thB.join(timeout=1)
+    # the shutdown MUST still be waiting — in-flight invalidation unfinished:
+    assert thB.is_alive(), "close() returned while invalidation in flight"
+    gate.set()
+    thA.join(timeout=10)
+    thB.join(timeout=10)
+    assert not thA.is_alive() and not thB.is_alive()
+    # barrier contract: close returned only AFTER the invalidation finished
+    assert events.index("close_returned") > events.index("invalidation_done")
+    assert tl._conns == {}
+    assert tl._inflight == 0
+    assert tl.close_failure_count() == 0   # the gated close succeeded
+    assert g.close_calls == 1              # no late second close
+    assert res["ret"] is g
+
+
+def test_s6_shutdown_wins_the_race(tl):
+    """Shutdown set _closed first: a later invalidation is a no-op — no
+    object re-enters the lifecycle, no connection is created, and nothing
+    is left in flight."""
+    raw = tl.current_connection()
+    tl.close()
+    assert tl.invalidate_current("after shutdown", expected=raw) is None
+    assert tl.current_connection() is None
+    assert tl._inflight == 0
+    with pytest.raises(RuntimeError):
+        tl._conn()
+    with pytest.raises(sqlite3.ProgrammingError):
+        raw.execute("SELECT 1")
+
+
+def test_s7_failed_close_during_shutdown_is_counted(tl):
+    """An invalidation whose physical close FAILS runs concurrently with
+    shutdown: shutdown waits for the (failing) result, the failure is
+    counted, the AtomicOp original error was never replaced, and no
+    untracked cleanup outlives the shutdown."""
+    raw = tl.current_connection()
+    gate = threading.Event()
+    closing = threading.Event()
+
+    class CleanupFailGateClose(BlockingClose):
+        """AtomicOp reaches invalidation ONLY when the savepoint cleanup
+        fails — so the delegate must fail ROLLBACK TO too."""
+
+        def execute(self, sql, *a, **kw):
+            if "ROLLBACK TO" in sql:
+                raise sqlite3.OperationalError("injected cleanup failure")
+            return self._inner.execute(sql, *a, **kw)
+
+    g = CleanupFailGateClose(raw, gate=gate, fail_after=True,
+                             closing=closing)
+    events = []
+
+    def invalidator():
+        tl._conns[threading.get_ident()] = g
+        try:
+            with AtomicOp(tl, "sp"):
+                raise sqlite3.OperationalError("main op error")
+        except sqlite3.OperationalError as e:
+            events.append(("original", str(e),
+                           getattr(e, "tgv_savepoint_cleanup_error", None)))
+
+    thA = threading.Thread(target=invalidator)
+    thA.start()
+    assert closing.wait(timeout=10)
+    thB = threading.Thread(
+        target=lambda: (tl.close(), events.append("close_done")))
+    thB.start()
+    thB.join(timeout=1)
+    assert thB.is_alive()                  # shutdown waits for the failure
+    gate.set()
+    thA.join(timeout=10)
+    thB.join(timeout=10)
+    # the original AtomicOp error survived (cleanup error + close failure
+    # never replaced it):
+    kind, msg, cleanup = events[0]
+    assert "main op error" in msg
+    assert isinstance(cleanup, sqlite3.OperationalError)  # the injected one
+    assert "injected cleanup failure" in str(cleanup)
+    # the failing physical close is counted; the barrier held:
+    assert tl.close_failure_count() == 1
+    assert tl._inflight == 0
+    assert tl._conns == {}
+    assert events[-1] == "close_done"      # shutdown returned LAST
+    assert g.close_calls == 1
+
+
+def test_s8_concurrent_close_calls_are_safe(tl):
+    """Several threads call close() simultaneously: no deadlock, no
+    double close with side effects, no new connection, registry empty."""
+    raws = [tl.current_connection()]
+
+    def collect():
+        raws.append(tl._conn())
+
+    threads = [threading.Thread(target=collect) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    closers = [threading.Thread(target=tl.close) for _ in range(4)]
+    for c in closers:
+        c.start()
+    for c in closers:
+        c.join(timeout=15)
+        assert not c.is_alive()            # no deadlock
+    assert tl._conns == {}
+    for r in raws:
+        with pytest.raises(sqlite3.ProgrammingError):
+            r.execute("SELECT 1")          # each closed exactly once
+    with pytest.raises(RuntimeError):
+        tl._conn()
+
+
+def test_s9_repeated_invalidation_is_a_safe_noop(tl):
+    """Re-retiring an already-retired connection: no second physical
+    close, no history damage, other threads untouched."""
+    raw = tl.current_connection()
+    g = BlockingClose(raw)
+    tl._conns[threading.get_ident()] = g
+    assert tl.invalidate_current("first", expected=g) is g
+    hist = list(tl._poisoned)
+    rets = list(tl._retirements)
+    assert tl.invalidate_current("second", expected=g) is None
+    assert tl.invalidate_current("third") is None
+    assert g.close_calls == 1              # no repeated physical close
+    assert list(tl._poisoned) == hist      # history undamaged
+    assert list(tl._retirements) == rets
+    assert tl._inflight == 0
+    with pytest.raises(sqlite3.ProgrammingError):
+        raw.execute("SELECT 1")

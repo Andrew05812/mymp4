@@ -53,7 +53,8 @@ class ThreadLocalConnection:
     """
 
     _INTERNAL = ("_path", "_timeout", "_row_factory", "_lock", "_conns", "_closed",
-                 "_poisoned", "_close_failures")
+                 "_poisoned", "_close_failures", "_cv", "_inflight",
+                 "_retirements", "_retire_seq")
 
     def __init__(self, path, *, timeout: float = 30.0,
                  row_factory=sqlite3.Row) -> None:
@@ -65,6 +66,20 @@ class ThreadLocalConnection:
         object.__setattr__(self, "_closed", False)
         object.__setattr__(self, "_poisoned", deque(maxlen=_POISON_HISTORY))
         object.__setattr__(self, "_close_failures", 0)
+        # Lifecycle synchronisation (RETIREMENT & SHUTDOWN RACE CLOSURE):
+        # every physical close in flight — from invalidation or from
+        # shutdown — is counted in `_inflight` under the same lock; close()
+        # is the lifecycle barrier and WAITS for the counter to drain, so
+        # when close() returns no physical close started earlier is left
+        # running behind it.
+        object.__setattr__(self, "_cv", threading.Condition(self._lock))
+        object.__setattr__(self, "_inflight", 0)
+        # Bounded METADATA-ONLY retirement history (no object references):
+        # (token, thread_id, reason, close_ok). Tokens are monotonic; ids of
+        # retired objects are NEVER stored, so a reused Python id can never
+        # produce a false diagnosis.
+        object.__setattr__(self, "_retirements", deque(maxlen=_POISON_HISTORY))
+        object.__setattr__(self, "_retire_seq", 0)
 
     def _conn(self) -> sqlite3.Connection:
         tid = threading.get_ident()
@@ -99,21 +114,61 @@ class ThreadLocalConnection:
         setattr(self._conn(), name, value)
 
     def close(self) -> None:
-        """Idempotent shutdown: mark closed, close every registered
-        connection, empty the registry. After this, ``_conn()`` raises
-        instead of creating new connections. Concurrent callers are safe:
-        the check and the registry mutation happen under ``_lock``, so a
-        ``_conn()`` either completes before the shutdown captured the
-        registry (and is then closed by it) or sees ``_closed`` and
-        raises — there is no window that leaks a live connection."""
-        with self._lock:
+        """Idempotent shutdown — and the LIFECYCLE BARRIER.
+
+        Contract (RETIREMENT & SHUTDOWN RACE CLOSURE):
+
+        * marks the wrapper closed and empties the registry under the
+          lock; ``_conn()`` raises from then on (no new connections);
+        * takes responsibility for every registered connection by counting
+          its physical close as an in-flight operation BEFORE releasing
+          the lock — a concurrent :meth:`invalidate_current` can no longer
+          pick up those connections (the registry is already empty);
+        * WAITS for ``_inflight`` to drain: every invalidation started
+          before or during the shutdown has finished its physical close
+          (success or counted failure) before this method returns. When
+          close() returns, no physical close started earlier is still
+          running behind it;
+        * physical closes run OUTSIDE the lock (a close may block; the
+          lock is never held across it) and every failure is counted in
+          the unified :meth:`close_failure_count` and logged with its
+          stage — shutdown never claims "all connections closed" when a
+          failure occurred, and never raises (it must not replace a
+          caller's exception when shutdown is an error path);
+        * a drain that cannot finish within the bounded wait is logged
+          honestly instead of hanging shutdown forever; physical close
+          failures remain visible via the counter and logs;
+        * repeated concurrent close() calls are safe: each drains the same
+          counter; the registry snapshot makes double-closing impossible
+          (only the caller that captured an entry closes it).
+        """
+        with self._cv:
             self._closed = True
-            for c in self._conns.values():
-                try:
-                    c.close()
-                except sqlite3.Error:
-                    pass
+            snapshot = list(self._conns.values())
             self._conns.clear()
+            self._inflight += len(snapshot)   # shutdown owns these closes
+        log = logging.getLogger("app.core.db")
+        for c in snapshot:
+            try:
+                c.close()
+            except Exception as exc:
+                with self._cv:
+                    self._close_failures += 1
+                # NB: pre-formatted %r string — see the invalidation path.
+                log.error("[stage=shutdown] physical close FAILED during "
+                          "shutdown: %r; the object is out of the registry "
+                          "but cannot be claimed closed", repr(exc))
+            finally:
+                with self._cv:
+                    self._inflight -= 1
+                    self._cv.notify_all()
+        with self._cv:
+            self._cv.wait_for(lambda: self._inflight == 0, timeout=30)
+            if self._inflight:
+                log.warning("shutdown: %s in-flight close(s) still running "
+                            "after the bounded wait; they finish on their "
+                            "own, counted by close_failure_count()",
+                            self._inflight)
 
     # -- connection invalidation (FINAL SQLITE CONNECTION INVALIDATION PASS) --
 
@@ -145,27 +200,41 @@ class ThreadLocalConnection:
         ``expected`` (the connection whose cleanup actually failed) is
         compared by identity: on mismatch the registry entry is left
         untouched — a failure on one connection must never retire another.
-        Idempotent: invalidating an already-retired connection is a no-op.
-        Close errors are logged, counted (:meth:`close_failure_count`) and
+        Idempotent: invalidating an already-retired connection is a no-op
+        (no second physical close, no history damage). Close errors are
+        logged with their stage, counted (:meth:`close_failure_count`) and
         never raised (they must not mask the original operation error).
 
-        HONEST CONTRACT — two distinct states:
+        HONEST CONTRACT — two distinct states, and the diagnostic history
+        NEVER holds a failed-close object:
 
         * State A (close succeeded): the object is out of the registry,
           the wrapper hands out a fresh connection next, and even stale
-          raw references fail loudly (``sqlite3.ProgrammingError``).
+          raw references fail loudly (``sqlite3.ProgrammingError``). A
+          closed object is harmless, so it MAY be kept in the bounded
+          ``_poisoned`` window for exact identity diagnosis.
         * State B (physical close FAILED): the object is STILL out of the
           registry for good and the wrapper never returns it again, but a
           reference held OUTSIDE the lifecycle may physically keep
           working — nothing can block it without a proxy layer this
-          architecture deliberately does not have. The failure is
-          diagnosable via :meth:`close_failure_count` and the logs.
-          Production stores keep no raw references (they all share the
-          one wrapper), so State B confines the risk to hypothetical
-          external holders only; this is documented, not papered over.
+          architecture deliberately does not have. The wrapper keeps ONLY
+          metadata (``_retirements``: token, thread, reason, close_ok) and
+          releases every object reference as soon as the close attempt is
+          over — a potentially open connection with unknown transaction
+          state is never retained for diagnostics. The failure is
+          diagnosable via :meth:`close_failure_count`, the retirement log
+          and the stage-tagged error logs. Production stores keep no raw
+          references (they all share the one wrapper), so State B confines
+          the risk to hypothetical external holders only.
+
+        SYNCHRONISATION: the physical close runs as an in-flight tracked
+        operation (``_inflight`` under the shared lock). A concurrent
+        :meth:`close` (shutdown) is the lifecycle barrier: it waits for
+        every invalidation started before or during the shutdown to finish
+        its physical close before returning.
         """
         tid = threading.get_ident()
-        with self._lock:
+        with self._cv:
             if self._closed:
                 return None  # shutdown: never resurrect, never re-create
             c = self._conns.get(tid)
@@ -174,41 +243,59 @@ class ThreadLocalConnection:
             if expected is not None and c is not expected:
                 return None
             del self._conns[tid]          # out of the lifecycle for good
-            self._poisoned.append((c, False))  # closed_ok filled below
+            self._retire_seq += 1
+            token = self._retire_seq
+            self._inflight += 1           # close() must wait for us
         log = logging.getLogger("app.core.db")
-        log.error("invalidating thread %s connection: %s", tid, reason)
+        log.error("invalidating thread %s connection (retirement #%s): %s",
+                  tid, token, reason)
         closed_ok = True
         try:
             c.close()
-        except Exception:
+        except Exception as exc:
             closed_ok = False
-            with self._lock:
+            with self._cv:
                 self._close_failures += 1
-            log.exception("closing the invalidated connection failed; it is "
-                          "out of the registry either way, but a reference "
-                          "held outside the lifecycle may still work")
-        with self._lock:
-            # refresh the history entry with the physical-close result
-            for i, (obj, _) in enumerate(self._poisoned):
-                if obj is c:
-                    self._poisoned[i] = (c, closed_ok)
-                    break
+            # NB: pre-formatted %r string, NOT the exception object and
+            # NOT exc_info — a retained log record holding either pins the
+            # traceback (frames -> every local the close path touched) for
+            # as long as ANY handler keeps the record. The record must
+            # carry only immutable strings.
+            log.error("[stage=invalidation] physical close of retired "
+                      "connection #%s FAILED: %r; it is out of the registry "
+                      "either way, but a reference held outside the "
+                      "lifecycle may still work", token, repr(exc))
+        with self._cv:
+            if closed_ok:
+                # a CLOSED object is harmless: bounded identity diagnosis
+                self._poisoned.append(c)
+            # metadata-only record in BOTH states — failed-close objects
+            # are never retained by the wrapper
+            self._retirements.append((token, tid, reason, closed_ok))
+            self._inflight -= 1
+            self._cv.notify_all()
         return c
 
     def is_poisoned(self, conn) -> bool:
-        """True if ``conn`` was retired via :meth:`invalidate_current`
-        within the bounded diagnostic window (the last ``_POISON_HISTORY``
-        retirements). This is a DIAGNOSTIC journal, not the protection
-        mechanism: the actual guarantee is the registry removal (and the
-        physical close in State A). Older evicted entries return False by
-        design; a held object's identity can never alias a new connection.
+        """True if ``conn`` was retired via :meth:`invalidate_current` AND
+        physically closed (State A) within the bounded diagnostic window
+        (the last ``_POISON_HISTORY`` State-A retentions).
+
+        This is a DIAGNOSTIC journal, not the protection mechanism: the
+        actual guarantee is the registry removal (plus the physical close
+        in State A). State-B objects (failed close) are deliberately NOT
+        retained — they are not reported here; their retirement is visible
+        in the ``_retirements`` metadata log and ``close_failure_count()``.
+        Evicted entries return False by design; a held object's identity
+        can never alias a new connection.
         """
         with self._lock:
-            return any(p[0] is conn for p in self._poisoned)
+            return any(p is conn for p in self._poisoned)
 
     def close_failure_count(self) -> int:
-        """How many physical closes failed during invalidation (State B
-        diagnostics). Never part of the protection mechanism itself."""
+        """How many physical closes failed across the WHOLE wrapper
+        lifecycle — invalidations AND shutdowns (single unified counter).
+        Diagnostics only; never part of the protection mechanism."""
         with self._lock:
             return self._close_failures
 
