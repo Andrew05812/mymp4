@@ -1,7 +1,7 @@
 # Release report — MYMP4 3.15.0 (ветка feat/product-completion, НЕ развёрнута)
 
-Дата: 16.12.2026, актуализировано 18.12.2026 (FINAL SQLITE RETIREMENT &
-SHUTDOWN RACE CLOSURE pass).
+Дата: 16.12.2026, актуализировано 18.12.2026 (FINAL ATOMICOP LOGGING &
+THREAD-LOCAL TEST CORRECTION pass).
 Prod: 3.14.3 @16e2579 (неизменён, деплоя 3.15.0 нет). Версия ветки 3.15.0
 (schema v16). Деплой — только после явного одобрения владельца.
 
@@ -14,10 +14,25 @@ INTEGRITY PASS; `19132e2`…`3a62c92` — FINAL CORRECTNESS FIXES pass;
 `3792278` — FINAL TRANSACTION OWNERSHIP pass;
 `d8b5e54` — FINAL SQLITE CONNECTION INVALIDATION pass;
 `afe71c0`…`4752ed4` — FINAL CONNECTION INVALIDATION HARDENING pass;
-**`91a3a09` — FINAL SQLITE RETIREMENT & SHUTDOWN RACE CLOSURE PASS
-(этот отчёт)**:
+`91a3a09`…`82868a7` — FINAL SQLITE RETIREMENT & SHUTDOWN RACE CLOSURE
+pass;
+**`2aed3ed` — FINAL ATOMICOP LOGGING & THREAD-LOCAL TEST CORRECTION
+PASS (этот отчёт)**:
 
-- `91a3a09` — **RETIREMENT & SHUTDOWN RACE closure** (два замечания аудита,
+- `2aed3ed` — **ATOMICOP LOGGING & thread-local test correction** (три
+  замечания независимой проверки Pass M): (1) все три небезопасных
+  logging-пути `tx.py` переведены на предформатированные строки (ни
+  exception-объектов, ни exc_info в LogRecord — удерживающий handler
+  больше не пинит traceback-кадры), доказано собственным retention-
+  handler-тестом ×2; (2) S5/S7 перестроены: каждое физическое
+  соединение создаётся своим потоком (`worker_raw is not main_raw`),
+  соединение основного потока больше не живёт в registry воркера;
+  (3) барьер S5/S7 доказывается против ФИЗИЧЕСКОГО close и точки
+  входа в `wait_for` (test-only обёртка), а не против гонящего
+  append после lifecycle. Тесты 845 → 847. Детали: test-evidence.md.
+
+Предыдущий pass `91a3a09` — **RETIREMENT & SHUTDOWN RACE closure**
+(два замечания аудита,
   оба воспроизведены до правки): (1) failed-close объекты больше НЕ
   удерживаются нигде — `_poisoned` хранит только State-A (успешно
   закрытые), State-B живёт метаданными `(token, tid, reason, close_ok)`
@@ -128,12 +143,12 @@ FR-03 ноль тихих потерь; FR-04 кадры; FR-05 caption-лими
 полный предпросмотр; FR-10 пароль/lockout; FR-11 readable_accounts;
 v16 `posts.meta_json` + recover_album + visual cards.
 
-## Проверки (HEAD кода `91a3a09`)
+## Проверки (HEAD кода `2aed3ed`)
 
-- pytest Windows: **845 collected, EXIT=0** (843 pass + 2 skip POSIX-only:
+- pytest Windows: **847 collected, EXIT=0** (845 pass + 2 skip POSIX-only:
   `test_startup_shutdown.py:244`, `test_telegram_resilience_20261212.py:180`).
-  Прирост к 836: +9 (D6–D9, S5–S9).
-- pytest Docker/Linux: EXIT=0, все точки зелёные (845).
+  Прирост к 836: +9 (D6–D9, S5–S9) +2 (LogRecord retention).
+- pytest Docker/Linux: EXIT=0, все точки зелёные (847).
 - node: ui-logic 23/23, ui-ops 23/23, ui-posts 9/9 — все три файла
   исполняются и локально, и в CI.
 - ruff `app/ app.py`: All checks passed.
@@ -163,6 +178,8 @@ v16 `posts.meta_json` + recover_album + visual cards.
 | Repro P1/P2 (retention + гонка) ДО правки | до `91a3a09` | Windows | оба дефекта подтверждены | временные скрипты |
 | Целевой invalidation+ownership, полный pytest 845, node ×3, ruff, E2E 28/28 + 41/41 | `91a3a09` | Windows + Docker Linux | EXIT=0 везде | qa-artifacts/race4.txt, full_race_win.txt, e2e_*_race.txt |
 | CI (backend + frontend + browser-e2e) | `91a3a09` | GitHub Actions | **GREEN, run 50289749694, 3/3**; ruff «All checks passed!», E2E ok | qa-artifacts/ci_91a3a09.log |
+| Logging-retention ×2 + новые S5/S7, полный pytest 847, node ×3, ruff, E2E 28/28 + 41/41 | `2aed3ed` | Windows + Docker Linux | EXIT=0 везде | qa-artifacts/logtest5.txt, txfix_full_win.txt, e2e_*_txfix.txt |
+| CI (backend + frontend + browser-e2e) | `2aed3ed` | GitHub Actions | **GREEN, run 50302485389, 3/3**; ruff «All checks passed!», pytest [100%], FR ok=true `violations=[]`, REL ok=true | qa-artifacts/ci_2aed3ed.log |
 
 Первый запуск run 50045162888 упал ТОЛЬКО на инфраструктуре раннера
 (`packages.microsoft.com` 403 при apt-обновлении внутри `playwright
@@ -174,16 +191,16 @@ v16 `posts.meta_json` + recover_album + visual cards.
 
 | Трек | Статус |
 |---|---|
-| IMPLEMENTATION | DONE (retirement & shutdown race закрыт в этом pass: history без failed-close retention, close() — lifecycle-барьер, лог-записи без exception-удержания) |
-| AUTOMATED_TESTS | DONE (845 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
+| IMPLEMENTATION | DONE (AtomicOp logging-контракт + thread-local изоляция и race-free барьерные assertions в этом pass) |
+| AUTOMATED_TESTS | DONE (847 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
 | E2E_ACCEPTANCE | PASS (fixture-браузер: 28/28 + 41/41, оба набора в CI) / NOT_TESTED (prod, real TG, Android) |
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
-| CI | **GREEN run 50289749694 на коде `91a3a09`** (3/3; ruff «All checks passed!», E2E ok=true, `violations=[]`). Предыдущие: 50252756503 GREEN `4752ed4`, 50251607106 GREEN `afe71c0`, 50224199506 GREEN `75a644b`, 50223268909 GREEN `d8b5e54` |
+| CI | **GREEN run 50302485389 на коде `2aed3ed`** (3/3; ruff «All checks passed!», pytest [100%], FR ok=true `violations=[]`, REL ok=true). Предыдущие: 50291341221 GREEN `82868a7`, 50289749694 GREEN `91a3a09`, 50252756503 GREEN `4752ed4`, 50251607106 GREEN `afe71c0` |
 
-ША-разделение (без ложных циклических ссылок): реализация закрытия гонки
-проверена на `91a3a09`; CI run 50289749694 подтверждает именно `91a3a09`;
+ША-разделение (без ложных циклических ссылок): реализация этого pass
+проверена на `2aed3ed`; CI run 50302485389 подтверждает именно `2aed3ed`;
 документационный коммит этого pass следует ЗА run-ом и подтверждается
 отдельным CI-прогоном на новом HEAD (см. test-evidence.md).
 

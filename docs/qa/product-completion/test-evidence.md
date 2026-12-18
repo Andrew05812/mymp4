@@ -438,3 +438,98 @@ RuntimeError.
 Документационный коммит этого прохода идёт ПОСЛЕ CI-прогона на `91a3a09`;
 его собственный CI на новом HEAD фиксируется в описании PR #2 (без ложных
 циклических ссылок).
+
+## FINAL ATOMICOP LOGGING & THREAD-LOCAL TEST CORRECTION (18.12.2026, код `2aed3ed`)
+
+Три замечания независимой проверки Pass M (Pass N).
+
+### 1. Logging-контракт `AtomicOp` (`app/core/tx.py`)
+
+Полный аудит logging-вызовов файла нашёл ТРИ небезопасных пути
+(в отличие от уже исправленного `db.py`):
+
+| Было | Стало |
+|---|---|
+| `_LOG.error("AtomicOp %s: %s: %r", name, what, cleanup_exc)` — объект исключения в `record.args` | `_LOG.error("AtomicOp %s: %s: %s", name, what, repr(cleanup_exc))` — только строка |
+| `_LOG.exception("connection invalidation itself failed")` — неявный `exc_info` | `_LOG.error("[stage=invalidation] connection invalidation itself failed: %s", repr(inv_exc))` |
+| `_LOG.debug("could not attach cleanup diagnostics", exc_info=True)` | `_LOG.debug("could not attach cleanup diagnostics to the operation error: %s", repr(diag_exc))`; ветка больше не `pragma: no cover` — она теперь покрыта тестом |
+
+Диагностика не потеряна: все причины видны в тексте записей; исходная
+ошибка AtomicOp и `tgv_savepoint_cleanup_error` не изменились.
+Автоматический поиск по `tx.py`: `logger.exception` — 0,
+`exc_info=` — 0, передача exception-объектов в аргументы logger — 0
+(остались только `repr()`-строки). Проверка `db.py`: Pass M не
+регрессировал (`repr(exc)` на месте, `exc_info` нигде).
+
+**LogRecord retention-тесты** (новые, +2; собственный удерживающий
+`RetainingHandler`, не caplog): для КАЖДОЙ сохранённой записи —
+`record.exc_info is None`, в `record.args` нет `BaseException` и нет
+`types.TracebackType`; при этом текст содержит причину cleanup,
+факт сбоя инвалидации и её repr. Сценарий 1: оригинальная ошибка +
+провальный cleanup + падающая `invalidate_current()` (instance-
+override через `object.__setattr__` — `ThreadLocalConnection.__setattr__`
+перенаправляет неизвестные атрибуты на соединение, обычное присваивание
+не «прилипает»). Сценарий 2: ветка сбоя attaches-diagnostics
+детерминированно через тип-исключение с property без setter (обнаружение:
+`__slots__ = ()` НЕ блокирует присваивание атрибутов BaseException-
+экземплярам — проверено на CPython 3.12). Уровень логгера в тестах
+выставляется явно (`setLevel(DEBUG)`) — иначе DEBUG-запись не
+создаётся до handler'а.
+
+### 2. Thread-local изоляция S5/S7 (исправлено)
+
+Старые S5/S7 брали raw-соединение ОСНОВНОГО потока и регистрировали
+его обёртку в registry WORKER-потока: один физический
+`sqlite3.Connection` с двумя lifecycle-записями — доказательство гонки
+некорректно и допускало двойное закрытие одного объекта. Теперь:
+worker сам вызывает `tl._conn()` и получает СОБСТВЕННОЕ raw-
+соединение (явная проверка `worker_raw is not main_raw`), обёртывает
+его delegate'ом, регистрирует только в своей registry-записи и
+инвалидирует там; соединение основного потока через потоки не
+пересыпается; каждый объект живёт только в записи своего владельца.
+В S5 дополнительно доказано: запись удалена из registry ДО physical
+close (флаг, снятый внутри close() в потоке worker'а), после barrier
+worker raw физически закрыт (устаревшая ссылка → `ProgrammingError`),
+после shutdown новый соединение не создаётся.
+
+### 3. Гонка в assertions S5/S7 (исправлено)
+
+Старое доказательство порядка опиралось на append в список ПОСЛЕ
+возврата `invalidate_current()`, но `_inflight` уменьшается и
+Condition уведомляются ВНУТРИ lifecycle — раньше этого append. Тест
+мог бы увидеть обратный порядок при исправном барьере. Новое
+доказательство — против ФИЗИЧЕСКОГО close и точки ожидания:
+- Events внутри `close()`: `close_started` / `close_finished` / гейт;
+- test-only обёртка `tl._cv.wait_for` ТОГО ЖЕ экземпляра (без
+  production-hook): фиксирует вход shutdown в `wait_for()` и
+  записывает, что physical close уже ЗАВЕРШЁН в момент возврата wait;
+- пока гейт закрыт: shutdown достиг wait_for, не вернулся,
+  `close_finished` не выставлен; после открытия гейта: barrier
+  пропускает.
+`sleep()` — только как защита от зависания не используется как
+синхронизация; `is_alive()` проверяется ПОСЛЕ подтверждения входа в
+wait_for.
+
+### Результаты
+
+| Проверка | SHA | Платформа | Результат | Артефакт |
+|---|---|---|---|---|
+| LogRecord retention ×2 + новые S5/S7 + весь файл invalidation (38) + ownership (15) | `2aed3ed` | Windows | EXIT=0, все зелёные | qa-artifacts/logtest5.txt |
+| Полный `pytest tests/ --ignore=tests/e2e -q` | `2aed3ed` | Windows | **847 collected, EXIT=0** | qa-artifacts/txfix_full_win.txt |
+| Полный pytest | `2aed3ed` | Docker Linux | [100%], EXIT=0 (847) | — |
+| `node --test` ×3 файла | `2aed3ed` | node | 23/23, 23/23, 9/9, fail 0 | qa-artifacts/n1–n3.txt |
+| `ruff check app/ app.py` | `2aed3ed` | ruff | All checks passed | — |
+| `e2e_fr_completion.py --port 8915` | `2aed3ed` | Chromium fixture | **ok=true, 28/28, violations=[], C7 60/60/60/60** | qa-artifacts/e2e_fr_txfix.txt |
+| `e2e_3141_reliability.py --port 8916` | `2aed3ed` | Chromium fixture | **ok=true, 41/41, failed=[]** | qa-artifacts/e2e_3141_txfix.txt |
+| CI (backend + frontend + browser-e2e) | `2aed3ed` | GitHub Actions | **GREEN run 50302485389, 3/3**; ruff «All checks passed!», pytest [100%], FR ok=true `violations=[]`, REL ok=true, node fail 0 ×3 | qa-artifacts/ci_2aed3ed.log |
+
+Прирост тестов: 845 → **847** (+2 LogRecord retention).
+Одно замечание честности: в одном комбинированном прогоне существующий
+S4 (`test_s4_concurrent_conn_and_close`) однажды упал с `MemoryError`
+(разовое давление памяти среды: изолированно 3/3 EXIT=0, комбинированный
+повторный прогон 51/51 EXIT=0, полный прогон 847 EXIT=0) — не дефект
+кода, зафиксировано как наблюдение.
+
+Документационный коммит этого прохода идёт ПОСЛЕ CI-прогона на `2aed3ed`;
+его собственный CI на новом HEAD фиксируется в описании PR #2 (без ложных
+циклических ссылок).
