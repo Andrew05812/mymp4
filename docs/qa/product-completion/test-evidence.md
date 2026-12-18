@@ -228,3 +228,63 @@ cleanup savepoint'а поднимает chained RuntimeError и ГЛОБАЛЬН
 
 Документационный коммит этого прохода идёт ПОСЛЕ CI-прогона на `3792278`;
 его собственный CI на новом HEAD фиксируется в описании PR #2.
+
+## FINAL SQLITE CONNECTION INVALIDATION PASS (18.12.2026, код `d8b5e54`)
+
+Дефект (воспроизведён ДО правки реальным ThreadLocalConnection):
+предыдущий pass лишь ОБЪЯВЛЯЛ «connection must not be reused» в тексте
+RuntimeError — registry продолжал отдавать тот же объект (S2: «registry
+still holds broken conn: True», следующий запрос УСПЕШНО работал).
+Отдельный непокрытый дефект (S3): сбой RELEASE на УСПЕШНОМ пути уходил
+из `with` сырым OperationalError — без диагностики, savepoint оставался
+открытым, состояние commit неизвестно, соединение незаметно продолжало
+обслуживать запросы.
+
+Исправление: `ThreadLocalConnection.current_connection()` /
+`invalidate_current(reason, expected=)` / `is_poisoned()`; `AtomicOp`
+перевёл все шесть комбинаций (успех/ошибка × ROLLBACK TO/RELEASE) на
+реальную инвалидацию: объект удалён из registry НАВСЕГДА, записан в
+`_poisoned`, закрыт — даже устаревшие прямые ссылки падают громко
+(`sqlite3.ProgrammingError`). Исходное исключение НИКОГДА не заменяется:
+диагностика — атрибут `tgv_savepoint_cleanup_error` + `__notes__` +
+лог причины. После сбоя ROLLBACK TO RELEASE намеренно НЕ выполняется
+(release после провалившегося rollback мог бы закоммитить частичный
+мусор). Закрытие отбрасывает незакоммиченное состояние — документированная
+осознанная жертва: после сбоя cleanup состояние неизвестно, и утверждать
+«чужая транзакция выжила» было бы ложью (это НЕ запрещённый global-rollback
+fallback: healthy-соединение не трогается, чужие потоки не затрагиваются).
+
+| Проверка | SHA | Платформа | Результат | Артефакт |
+|---|---|---|---|---|
+| Repro дефектов S1–S4 (до правки) | `f092615` | Windows | S2: registry держал битый коннект; S3: сырой сбой RELEASE, savepoint открыт, коннект снова в строю | — |
+| `test_connection_invalidation.py` I1–I7 + fault injection (классы OperationalError/InterfaceError/synthetic; сбой close) | `d8b5e54` | Windows | 14/14 EXIT=0 | qa-artifacts/inval4.txt |
+| `test_transaction_ownership.py` A–K2 (тест I переписан: оригинал не заменяется) | `d8b5e54` | Windows | 14/14 EXIT=0 | — |
+| Полный `pytest tests/ --ignore=tests/e2e -q` | `d8b5e54` | Windows | **824 collected, EXIT=0** | qa-artifacts/inval_full.txt |
+| Полный pytest | `d8b5e54` | Docker Linux | EXIT=0 | qa-artifacts/inval_linux.txt |
+| `node --test` ×3 файла | `d8b5e54` | node 22 | 23/23, 23/23, 9/9 | — |
+| `ruff check app/ app.py` | `d8b5e54` | ruff | All checks passed | — |
+| `e2e_fr_completion.py --port 8943` | `d8b5e54` | Chromium fixture | **28/28 ok=true** (`violations=[]`) | qa-artifacts/e2e_inval.log |
+| `e2e_3141_reliability.py --port 8944` | `d8b5e54` | Chromium fixture | **41/41 ok=true** | qa-artifacts/e2e_inval_rel.log |
+| CI (backend + frontend ×3 + browser-e2e) | `d8b5e54` | GitHub Actions | **GREEN run 50223268909, 3/3 с первого attempt**; логи: ruff «All checks passed!», pytest [100%], node 23+23+9, FR ok=true, REL ok=true, `violations=[]` | qa-artifacts/ci_d8b5e54.log |
+
+Прирост тестов: 810 → **824** (+14 invalidation: I1 rollback-failure,
+I2 release-cleanup-failure, I3 success-path release-failure, I4 stale
+references, I5 два потока, I6 нормальный cleanup, I7 повторная
+инвалидация, + 2×3 параметризованных класса исключений, + close-failure).
+
+Ключевые реальные доказательства (не spy-счётчики): registry-членство,
+identity нового соединения после инвалидации, `sqlite3.ProgrammingError`
+на устаревшей прямой ссылке (соединение ДЕЙСТВИТЕЛЬНО закрыто), видимость
+данных через НЕЗАВИСИМОЕ второе соединение (BASE долговечен,
+UNCOMMITTED/OP/CALLER отброшены и это заявлено честно), живой второй
+поток во время инвалидации первого, настоящий `PostStore` на wrapper'e
+продолжает работать после инвалидации (I4).
+
+Аудит call sites (Этап G): все Store хранят ЕДИНЫЙ wrapper `db_conn`
+(app.py:103), raw-соединений в полях Store нет ни одного — ни один store
+не может продолжить работу на инвалидированном объекте; следующий запрос
+через wrapper всегда получает новый. `capture_single()` не менялся
+(known-limitations #19).
+
+Документационный коммит этого прохода идёт ПОСЛЕ CI-прогона на `d8b5e54`;
+его собственный CI на новом HEAD фиксируется в описании PR #2.

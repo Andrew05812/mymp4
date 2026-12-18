@@ -1,7 +1,7 @@
 # Release report — MYMP4 3.15.0 (ветка feat/product-completion, НЕ развёрнута)
 
-Дата: 16.12.2026, актуализировано 17.12.2026 (FINAL TRANSACTION OWNERSHIP
-pass).
+Дата: 16.12.2026, актуализировано 18.12.2026 (FINAL SQLITE CONNECTION
+INVALIDATION pass).
 Prod: 3.14.3 @16e2579 (неизменён, деплоя 3.15.0 нет). Версия ветки 3.15.0
 (schema v16). Деплой — только после явного одобрения владельца.
 
@@ -11,7 +11,37 @@ Prod: 3.14.3 @16e2579 (неизменён, деплоя 3.15.0 нет). Верс
 `46bcd03`…`0c3eaee` — correctness pass; `f4140b0`…`3657c39` — FINAL DATA
 INTEGRITY PASS; `19132e2`…`3a62c92` — FINAL CORRECTNESS FIXES pass;
 `b82e817`…`3757a0f` — FINAL BLOCKER CLOSURE pass;
-**`3792278` — FINAL TRANSACTION OWNERSHIP PASS (этот отчёт)**:
+`3792278` — FINAL TRANSACTION OWNERSHIP pass;
+**`d8b5e54` — FINAL SQLITE CONNECTION INVALIDATION PASS (этот отчёт)**:
+
+- `d8b5e54` — **P0 инвалидация соединения**: предыдущий pass лишь
+  ОБЪЯВЛЯЛ «connection must not be reused» в тексте ошибки, но registry
+  ThreadLocalConnection продолжал выдавать тот же объект (воспроизведено:
+  после проваленного ROLLBACK TO registry-запись выжила, следующий запрос
+  успешно работал на ней). Отдельный непокрытый дефект: сбой RELEASE на
+  УСПЕШНОМ пути уходил из `with` сырой ошибкой — savepoint открыт,
+  состояние commit неизвестно, соединение незаметно продолжало работать.
+  Решение: `invalidate_current(reason, expected=)` — объект удалён из
+  registry НАВСЕГДА, записан в `_poisoned`, причина залогирована,
+  соединение ЗАКРЫТО (единственная жёсткая гарантия: устаревшие прямые
+  ссылки падают `sqlite3.ProgrammingError`). Все шесть комбинаций
+  AtomicOp: ошибка+чистый cleanup → оригинал, коннект пригоден; ошибка+
+  сбой cleanup → оригинал с диагностикой `tgv_savepoint_cleanup_error` +
+  `__notes__` (никогда не заменяется), RELEASE после проваленного
+  rollback НЕattempt'ится (мог бы закоммитить частичный мусор),
+  инвалидация; успех+сбой RELEASE → RuntimeError «cannot be confirmed»
+  (ложных заявлений о долговечности/rollback нет), инвалидация. Закрытие
+  отбрасывает незакоммиченное состояние — dokumentированная осознанная
+  жертва (после сбоя cleanup состояние неизвестно); это НЕ global-rollback
+  fallback. Identity-проверка `expected=`: сбой на одном соединении никогда
+  не инвалидирует другое; идемпотентно; ошибка close логируется и не
+  скрывает оригинал; другие потоки не затрагиваются. Тесты I1–I7 +
+  fault injection (Op/Interface/synthetic/close-failure): 14 новых,
+  реальный lifecycle, независимое второе соединение, устаревшие ссылки,
+  два потока, настоящий PostStore. Аудит: все Store хранят единый wrapper
+  (app.py:103), raw-ссылок нет — инвалидация покрывает все store'ы.
+
+Ранее (без изменений в этом pass): TRANSACTION OWNERSHIP — `3792278`:
 
 - `3792278` — **P0 владение транзакциями**: независимая проверка
   SAVEPOINT-прохода нашла и воспроизвела два нарушения: (1) `capture_album()`
@@ -64,13 +94,12 @@ FR-03 ноль тихих потерь; FR-04 кадры; FR-05 caption-лими
 полный предпросмотр; FR-10 пароль/lockout; FR-11 readable_accounts;
 v16 `posts.meta_json` + recover_album + visual cards.
 
-## Проверки (HEAD кода `3792278`; между `3757a0f` и `3792278` — только код
-и тесты этого прохода)
+## Проверки (HEAD кода `d8b5e54`)
 
-- pytest Windows: **810 collected, EXIT=0** (808 pass + 2 skip POSIX-only:
+- pytest Windows: **824 collected, EXIT=0** (822 pass + 2 skip POSIX-only:
   `test_startup_shutdown.py:244`, `test_telegram_resilience_20261212.py:180`).
-  Прирост к 796: +14 transaction ownership (A–K2).
-- pytest Docker/Linux: EXIT=0, все точки зелёные (810).
+  Прирост к 810: +14 connection invalidation (I1–I7 + fault injection).
+- pytest Docker/Linux: EXIT=0, все точки зелёные (824).
 - node: ui-logic 23/23, ui-ops 23/23, ui-posts 9/9 — все три файла
   исполняются и локально, и в CI.
 - ruff `app/ app.py`: All checks passed.
@@ -107,16 +136,16 @@ v16 `posts.meta_json` + recover_album + visual cards.
 
 | Трек | Статус |
 |---|---|
-| IMPLEMENTATION | DONE (P0 transaction ownership закрыт в этом pass: AtomicOp, ноль глобальных commit/rollback в операциях) |
-| AUTOMATED_TESTS | DONE (810 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
+| IMPLEMENTATION | DONE (P0 connection invalidation закрыт в этом pass: реальная инвалидация registry + полная таблица семантики AtomicOp) |
+| AUTOMATED_TESTS | DONE (824 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
 | E2E_ACCEPTANCE | PASS (fixture-браузер: 28/28 + 41/41, оба набора в CI) / NOT_TESTED (prod, real TG, Android) |
 | REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
 | ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
 | PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
-| CI | **GREEN run 50137406585 на коде `3792278`** (с первого attempt; логи просмотрены: ruff clean, pytest [100%] без F, node 23+23+9, FR E2E ok=true 28 проверок с C7 witnesses 60/60/60 `violations=[]`, REL E2E ok=true 41/41). Предыдущие: 50049802334 GREEN `3757a0f`, 50045162888 GREEN `37ae1cb` (первый attempt — только infra-flake раннера, rerun зелёный), 50019553900 GREEN `3a62c92`, 50016276838 GREEN `f874d7b` |
+| CI | **GREEN run 50223268909 на коде `d8b5e54`** (3/3 с первого attempt; логи: ruff clean, pytest [100%], node 23+23+9, FR E2E ok=true 28/28 `violations=[]`, REL E2E ok=true 41/41). Предыдущие: 50138551154 GREEN `f092615`, 50137406585 GREEN `3792278`, 50049802334 GREEN `3757a0f`, 50045162888 GREEN `37ae1cb` |
 
-ША-разделение (без ложных циклических ссылок): реализация ownership
-проверена на `3792278`; CI run 50137406585 подтверждает именно `3792278`;
+ША-разделение (без ложных циклических ссылок): реализация invalidation
+проверена на `d8b5e54`; CI run 50223268909 подтверждает именно `d8b5e54`;
 документационный коммит этого pass следует ЗА run-ом и подтверждается
 отдельным CI-прогоном на новом HEAD (см. test-evidence.md).
 
