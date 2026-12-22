@@ -310,8 +310,10 @@ function tgvQueueRow(t) {
     '<span class="qid">#' + tgvEsc(t.id) + '</span>' +
     '<span class="pill ' + tgvQueueTone(status) + '" title="' + tgvEsc(status) + '">' +
     tgvEsc(tgvQueueLabel(status)) + '</span></div>' +
-    '<div class="qsub"><a href="#" class="qtopic" data-gosrc="' + tgvEsc(t.source_id) +
-    '" title="Открыть посты источника">источник ' + tgvEsc(t.source_id) + '</a>' +
+    '<div class="qsub">' + (t.source_id != null
+      ? '<a href="#" class="qtopic" data-gosrc="' + tgvEsc(t.source_id) +
+        '" title="Открыть посты источника">источник ' + tgvEsc(t.source_id) + '</a>'
+      : '<span>источник неизвестен</span>') +
     ' · сообщение ' + tgvEsc(t.tg_msg_id) +
     ' · попыток ' + tgvEsc(tries) + topic + '</div>' + err +
     ((act + nav) ? '<div class="qact">' + nav + act + '</div>' : '') +
@@ -1469,7 +1471,9 @@ document.addEventListener('click', function (ev) {
   }
   if ((t = ev.target.closest('[data-topics-del]'))) {
     var did = parseInt(t.dataset.topicsDel, 10);
-    tgvConfirm('Удалить топик? История (посты, отправка) НЕ затрагивается.', 'Удалить топик').then(function (ok) {
+    tgvConfirm('Удалить топик? История (посты, отправка) НЕ затрагивается. '
+      + 'Если в очереди есть активные задачи, которых маршрутизирует этот топик, '
+      + 'удаление будет заблокировано (409) до их завершения или отмены.', 'Удалить топик').then(function (ok) {
       if (!ok) return;
       api('/api/topics/' + did, 'DELETE').then(function () { tgvToast('Топик удалён'); tgvLoad('topics'); })
         .catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });

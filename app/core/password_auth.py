@@ -219,6 +219,22 @@ class Access:
         except (ValueError, TypeError):
             return ACCESS_DAYS
 
+    def set_access_days(self, days: int) -> dict:
+        """Set how long a granted access lasts (owner action).
+
+        Validated 1..365 days; invalid values raise ValueError and never
+        touch the stored setting. Applies to NEW grants and renewals —
+        already-issued grants keep their own expiry (honest, no retroactive
+        extension or truncation)."""
+        if not isinstance(days, int) or days < 1 or days > 365:
+            raise ValueError("access_days must be an integer 1..365")
+        self.conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("auth.access_days", str(days)))
+        self.conn.commit()
+        return {"ok": True, "access_days": days}
+
     # status
     def is_access_granted(self, user_id: int, *, now: float | None = None) -> bool:
         now = now if now is not None else time.time()

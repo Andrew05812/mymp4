@@ -959,10 +959,48 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     @locked
     @app.delete("/api/topics/{topic_id}", dependencies=[Depends(auth_dep)])
     def delete_topic(topic_id: int):
-        if not database.delete_topic(topic_id):
+        # 3.15.1 backlog: deleting a topic while ACTIVE queue tasks are still
+        # routed by it would silently change their destination mid-flight.
+        # Refuse honestly with the count; terminal/cancelled tasks and tasks
+        # outside the topic's scope never block.
+        t = database.get_topic(topic_id)
+        if t is None:
             raise HTTPException(status_code=404, detail="topic not found")
+        active = _count_active_tasks_for_topic(topic_id)
+        if active > 0:
+            raise HTTPException(
+                status_code=409,
+                detail=(f"Топик используют {active} активных задач(и) в очереди. "
+                        "Дождитесь их завершения или отмените задачи в очереди, "
+                        "затем удалите топик."))
+        database.delete_topic(topic_id)
         database.audit("topics.delete", target=str(topic_id))
         return {"ok": True}
+
+    def _count_active_tasks_for_topic(topic_id: int) -> int:
+        """ACTIVE (pending/processing/sending/retry_wait) queue tasks that the
+        given topic would route. Reuses the EXACT scope matcher of the send
+        path (topics.topic_matches_scope), so the guard can never claim a task
+        the router would not accept."""
+        from app.core import topics as _topics_mod
+        topic = database.get_topic(topic_id)   # already a Topic object
+        if topic is None:
+            return 0
+        rows = database.conn.execute(
+            "SELECT source_id FROM queue WHERE deleted_at IS NULL "
+            "AND status IN ('pending','processing','sending','retry_wait')"
+        ).fetchall()
+        n = 0
+        for r in rows:
+            sid = r["source_id"]
+            try:
+                cat = database.assignment_for(int(sid)) if sid is not None else None
+            except Exception:
+                cat = None
+            matches, _reason = _topics_mod.topic_matches_scope(topic, sid, cat)
+            if matches:
+                n += 1
+        return n
 
     class TopicPreviewIn(BaseModel):
         post_id: int | None = None
@@ -1458,6 +1496,29 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                            detail="bootstrap" if not was_configured else "reset")
             return {"ok": True, "password_configured": True,
                     "initialized": not was_configured}
+
+        class AuthAccessDaysIn(BaseModel):
+            days: int
+
+        @app.post("/api/auth/access-days")
+        @locked
+        def auth_access_days(r: AuthAccessDaysIn = Body(...),
+                             x_init_data: str = Header(default="",
+                                                       alias="X-Init-Data")):
+            """Owner-only: set the access grant duration (1..365 days).
+
+            Applies to new grants and renewals; already-issued grants keep
+            their own expiry. Previously the Mini App DISPLAYED the value but
+            the API could not change it (backlog item)."""
+            _require_owner(x_init_data)
+            try:
+                access.set_access_days(r.days)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail="срок доступа: целое число от 1 до 365 дней")
+            database.audit("auth.access-days", target=str(r.days))
+            return {"ok": True, "access_days": r.days}
 
         class AuthRevokeIn(BaseModel):
             user_id: int

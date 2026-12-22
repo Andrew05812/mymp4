@@ -438,3 +438,14 @@ test('rules save: an entered 0 survives, cleared fields send explicit null', asy
   assert.equal(sent.body.min_size, null);
   assert.equal(sent.body.allow_link, 'auto');
 });
+
+test('queue render: a null source_id renders an honest label, no dead link', () => {
+  const q = JSON.parse(JSON.stringify(QUEUE));
+  q.items = [{ id: 9, source_id: null, tg_msg_id: 42, status: 'pending',
+               attempts: 0, last_error: null }];
+  u.tgvRenderQueue(q);
+  const html = els['ops-queue'].innerHTML;
+  assert.match(html, /источник неизвестен/);
+  assert.doesNotMatch(html, /data-gosrc=""/);   // no misleading dead link
+  assert.doesNotMatch(html, /источник null/);
+});

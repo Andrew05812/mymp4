@@ -150,38 +150,52 @@
   // 617 MB). data-thumb="1" elements fetch the compact /thumb endpoint
   // instead. Own bounded cache; per-request timeout + abort; 410 marks the
   // source as deleted; any failure just keeps the card icon (never fatal).
-  var _thumbCache = new Map();  // "post:pos" -> { url, ok, settled, gone }
+  var _thumbCache = new Map();  // "post:pos" -> { url, ok, settled, gone, imgs[] }
   var _THUMB_MAX = 300;
   var _THUMB_TIMEOUT_MS = 15000;
   function thumbUrl(postId, pos) {
     return '/api/posts/' + encodeURIComponent(postId) + '/thumb?pos=' + (pos || 1);
   }
+  // Paint EVERY element bound to this cache entry. Before 3.15.1 only the
+  // FIRST caller's imgEl was captured, so a second simultaneously rendered
+  // card (source modal + «Все посты» tab) stayed an icon until the DOM was
+  // rebuilt — the same multi-element pattern _mediaCache already uses.
+  function _paintThumb(e) {
+    for (var i = 0; i < e.imgs.length; i++) {
+      var img = e.imgs[i];
+      if (e.ok) {
+        img.src = e.url; img.style.display = 'block';
+        var ph = img.parentElement && img.parentElement.querySelector('.ph');
+        if (ph) ph.style.display = 'none';
+      } else {
+        _showMediaIcon(img, e.gone);
+      }
+    }
+  }
   function loadThumb(postId, pos, imgEl) {
     var key = postId + ':' + (pos || 1);
     var e = _thumbCache.get(key);
-    if (e) {
-      if (e.settled) { if (e.ok) { imgEl.src = e.url; imgEl.style.display = 'block'; } else { _showMediaIcon(imgEl, e.gone); } }
-      return;
+    if (!e) {
+      e = { url: null, ok: false, settled: false, gone: false, imgs: [] };
+      _thumbCache.set(key, e);
+      _trimThumbCache();
+      _abortableFetch(thumbUrl(postId, pos), _THUMB_TIMEOUT_MS)
+        .then(function (r) {
+          if (!r.ok) { var err = new Error('http ' + r.status); err.status = r.status; throw err; }
+          return r.blob();
+        })
+        .then(function (b) {
+          e.url = URL.createObjectURL(b); e.ok = true; e.settled = true;
+          _paintThumb(e);
+        })
+        .catch(function (err) {
+          e.settled = true;
+          e.gone = !!(err && err.status === 410);
+          _paintThumb(e);
+        });
     }
-    e = { url: null, ok: false, settled: false, gone: false };
-    _thumbCache.set(key, e);
-    _trimThumbCache();
-    _abortableFetch(thumbUrl(postId, pos), _THUMB_TIMEOUT_MS)
-      .then(function (r) {
-        if (!r.ok) { var err = new Error('http ' + r.status); err.status = r.status; throw err; }
-        return r.blob();
-      })
-      .then(function (b) {
-        e.url = URL.createObjectURL(b); e.ok = true; e.settled = true;
-        imgEl.src = e.url; imgEl.style.display = 'block';
-        var ph = imgEl.parentElement && imgEl.parentElement.querySelector('.ph');
-        if (ph) ph.style.display = 'none';
-      })
-      .catch(function (err) {
-        e.settled = true;
-        e.gone = !!(err && err.status === 410);
-        _showMediaIcon(imgEl, e.gone);
-      });
+    if (e.imgs.indexOf(imgEl) === -1) e.imgs.push(imgEl);
+    if (e.settled) _paintThumb(e);
   }
   function _trimThumbCache() {
     if (_thumbCache.size <= _THUMB_MAX) return;
@@ -1558,9 +1572,24 @@
             : '<button type="button" class="btn" data-pw="on">Включить защиту</button>')
           : '') +
         '<button type="button" class="btn plain" data-pw="revoke-others">Отозвать всех, кроме меня</button>' +
+        '</div>' +
+        '<div class="pactions" style="margin-top:6px;display:flex;gap:6px;align-items:center">' +
+        'Срок доступа: <input type="number" id="accessDaysInput" min="1" max="365" ' +
+        'value="' + esc(String(s.access_days)) + '" style="width:70px"> дн ' +
+        '<button type="button" class="btn plain" data-pw="days">Сохранить срок</button>' +
+        '<span style="color:var(--hint);font-size:12px">(действует на новые выдачи)</span>' +
         '</div></div></div>';
       box.innerHTML = html;
       var b;
+      b = box.querySelector('[data-pw="days"]');
+      if (b) b.onclick = function () {
+        var inp = document.getElementById('accessDaysInput');
+        var v = parseInt(inp && inp.value, 10);
+        if (isNaN(v) || v < 1 || v > 365) { toast('Срок: целое число от 1 до 365 дней', 'error'); return; }
+        api('/api/auth/access-days', 'POST', { days: v })
+          .then(function () { toast('Срок доступа: ' + v + ' дн'); loadAccess(); })
+          .catch(function (e) { toast(e.message, 'error'); });
+      };
       b = box.querySelector('[data-pw="set"]');
       if (b) b.onclick = function () { openSetPwdModal(); };
       b = box.querySelector('[data-pw="change"]');
