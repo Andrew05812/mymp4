@@ -33,6 +33,13 @@ import httpx
 
 log = logging.getLogger("tg-video.miniapp-bot")
 
+# Sent when deleteMessage fails after a password attempt: the plaintext
+# password would otherwise linger in the chat against the invite's promise
+# that the message is deleted. Best-effort delete stays best-effort — but
+# the user is honestly told to remove the message manually.
+_DELETE_FAILED_WARN = ("Не удалось удалить сообщение с паролем. "
+                       "Пожалуйста, удалите его вручную в этом чате.")
+
 # Telegram public API base (overridable for offline tests -> a fake endpoint).
 API_BASE = "https://api.telegram.org"
 # Long-poll wait (server holds the request this long with no updates).
@@ -206,6 +213,13 @@ class MiniAppBot:
         if chat_id is None or user_id is None or not text:
             return
         try:
+            # INVARIANT (read safety without db_lock): this grant check runs
+            # on the event loop thread with NO lock, while verify() runs on
+            # to_thread workers UNDER db_lock. That is safe ONLY because the
+            # production DB wrapper is ThreadLocalConnection (one connection
+            # per thread, WAL file locking); a shared raw connection here
+            # would corrupt concurrently (the sqlite3.InterfaceError class —
+            # see the regression test in tests/test_miniapp_bot.py).
             granted = bool(self._access.is_access_granted(user_id))
         except Exception:  # never let a grant-check error kill the loop
             log.exception("miniapp bot: grant check failed for user %s", user_id)
@@ -243,13 +257,21 @@ class MiniAppBot:
         except Exception:
             log.exception("miniapp bot: password verify failed for user %s",
                           user_id)
-            res = {"ok": False, "status": "invalid", "remaining": 0,
+            # HONEST FAILURE STATE: a server-side error must not be shown as
+            # a wrong password (no false lockout pressure on the user, real
+            # problem visible in logs). Still fail closed: no grant, and the
+            # password message is deleted like on any attempt.
+            res = {"ok": False, "status": "server_error", "remaining": 0,
                    "expires_at": None}
         if res.get("ok"):
             # Success: the password message is deleted best-effort, then the
-            # Mini App launcher with the button is sent.
+            # Mini App launcher with the button is sent. If the delete FAILED,
+            # tell the user to remove it manually (FR-10 promise).
             if msg_id:
-                await self._delete_message(chat_id, int(msg_id))
+                deleted = await self._delete_message(chat_id, int(msg_id))
+                if not deleted:
+                    await self._send(int(chat_id), int(user_id),
+                                     _DELETE_FAILED_WARN, None)
             await self._send(chat_id, user_id, "Откройте mymp4.",
                              self._launcher_markup())
             log.info("miniapp bot: password accepted for user %s", user_id)
@@ -259,14 +281,20 @@ class MiniAppBot:
                     + _fmt_dur(int(res.get("remaining") or 0)) + ".")
         elif res.get("status") == "not_authorized":
             body = "Доступ не выдан. Обратитесь к владельцу mymp4."
+        elif res.get("status") == "server_error":
+            body = ("Не удалось проверить пароль прямо сейчас. "
+                    "Попробуйте немного позже.")
         else:  # "invalid" — wrong password (or none configured)
             rem = int(res.get("remaining") or 0)
             body = ("Неверный пароль." if rem <= 0
                     else "Неверный пароль. Повторная попытка через "
                     + _fmt_dur(rem) + ".")
         if msg_id:
-            # The password must not linger in the chat even on failure.
-            await self._delete_message(chat_id, int(msg_id))
+            # The password must not linger in the chat even on failure; if
+            # the delete fails, append the manual-removal warning to the reply.
+            deleted = await self._delete_message(chat_id, int(msg_id))
+            if not deleted:
+                body += " " + _DELETE_FAILED_WARN
         try:
             async with self._client() as client:
                 await client.post(self._api("sendMessage"),

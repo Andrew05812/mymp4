@@ -344,6 +344,73 @@ def test_password_delete_failure_not_fatal(tmp_path):
     # the launcher was still sent despite the delete failure (honest warning
     # goes to the log, not to the user)
     assert any(_has_miniapp_button(p) for p in bad.sent)
+    # FR-10 promise: the delete FAILED, so the user is explicitly told to
+    # remove the password message manually — the plaintext must not linger
+    # silently against the invite's promise.
+    assert any("удалите его вручную" in p["text"] for p in bad.sent)
+    conn.close()
+
+
+def test_password_delete_failure_on_wrong_attempt_warns_user(tmp_path):
+    """Wrong attempt + deleteMessage failure: the reply itself carries the
+    manual-removal warning (no extra message needed on the failure path)."""
+    acc, conn = _acc_env(tmp_path, uid=42)
+
+    class _DelFailClient:
+        def __init__(self):
+            self.sent = []
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def post(self, url, json=None, timeout=None):
+            if url.endswith("/getUpdates"):
+                return _Resp({"ok": True, "result": []})
+            if url.endswith("/sendMessage"):
+                self.sent.append(json)
+                return _Resp({"ok": True, "result": {"message_id": 1}})
+            if url.endswith("/deleteMessage"):
+                return _Resp({"ok": False, "description": "not found"})
+            return _Resp({"ok": False, "description": "unknown"})
+
+    bad = _DelFailClient()
+    bot = mb.MiniAppBot(token="TOK", mini_app_url="https://app.example/mini",
+                        access=acc, api_base="http://fake",
+                        client_factory=lambda: bad, poll_timeout=0,
+                        retry_delay=0.01)
+    asyncio.run(bot._handle(_private_text(uid=42, text="wrong-pw", mid=51)))
+    replies = [p["text"] for p in bad.sent]
+    assert any("Неверный пароль" in t for t in replies)
+    assert any("удалите его вручную" in t for t in replies)
+    conn.close()
+
+
+def test_password_server_error_is_not_reported_as_wrong_password(tmp_path):
+    """A verify() infrastructure failure must NOT be shown as "Неверный
+    пароль" (false lockout pressure + wrong diagnosis). It gets an honest
+    "try later" message, stays fail-closed (no grant, no launcher button),
+    and the password message is still deleted."""
+    acc, conn = _acc_env(tmp_path, uid=42)
+
+    def _boom(*a, **k):
+        raise RuntimeError("db exploded")
+
+    acc.verify = _boom
+    rec = _FakeClient()
+    bot = mb.MiniAppBot(token="TOK", mini_app_url="https://app.example/mini",
+                        access=acc, api_base="http://fake",
+                        client_factory=lambda: rec, poll_timeout=0,
+                        retry_delay=0.01)
+    asyncio.run(bot._handle(_private_text(uid=42, text="whatever", mid=52)))
+    texts = [p["text"] for p in rec.sent]
+    assert any("Не удалось проверить пароль" in t for t in texts)
+    assert not any("Неверный пароль" in t for t in texts)
+    assert not any(_has_miniapp_button(p) for p in rec.sent)  # fail closed
+    assert rec.deleted == [{"chat_id": 42, "message_id": 52}]  # pw removed
+    # and the failure counter was NOT polluted by the infrastructure error
+    row = conn.execute(
+        "SELECT COUNT(*) AS c FROM access_attempts WHERE user_id=42").fetchone()
+    assert row["c"] == 0
     conn.close()
 
 
