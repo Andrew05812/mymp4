@@ -670,9 +670,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         exclude_keywords: str | None = None
         keyword_mode: str | None = None
         # FR-07 (product-completion): link-vs-text split + document filters.
-        # allow_link None = «follow allow_text»; file_exts/file_mimes are
-        # comma-separated lists, empty/None = filter inactive.
-        allow_link: bool | None = None
+        # allow_link is TRI-STATE: None/absent = «follow allow_text»; the
+        # string "auto" (rules endpoints only) explicitly requests storing
+        # the UNSET state (global "null" setting / SQL NULL on source and
+        # category rows). file_exts/file_mimes are comma-separated lists,
+        # empty/None = filter inactive.
+        allow_link: bool | str | None = None
         file_exts: str | None = Field(default=None, max_length=500)
         file_mimes: str | None = Field(default=None, max_length=500)
         # 3.13.0 T1.2: validate against the rules engine's lexicon. Before
@@ -682,6 +685,15 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             default=None, pattern="^(keep|replace|prepend|append|remove)$")
         caption_template: str | None = None
         inherit_rules: bool | None = None
+
+    def _validate_rules(r: RulesIn) -> None:
+        """allow_link tri-state validation shared by all rules PUT endpoints.
+        Accepted: True, False, None/absent, and the explicit "auto" marker
+        (store the UNSET state). Anything else is a client error."""
+        v = r.allow_link
+        if v is not None and not isinstance(v, bool) and v != "auto":
+            raise HTTPException(status_code=400,
+                                detail='allow_link must be true, false or "auto"')
 
     def _rules_payload(r: RulesIn) -> dict:
         return {k: v for k, v in r.model_dump().items() if v is not None}
@@ -693,6 +705,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
     @app.put("/api/rules/source/{source_id}", dependencies=[Depends(auth_dep)])
     def put_source_rules(source_id: int, r: RulesIn = Body(...)):
+        _validate_rules(r)
         rule_resolver.save_source_rules(source_id, _rules_payload(r))
         database.audit("rules.source.update", target=str(source_id), detail="source rules")
         return {"ok": True}
@@ -704,6 +717,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
     @app.put("/api/rules/category/{category_id}", dependencies=[Depends(auth_dep)])
     def put_category_rules(category_id: int, r: RulesIn = Body(...)):
+        _validate_rules(r)
         rule_resolver.save_category_rules(category_id, _rules_payload(r))
         database.audit("rules.category.update", target=str(category_id))
         return {"ok": True}
@@ -714,10 +728,16 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
     @app.put("/api/rules/global", dependencies=[Depends(auth_dep)])
     def put_global_rules(r: RulesIn = Body(...)):
+        _validate_rules(r)
         for k, v in _rules_payload(r).items():
-            if k in ("allow_video", "allow_video_note", "allow_animation",
-                     "allow_photo", "allow_document", "allow_album",
-                     "allow_text", "allow_link"):
+            if k == "allow_link":
+                # tri-state storage: "auto" persists the explicit UNSET
+                # marker ("null", read back by RuleResolver as None);
+                # True/False persist "1"/"0".
+                v = "null" if v == "auto" else ("1" if v else "0")
+            elif k in ("allow_video", "allow_video_note", "allow_animation",
+                       "allow_photo", "allow_document", "allow_album",
+                       "allow_text"):
                 v = "1" if v else "0"
             elif v is None:
                 v = "null"
@@ -880,13 +900,39 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     def update_topic(topic_id: int, t: TopicIn = Body(...)):
         if database.get_topic(topic_id) is None:
             raise HTTPException(status_code=404, detail="topic not found")
-        if not t.name or not t.name.strip():
+        # PATCH semantics: ONLY fields explicitly present in the request body
+        # are changed; fields the client did not send keep their current value
+        # (the db layer's _UNSET sentinel). A full-body client (the Mini App
+        # form / toggle sends every field) is unaffected. This closes the
+        # silent-NULL-overwrite class: a partial PATCH used to erase every
+        # unsent policy column.
+        provided = t.model_fields_set
+        name_in = "name" in provided
+        if name_in and (not t.name or not t.name.strip()):
             raise HTTPException(status_code=400, detail="name is required")
-        database.update_topic(
-            topic_id, name=t.name, enabled=t.enabled, chat_id=t.chat_id,
-            forum_topic_id=t.topic_id, priority=t.priority,
-            source_ids=t.source_ids, category_ids=t.category_ids,
-            policy=_topic_policy(t))
+        if name_in and any(x.name == t.name.strip() and x.id != topic_id
+                           for x in database.list_topics()):
+            # same guarantee as create: a duplicate name is a 409 conflict,
+            # never a 500 from the UNIQUE constraint.
+            raise HTTPException(status_code=409,
+                                detail="topic name already exists")
+        d = t.model_dump()
+        kwargs: dict = {}
+        if name_in:
+            kwargs["name"] = t.name
+        for field, col in (("enabled", "enabled"), ("chat_id", "chat_id"),
+                           ("topic_id", "forum_topic_id"),
+                           ("priority", "priority"),
+                           ("source_ids", "source_ids"),
+                           ("category_ids", "category_ids")):
+            if field in provided:
+                kwargs[col] = d[field]
+        policy = {k: d[k] for k in topics_mod.POLICY_FIELDS if k in provided}
+        if policy:
+            kwargs["policy"] = policy
+        if not kwargs:
+            return {"ok": True}  # nothing provided: nothing changes
+        database.update_topic(topic_id, **kwargs)
         database.audit("topics.update", target=str(topic_id))
         return {"ok": True}
 

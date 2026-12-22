@@ -371,3 +371,33 @@ test('FR-01 (product-completion): source names in history/queue/intake are real 
   const hist = src.match(/\(e\.source_id != null[\s\S]{0,400}?\)\s*\+/);
   assert.ok(hist, 'history source title is an anchor');
 });
+
+test('topic form: allow_link is a tri-state select and collect maps it + file filters', () => {
+  const html = u.tgvTopicFormHtml();
+  assert.match(html, /data-tpf="allow_link"/);
+  assert.match(html, /value="auto"/);
+  assert.match(html, /value="1"/);
+  assert.match(html, /value="0"/);
+  const mk = (allowLinkValue) => ({ querySelectorAll: () => [
+    { dataset: { tpf: 'name' }, type: 'text', value: 'T' },
+    { dataset: { tpf: 'allow_text' }, type: 'checkbox', checked: true },
+    { dataset: { tpf: 'allow_link' }, type: 'select-one', value: allowLinkValue },
+    { dataset: { tpf: 'file_exts' }, type: 'text', value: 'mp4, mkv' },
+    { dataset: { tpf: 'file_mimes' }, type: 'text', value: '' },
+  ] });
+  const auto = u.tgvTopicCollect(mk('auto'));
+  assert.equal(auto.allow_link, null);          // unset -> follows allow_text
+  assert.equal(auto.file_exts, 'mp4, mkv');     // no more silent loss
+  assert.equal(auto.file_mimes, null);
+  assert.equal(u.tgvTopicCollect(mk('1')).allow_link, true);
+  assert.equal(u.tgvTopicCollect(mk('0')).allow_link, false);
+});
+
+test('rules form: allow_link renders a tri-state select, never a checkbox', () => {
+  const html = u.tgvRulesFormHtml({ allow_link: null });
+  assert.ok(!/data-k="allow_link"[^>]*type="checkbox"/.test(html));
+  assert.match(html, /<select data-k="allow_link">/);
+  assert.match(html, /value="auto" selected/);
+  assert.match(u.tgvRulesFormHtml({ allow_link: true }), /value="1" selected/);
+  assert.match(u.tgvRulesFormHtml({ allow_link: false }), /value="0" selected/);
+});

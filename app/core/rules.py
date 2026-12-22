@@ -458,7 +458,12 @@ class RuleResolver:
         for c in present:
             v = data[c]
             if c in _TYPE_COLS or c in ("allow_album", "allow_text", "allow_link"):
-                v = 1 if v else 0
+                # tri-state: the "auto" marker persists the UNSET state
+                # (SQL NULL -> follow allow_text); True/False persist 1/0.
+                if c == "allow_link" and v == "auto":
+                    v = None
+                else:
+                    v = 1 if v else 0
             values.append(v)
         col_sql = ",".join(present)
         place = ",".join("?" * len(present))

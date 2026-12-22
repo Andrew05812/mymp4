@@ -822,8 +822,10 @@ var TGV_RULE_TYPES = [
   ['allow_photo', 'Фото'],
   ['allow_document', 'Документ'],
   ['allow_album', 'Альбом'],
-  ['allow_text', 'Текст'],
-  ['allow_link', 'Ссылки']
+  ['allow_text', 'Текст']
+  // allow_link is TRI-STATE (unset follows allow_text) — rendered as a
+  // dedicated select below the checkbox grid, never as a binary checkbox:
+  // a checkbox would silently PIN «Авто» (NULL) to false on every save.
 ];
 
 var TGV_KW_MODES = [
@@ -863,6 +865,12 @@ function tgvRulesFormHtml(r) {
   }).join('');
   return '<div class="card" style="margin:8px 0"><b>Типы контента</b>' +
       '<div class="chkgrid">' + typeHTML + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Ссылки</b>' +
+      '<select data-k="allow_link">' +
+        '<option value="auto"' + (r.allow_link == null ? ' selected' : '') + '>Авто (как текст)</option>' +
+        '<option value="1"' + (r.allow_link === true ? ' selected' : '') + '>Вкл</option>' +
+        '<option value="0"' + (r.allow_link === false ? ' selected' : '') + '>Выкл</option>' +
+      '</select></div>' +
     '<div class="card" style="margin:8px 0"><b>Длительность (сек)</b>' +
       '<div class="numgrid">' + tgvNumField('min_duration', 'мин', r.min_duration) +
       tgvNumField('max_duration', 'макс', r.max_duration) + '</div></div>' +
@@ -1023,6 +1031,11 @@ function tgvRulesPreview() {
 
 function tgvRulesSave(scope, id) {
   var body = tgvCollectRules();
+  // allow_link tri-state: the select yields "auto"/"1"/"0"; "auto" is sent
+  // as the explicit "auto" marker (server stores the UNSET state instead of
+  // pinning false).
+  body.allow_link = body.allow_link === '1' ? true
+    : body.allow_link === '0' ? false : 'auto';
   ['min_duration', 'max_duration', 'min_size', 'max_size',
     'min_resolution', 'max_resolution'].forEach(function (k) {
     if (body[k] === '' || body[k] == null) body[k] = null;
@@ -1254,7 +1267,12 @@ function tgvTopicFormHtml() {
     chk('allow_video', 'видео') + chk('allow_video_note', 'видео-заметки') +
     chk('allow_animation', 'GIF/MP4') + chk('allow_photo', 'фото') +
     chk('allow_document', 'документы') + chk('allow_album', 'альбомы') +
-    chk('allow_text', 'текст') + chk('allow_link', 'ссылки') + '</div>' +
+    chk('allow_text', 'текст') + '</div>' +
+    '<label>Ссылки <select data-tpf="allow_link">' +
+      '<option value="auto"' + (p.allow_link == null ? ' selected' : '') + '>Авто (как текст)</option>' +
+      '<option value="1"' + (p.allow_link === true ? ' selected' : '') + '>Вкл</option>' +
+      '<option value="0"' + (p.allow_link === false ? ' selected' : '') + '>Выкл</option>' +
+    '</select></label>' +
     '<label>Расширения файлов (через запятую) <input data-tpf="file_exts" value="' + tgvEsc(p.file_exts || '') + '" placeholder="mp4, mkv"></label>' +
     '<label>MIME-типы (через запятую) <input data-tpf="file_mimes" value="' + tgvEsc(p.file_mimes || '') + '" placeholder="video/mp4, image/*"></label>' +
     num('min_duration', 'Мин. длительность (с)', p.min_duration) +
@@ -1337,6 +1355,9 @@ function tgvTopicCollect(form) {
     allow_animation: out.allow_animation, allow_photo: out.allow_photo,
     allow_document: out.allow_document, allow_album: out.allow_album,
     allow_text: out.allow_text,
+    // tri-state: "auto" -> null (follow allow_text); "1"/"0" -> true/false
+    allow_link: out.allow_link === '1' ? true : out.allow_link === '0' ? false : null,
+    file_exts: str('file_exts'), file_mimes: str('file_mimes'),
     min_duration: num('min_duration'), max_duration: num('max_duration'),
     min_size: num('min_size'), max_size: num('max_size'),
     min_resolution: num('min_resolution'), max_resolution: num('max_resolution'),
@@ -1431,7 +1452,8 @@ document.addEventListener('click', function (ev) {
       priority: cur.priority || 0, source_ids: cur.source_ids || [], category_ids: cur.category_ids || [],
       allow_video: p2.allow_video, allow_video_note: p2.allow_video_note, allow_animation: p2.allow_animation,
       allow_photo: p2.allow_photo, allow_document: p2.allow_document, allow_album: p2.allow_album,
-      allow_text: p2.allow_text,
+      allow_text: p2.allow_text, allow_link: p2.allow_link,
+      file_exts: p2.file_exts || null, file_mimes: p2.file_mimes || null,
       min_duration: p2.min_duration, max_duration: p2.max_duration, min_size: p2.min_size, max_size: p2.max_size,
       min_resolution: p2.min_resolution, max_resolution: p2.max_resolution,
       include_keywords: p2.include_keywords, exclude_keywords: p2.exclude_keywords,
@@ -1716,7 +1738,8 @@ if (typeof module !== 'undefined' && module.exports) {
     tgvRenderRules: tgvRenderRules, tgvShow: tgvShow, tgvLoad: tgvLoad,
     tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel,
     tgvIntakeRow: tgvIntakeRow, tgvIntakeStageLabel: tgvIntakeStageLabel,
-    tgvTopicFormHtml: tgvTopicFormHtml,
+    tgvTopicFormHtml: tgvTopicFormHtml, tgvTopicCollect: tgvTopicCollect,
+    tgvRulesFormHtml: tgvRulesFormHtml,
     tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead,
     tgvErrorText: tgvErrorText, tgvRestore: tgvRestore,
     tgvDownload: tgvDownload, tgvImportFile: tgvImportFile,
