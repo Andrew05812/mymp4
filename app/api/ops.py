@@ -696,7 +696,16 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                 detail='allow_link must be true, false or "auto"')
 
     def _rules_payload(r: RulesIn) -> dict:
-        return {k: v for k, v in r.model_dump().items() if v is not None}
+        # PATCH-style semantics on an EXPLICIT basis: fields the client
+        # actually sent (pydantic model_fields_set) are kept — including an
+        # explicit null, which means "CLEAR this limit" (stored as the
+        # "null" marker / SQL NULL). Fields the client did not send at all
+        # keep their current value. The rules form always submits the full
+        # body, so clearing a numeric limit in the UI now really resets it
+        # (before, every null was dropped and the old filter silently
+        # survived a "Правила сохранены" toast).
+        return {k: v for k, v in r.model_dump().items()
+                if k in r.model_fields_set}
 
     @app.get("/api/rules/source/{source_id}", dependencies=[Depends(auth_dep)])
     def get_source_rules(source_id: int):
@@ -733,13 +742,24 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if k == "allow_link":
                 # tri-state storage: "auto" persists the explicit UNSET
                 # marker ("null", read back by RuleResolver as None);
-                # True/False persist "1"/"0".
+                # True/False persist "1"/"0". An explicit null has NO unset
+                # state for allow_link semantics (None == auto is spelled
+                # "auto"), so it is skipped, never silently pinned.
+                if v is None:
+                    continue
                 v = "null" if v == "auto" else ("1" if v else "0")
             elif k in ("allow_video", "allow_video_note", "allow_animation",
                        "allow_photo", "allow_document", "allow_album",
                        "allow_text"):
+                # boolean toggles have no "unset" state in the settings
+                # store; an explicit null (which the form never sends) is
+                # skipped instead of being silently stored as false.
+                if v is None:
+                    continue
                 v = "1" if v else "0"
             elif v is None:
+                # explicit clear: numeric/string filters reset to UNSET
+                # (the reader parses "null" back to None / the mode default).
                 v = "null"
             database.set_setting("rule." + k, str(v))
         database.audit("rules.global.update")

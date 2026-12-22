@@ -567,10 +567,16 @@ async function api(path, method = "GET", body, timeoutMs) {
     if (!r.ok) {
       let d = "HTTP " + r.status;
       try { d = (await r.json()).detail || d; } catch (e) {}
-      throw new Error(d);
+      // Attach the HTTP status so callers can branch on 409/403 etc.
+      // ROBUSTLY (before, only fragile message-text matching worked).
+      const err = new Error(d);
+      err.status = r.status;
+      err.tgvServer = true;   // server-provided detail: no client rewrap
+      throw err;
     }
     return await r.json();
   } catch (e) {
+    if (e && e.tgvServer) throw e;   // keep the exact server detail + status
     tgvDiag.push({ t: Date.now(), kind: 'api', d: dpath, s: 'ERR', ms: Date.now() - t0 });
     throw new Error(explainError(e && e.message ? e.message : String(e)));
   } finally {

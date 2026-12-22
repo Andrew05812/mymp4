@@ -1039,7 +1039,12 @@ function tgvRulesSave(scope, id) {
   ['min_duration', 'max_duration', 'min_size', 'max_size',
     'min_resolution', 'max_resolution'].forEach(function (k) {
     if (body[k] === '' || body[k] == null) body[k] = null;
-    else body[k] = parseInt(body[k], 10) || null;
+    else {
+      // parseInt WITHOUT the `|| null` trap: an entered 0 is a legitimate
+      // limit (e.g. min_duration=0) and must survive the save.
+      var v = parseInt(body[k], 10);
+      body[k] = isNaN(v) ? null : v;
+    }
   });
   var path = scope === 'global' ? '/api/rules/global'
     : scope === 'category' ? '/api/rules/category/' + id
@@ -1739,7 +1744,7 @@ if (typeof module !== 'undefined' && module.exports) {
     tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel,
     tgvIntakeRow: tgvIntakeRow, tgvIntakeStageLabel: tgvIntakeStageLabel,
     tgvTopicFormHtml: tgvTopicFormHtml, tgvTopicCollect: tgvTopicCollect,
-    tgvRulesFormHtml: tgvRulesFormHtml,
+    tgvRulesFormHtml: tgvRulesFormHtml, tgvRulesSave: tgvRulesSave,
     tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead,
     tgvErrorText: tgvErrorText, tgvRestore: tgvRestore,
     tgvDownload: tgvDownload, tgvImportFile: tgvImportFile,

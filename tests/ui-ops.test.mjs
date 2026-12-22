@@ -401,3 +401,40 @@ test('rules form: allow_link renders a tri-state select, never a checkbox', () =
   assert.match(u.tgvRulesFormHtml({ allow_link: true }), /value="1" selected/);
   assert.match(u.tgvRulesFormHtml({ allow_link: false }), /value="0" selected/);
 });
+
+test('rules save: an entered 0 survives, cleared fields send explicit null', async () => {
+  // The rules form submits the FULL body: '' -> explicit null means "clear
+  // this limit" server-side, and parseInt must not drop a legitimate 0.
+  const nodes = [
+    { dataset: { k: 'allow_link' }, type: 'select-one', value: 'auto' },
+    { dataset: { k: 'min_duration' }, type: 'text', value: '0' },
+    { dataset: { k: 'max_duration' }, type: 'text', value: '' },
+    { dataset: { k: 'max_size' }, type: 'text', value: '1048576' },
+    { dataset: { k: 'min_size' }, type: 'text', value: '' },
+  ];
+  const form = globalThis.document.getElementById('ruleForm');
+  form.querySelectorAll = () => nodes;
+  let sent = null;
+  const realApi = globalThis.api;
+  globalThis.api = async (path, method, body) => {
+    if (method === 'PUT') sent = { path, body };   // ignore the reload GET
+    return { rules: {} };
+  };
+  // the save continuation calls toast()/tgvLoadRules() async — keep it inside
+  // the test lifetime and stub the toast helper (provided by the page shell).
+  const realToast = globalThis.toast;
+  globalThis.toast = () => {};
+  try {
+    await u.tgvRulesSave('global');
+    await new Promise((r) => setTimeout(r, 0));
+  } finally {
+    globalThis.api = realApi;
+    globalThis.toast = realToast;
+  }
+  assert.equal(sent.path, '/api/rules/global');
+  assert.equal(sent.body.min_duration, 0);      // 0 survives, not null
+  assert.equal(sent.body.max_duration, null);   // cleared -> explicit null
+  assert.equal(sent.body.max_size, 1048576);
+  assert.equal(sent.body.min_size, null);
+  assert.equal(sent.body.allow_link, 'auto');
+});

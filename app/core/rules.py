@@ -451,7 +451,14 @@ class RuleResolver:
                                          "exclude_keywords", "keyword_mode",
                                          "caption_mode", "caption_template",
                                          "inherit_rules")
-        present = [c for c in cols if c in data]
+        # An explicit null means "clear this limit" for the nullable columns
+        # (numbers, allow_text, allow_link, file filters, strings) -> SQL NULL.
+        # The boolean columns are NOT NULL in the schema and have no unset
+        # state: an explicit null there is skipped (column unchanged), never
+        # silently stored as false.
+        _NOTNULL_BOOL = _TYPE_COLS + ("allow_album",)
+        present = [c for c in cols if c in data
+                   and not (data[c] is None and c in _NOTNULL_BOOL)]
         if not present:
             return
         values = []
@@ -459,8 +466,11 @@ class RuleResolver:
             v = data[c]
             if c in _TYPE_COLS or c in ("allow_album", "allow_text", "allow_link"):
                 # tri-state: the "auto" marker persists the UNSET state
-                # (SQL NULL -> follow allow_text); True/False persist 1/0.
-                if c == "allow_link" and v == "auto":
+                # (SQL NULL -> follow allow_text); True/False persist 1/0;
+                # an explicit null on the nullable columns clears to NULL.
+                if v is None:
+                    pass  # nullable bool column: explicit clear -> NULL
+                elif c == "allow_link" and v == "auto":
                     v = None
                 else:
                     v = 1 if v else 0
