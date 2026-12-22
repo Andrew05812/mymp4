@@ -105,6 +105,23 @@ def test_assign_and_unassign(db: Database) -> None:
     assert db.assignment_for(-100777) is None
 
 
+def test_assignment_for_imported_source_without_category(db: Database) -> None:
+    """PRODUCTION REGRESSION (284 crashes/day on 3.14.3): sources.category_id
+    is NULLABLE (imported sources that are not categorized yet — the very
+    state all_assignments() already guards against). assignment_for() used to
+    do `int(row["category_id"])` unguarded, so ANY new message from an
+    imported-but-uncategorized channel crashed the capture handler with
+    `TypeError: int() argument ... not 'NoneType'` and the message was never
+    processed. Correct semantics: a row with no category is simply UNASSIGNED
+    -> None, never an exception."""
+    db.conn.execute(
+        "INSERT OR REPLACE INTO sources(channel_id, category_id) "
+        "VALUES (-100888, NULL)")
+    db.conn.commit()
+    assert db.assignment_for(-100888) is None  # unassigned, NOT a crash
+    assert -100888 not in db.all_assignments()
+
+
 def test_assign_unknown_category_raises(db: Database) -> None:
     with pytest.raises(ValueError):
         db.set_assignment(-100999, 12345)

@@ -826,7 +826,13 @@ class Database:
         row = self.conn.execute(
             "SELECT category_id FROM sources WHERE channel_id=?", (channel_id,)
         ).fetchone()
-        return int(row["category_id"]) if row else None
+        # category_id is NULLABLE (imported, not categorized yet — same
+        # contract all_assignments() enforces). An uncategorized source is
+        # simply UNASSIGNED: never int(None) -> TypeError (the production
+        # crash that silently dropped every message of such sources).
+        if not row or row["category_id"] is None:
+            return None
+        return int(row["category_id"])
 
     def all_assignments(self) -> dict[int, int]:
         # 3.13.0: category_id is nullable (imported, not categorized yet) —
