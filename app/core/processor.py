@@ -47,6 +47,104 @@ ALBUM_SETTLE = 1.5      # seconds to wait for album siblings to arrive
 ALBUM_WINDOW = 60       # message-id window used to collect an album
 
 
+class AlbumIntegrityError(Exception):
+    """The fetched album group cannot be proven complete (FR-03 P0).
+
+    ``permanent=True`` means no automatic retry can repair it (missing
+    element, over-cap group, composition mismatch) — dead_letter with
+    diagnostics. ``permanent=False`` means the CHECK itself could not run
+    (store unavailable) — bounded retry, never a presumed-complete send.
+    """
+
+    def __init__(self, reason: str, *, permanent: bool):
+        super().__init__(reason)
+        self.reason = reason
+        self.permanent = permanent
+
+
+def verify_album_group(post_store, source_id: int, grouped_id: int,
+                       album, *, account_id=None):
+    """FR-03 P0: verify a fetched media group against the CANONICAL
+    composition stored in PostStore (posts.grouped_id + post_items).
+
+    Both routing modes (legacy + topics) call this ONE helper before
+    send_album(), so there is never a second, weaker implementation of the
+    completeness rule. Returns ``(ordered_album, diagnostics)`` where the
+    album is ordered by the STORED pos order. Raises AlbumIntegrityError
+    when the group cannot be proven whole:
+
+    - no PostStore / no canonical album  -> unknown composition, never an
+      assumed-complete send;
+    - an expected message id is missing  -> permanent, with the exact ids;
+    - a fetched id is NOT in the canonical composition -> permanent
+      (foreign/mismatched grouped member);
+    - an expected item has no media      -> permanent;
+    - the canonical group exceeds the Telegram 10-item cap -> permanent.
+
+    Duplicate fetched ids are safely de-duplicated BEFORE the comparison.
+    """
+    from .posts import PostStore  # noqa: F401 (typing/documentation only)
+    fetched = [m for m in (album or []) if m is not None]
+    seen: dict[int, object] = {}
+    duplicates: list[int] = []
+    for m in fetched:
+        mid = int(getattr(m, "id", 0))
+        if mid in seen:
+            duplicates.append(mid)
+            continue
+        seen[mid] = m
+    fetched_ids = sorted(seen)
+    ctx = (f"source={source_id} grouped_id={grouped_id} "
+           f"account={account_id} expected=? fetched={len(fetched_ids)}")
+    if post_store is None:
+        raise AlbumIntegrityError(
+            "post library unavailable — album composition cannot be "
+            "verified; refusing to send a presumed-complete group (FR-03)",
+            permanent=False)
+    try:
+        canon = post_store.get_by_grouped_id(int(source_id), int(grouped_id))
+    except Exception as exc:
+        raise AlbumIntegrityError(
+            f"canonical album lookup failed ({exc.__class__.__name__}); "
+            "refusing to guess the composition (FR-03)",
+            permanent=False) from None
+    if canon is None or not canon.items:
+        raise AlbumIntegrityError(
+            f"no canonical album composition stored for group {grouped_id} "
+            f"(source {source_id}); refusing to send an unverified group "
+            f"(FR-03)", permanent=False)
+    expected = [int(it["origin_msg_id"]) for it in canon.items]
+    ctx = ctx.replace("expected=?", f"expected={len(expected)}")
+    if len(expected) > 10:
+        raise AlbumIntegrityError(
+            f"canonical album group {grouped_id} has {len(expected)} items "
+            f"({ctx}); Telegram allows at most 10 per media group; refusing "
+            f"to send an over-cap album (FR-03)", permanent=True)
+    missing = [mid for mid in expected if mid not in seen]
+    if missing:
+        raise AlbumIntegrityError(
+            f"album group {grouped_id} incomplete: stored composition has "
+            f"{len(expected)} items but only {len(fetched_ids)} are "
+            f"available; missing message ids {missing} ({ctx}); refusing a "
+            f"partial album (FR-03)", permanent=True)
+    extra = [mid for mid in fetched_ids if mid not in set(expected)]
+    if extra:
+        raise AlbumIntegrityError(
+            f"album group {grouped_id} composition mismatch: fetched ids "
+            f"{extra} are not part of the stored composition {expected} "
+            f"({ctx}); refusing to send (FR-03)", permanent=True)
+    no_media = [mid for mid in expected
+                if getattr(seen[mid], "media", None) is None]
+    if no_media:
+        raise AlbumIntegrityError(
+            f"album group {grouped_id} items without media: {no_media} "
+            f"({ctx}); refusing to send an incomplete album (FR-03)",
+            permanent=True)
+    ordered = [seen[mid] for mid in expected]
+    return ordered, {"expected": expected, "fetched": fetched_ids,
+                     "duplicates": duplicates}
+
+
 class VideoProcessor:
     def __init__(self, *, resolver, is_sent, mark_sent, events, target_chat,
                  category_of, category_topic, category_name, source_info,
@@ -126,12 +224,16 @@ class VideoProcessor:
 
     async def _fetch_album(self, client, source_id: int, grouped_id: int,
                            anchor: int):
+        """Fetch one media group. Returns the items sorted by id, or ``None``
+        when the FETCH ITSELF failed (the caller must not mistake a fetch
+        error for «there is no album» — that used to silently downgrade an
+        album to a single send = item loss, FR-03)."""
         lo = max(1, anchor - ALBUM_WINDOW)
         hi = anchor + ALBUM_WINDOW
         try:
             msgs = await client.get_messages(source_id, ids=range(lo, hi + 1))
         except Exception:
-            return []
+            return None
         out = [m for m in (msgs or []) if m is not None
                and getattr(m, "grouped_id", None) == grouped_id]
         out.sort(key=lambda m: m.id)
@@ -172,6 +274,21 @@ class VideoProcessor:
                        source_title=self._title(source_id), queue_task_id=int(task["id"]),
                        status="filtered", detail=reason)
             return "filtered"
+        # FR-06 (correctness pass): an active numeric filter that the LIVE
+        # metadata cannot verify must NOT pass silently as "compatible".
+        # Proven violation -> filtered above; unknown required condition ->
+        # permanent dead-letter with the exact field; complete data -> normal.
+        _gaps = rules.active_filter_gaps(
+            self.resolver.effective(source_id, category_id),
+            rules.classify_media(msg), rules.media_meta(msg))
+        if _gaps:
+            queue.fail(int(task["id"]),
+                       error=("невозможно проверить активный фильтр: "
+                              + ", ".join(_gaps)
+                              + " — метаданные медиа отсутствуют; "
+                                "автоотправка отклонена (FR-06)"),
+                       permanent=True)
+            return "failed"
 
         if self.is_sent(source_id, msg_id):
             queue.complete(int(task["id"]))
@@ -188,9 +305,37 @@ class VideoProcessor:
         if grouped_id and task.get("grouped_id"):
             await asyncio.sleep(ALBUM_SETTLE)
             album = await self._fetch_album(client, source_id, int(grouped_id), msg_id)
-            if len(album) > 1:
-                return await self._send_album(client, queue, task, msg, album,
-                                              source_id, category_id, topic_id)
+            if album is None:
+                # FR-03: the fetch failed — NEVER downgrade to a single send
+                # (that silently drops every sibling). Retryable, bounded by
+                # the queue's max_attempts -> dead_letter.
+                queue.fail(int(task["id"]),
+                           error="album fetch failed; single-send "
+                                 "substitution refused (FR-03)",
+                           permanent=False)
+                return "retry_wait"
+            # FR-03 P0: the fetched group must match the CANONICAL composition
+            # stored in PostStore — a 2-of-3 fetch is NOT a complete album.
+            try:
+                album, _diag = verify_album_group(
+                    self.post_store, source_id, int(grouped_id), album,
+                    account_id=task.get("account_id"))
+            except AlbumIntegrityError as exc:
+                queue.fail(int(task["id"]), error=exc.reason,
+                           permanent=exc.permanent)
+                return "failed" if exc.permanent else "retry_wait"
+            # FR-06: every element must pass the category file filters (the
+            # same rule the route preview enforces — one album semantics).
+            viol = self._album_item_violation(album, source_id, category_id)
+            if viol is not None and viol[0] is not None:
+                pos, mid, why = viol
+                queue.fail(int(task["id"]),
+                           error=(f"альбом: элемент №{pos}"
+                                  f"{f' (сообщение {mid})' if mid else ''}: {why}"),
+                           permanent=True)
+                return "failed"
+            return await self._send_album(client, queue, task, msg, album,
+                                          source_id, category_id, topic_id)
         return await self._send_single(client, queue, task, msg, source_id,
                                        category_id, topic_id)
 
@@ -215,6 +360,20 @@ class VideoProcessor:
                       if (_grouped and task.get("grouped_id"))
                       else rules.classify_media(msg))
         meta = rules.media_meta(msg)
+        # FR-06 (correctness pass): the SAME unknown-required-filter rule as
+        # the legacy path — an active numeric filter the live metadata cannot
+        # verify never passes silently as compatible.
+        _gaps = rules.active_filter_gaps(
+            self.resolver.effective(source_id, category_id),
+            rules.classify_media(msg), meta)
+        if _gaps:
+            queue.fail(int(task["id"]),
+                       error=("невозможно проверить активный фильтр: "
+                              + ", ".join(_gaps)
+                              + " — метаданные медиа отсутствуют; "
+                                "автоотправка отклонена (FR-06)"),
+                       permanent=True)
+            return "failed"
         text = getattr(msg, "text", "") or ""
         route = topics_mod.route_topics(topics, source_id, category_id,
                                         media_type, meta, text)
@@ -236,8 +395,35 @@ class VideoProcessor:
             await asyncio.sleep(ALBUM_SETTLE)
             album = await self._fetch_album(client, source_id, int(grouped_id),
                                             int(task["tg_msg_id"]))
-            if len(album) <= 1:
-                album = None
+            if album is None:
+                # FR-03: fetch failure — never silently downgrade to a
+                # per-item/single send (item loss).
+                queue.fail(int(task["id"]),
+                           error="album fetch failed; single-send "
+                                 "substitution refused (FR-03)",
+                           permanent=False)
+                return "retry_wait"
+            # FR-03 P0: THE SAME canonical-composition verification as the
+            # legacy path (one helper, one rule): missing/extra/medialess/
+            # over-cap groups are refused before send_album() with exact
+            # diagnostics — never truncated, never sent as "whole".
+            try:
+                album, _diag = verify_album_group(
+                    self.post_store, source_id, int(grouped_id), album,
+                    account_id=task.get("account_id"))
+            except AlbumIntegrityError as exc:
+                queue.fail(int(task["id"]), error=exc.reason,
+                           permanent=exc.permanent)
+                return "failed" if exc.permanent else "retry_wait"
+            # FR-06: the SAME per-element file-filter rule as legacy + preview.
+            viol = self._album_item_violation(album, source_id, category_id)
+            if viol is not None and viol[0] is not None:
+                pos, mid, why = viol
+                queue.fail(int(task["id"]),
+                           error=(f"альбом: элемент №{pos}"
+                                  f"{f' (сообщение {mid})' if mid else ''}: {why}"),
+                           permanent=True)
+                return "failed"
         # PREVIEW == SEND (3.10.1): the caption for each destination is
         # rendered with the policy of the Topic that matched THAT destination
         # (topics.preview_caption == rules.apply_caption, the same function the
@@ -260,6 +446,16 @@ class VideoProcessor:
             queue.complete(tid, destination=(dests[0]["chat_id"] or self.target_chat))
             return "succeeded"
 
+        from app.core import post_render as _pr
+        # FR-05: a caption longer than Telegram's MEDIA limit (1024) fails the
+        # ENTIRE send. The topics render path (preview_caption/apply_caption)
+        # has no limit of its own, so clamp defensively AT THE SEND BOUNDARY —
+        # the same deterministic tail-keep rule as post_render. Text-only
+        # sends keep the 4096 text limit.
+        _has_media = bool(album) or bool(getattr(msg, "media", None))
+        _cap_limit = (_pr.TG_MEDIA_CAPTION_LIMIT if _has_media
+                      else _pr.TG_TEXT_LIMIT)
+
         queue.start_delivery(tid)
         for d in to_send:
             chat = d["chat_id"] or self.target_chat
@@ -271,17 +467,16 @@ class VideoProcessor:
                 caption = topics_mod.preview_caption(t, original_text, vars_=ctx)
             else:
                 caption = fallback_caption
+            if caption and len(caption) > _cap_limit:
+                log.warning("caption clamped to %d for msg=%s (Telegram limit)",
+                            _cap_limit, task.get("tg_msg_id"))
+                caption = caption[-_cap_limit:]
             try:
                 if album:
-                    media = [m.media for m in album if m.media is not None]
-                    # 3.13.0 T3.2: Telegram media groups hold at most 10
-                    # items (server-side cap); truncate defensively + log so
-                    # an impossible >10 group can never 502 the delivery.
-                    if len(media) > 10:
-                        log.warning("album grouped=%s has %d media items; "
-                                    "sending the first 10 (Telegram cap)",
-                                    grouped_id, len(media))
-                        media = media[:10]
+                    # FR-03: the album was validated above (complete group,
+                    # <=10 items, every item has media) — no filtering or
+                    # truncation here; media is sent exactly as captured.
+                    media = [m.media for m in album]
                     await self.sink.send_album(chat, media, caption=caption,
                                                reply_to=reply_to)
                 else:
@@ -354,9 +549,20 @@ class VideoProcessor:
         ctx = self._caption_context(msg, source_id, category_id)
         explicit = self._explicit_post_caption(msg, source_id, category_id, ctx)
         if explicit is not None:
-            return explicit
-        cfg = self.resolver.effective(source_id, category_id)
-        return rules.apply_caption(cfg, getattr(msg, "text", "") or "", ctx)
+            caption = explicit
+        else:
+            cfg = self.resolver.effective(source_id, category_id)
+            caption = rules.apply_caption(cfg, getattr(msg, "text", "") or "", ctx)
+        # FR-05: the legacy path renders WITHOUT any length limit — a caption
+        # over Telegram's 1024-char media limit fails the whole send. Clamp at
+        # the boundary (same tail-keep rule as post_render); the explicit path
+        # already went through post_render, the rules path did not.
+        from app.core import post_render as _pr
+        limit = _pr.TG_MEDIA_CAPTION_LIMIT
+        if caption and len(caption) > limit:
+            log.warning("caption clamped to %d (Telegram media caption limit)", limit)
+            caption = caption[-limit:]
+        return caption
 
     async def _send_single(self, client, queue, task, msg, source_id,
                            category_id, topic_id) -> str:
@@ -404,17 +610,41 @@ class VideoProcessor:
                    detail=f"dest_msg={delivered_id}" if delivered_id else None)
         return "succeeded"
 
+    def _album_item_violation(self, album, source_id, category_id):
+        """FR-06 album semantics (data-integrity pass): an album qualifies
+        only if EVERY element passes the category's file filters. The SAME
+        ``rules.album_item_violations()`` enforces in the route preview —
+        one rule for both routing modes and both the preview and the send.
+        Live metadata in exactly the send-path shape."""
+        try:
+            cfg = self.resolver.effective(source_id, category_id)
+        except Exception:
+            return None
+        items = [dict(rules.media_meta(m),
+                      msg_id=int(getattr(m, "id", 0) or 0)) for m in album]
+        return rules.album_item_violations(cfg, items)
+
     async def _send_album(self, client, queue, task, anchor, album, source_id,
                           category_id, topic_id) -> str:
         tid = int(task["id"])
         caption = self._caption(anchor, source_id, category_id)
-        media = [m.media for m in album if m.media is not None]
-        # 3.13.0 T3.2: defensive Telegram media-group cap (10) — see the
-        # Topics path for the rationale.
-        if len(media) > 10:
-            log.warning("album (msg %s) has %d media items; sending the "
-                        "first 10 (Telegram cap)", int(anchor.id), len(media))
-            media = media[:10]
+        # FR-03: NO silent truncation/filtering. An over-cap or partially
+        # missing group is a permanent dead_letter with diagnostics — an
+        # incomplete album is never presented as a whole delivery, and no
+        # automatic retry can repair a corrupt group.
+        _missing = [int(m.id) for m in album
+                    if getattr(m, "media", None) is None]
+        if len(album) > 10 or _missing:
+            queue.fail(tid,
+                       error=(f"album has {len(album)} items"
+                              + (f", missing media in {len(_missing)}"
+                                 if _missing else "")
+                              + "; Telegram allows at most 10 per media "
+                                "group; refusing an incomplete or over-cap "
+                                "album (FR-03)"),
+                       permanent=True)
+            return "failed"
+        media = [m.media for m in album]
         queue.start_delivery(tid)
         try:
             await self.sink.send_album(self.target_chat, media,

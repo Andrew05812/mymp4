@@ -1,0 +1,217 @@
+# Release report — MYMP4 3.15.0 (ветка feat/product-completion, НЕ развёрнута)
+
+Дата: 16.12.2026, актуализировано 18.12.2026 (FINAL ATOMICOP LOGGING &
+THREAD-LOCAL TEST CORRECTION pass).
+Prod: 3.14.3 @16e2579 (неизменён, деплоя 3.15.0 нет). Версия ветки 3.15.0
+(schema v16). Деплой — только после явного одобрения владельца.
+
+## Состав релиза
+
+Коммиты `df517f8`…`ee8c5a3` — продукт 3.15.0 (FR-01…FR-11, schema v14/v15/v16);
+`46bcd03`…`0c3eaee` — correctness pass; `f4140b0`…`3657c39` — FINAL DATA
+INTEGRITY PASS; `19132e2`…`3a62c92` — FINAL CORRECTNESS FIXES pass;
+`b82e817`…`3757a0f` — FINAL BLOCKER CLOSURE pass;
+`3792278` — FINAL TRANSACTION OWNERSHIP pass;
+`d8b5e54` — FINAL SQLITE CONNECTION INVALIDATION pass;
+`afe71c0`…`4752ed4` — FINAL CONNECTION INVALIDATION HARDENING pass;
+`91a3a09`…`82868a7` — FINAL SQLITE RETIREMENT & SHUTDOWN RACE CLOSURE
+pass;
+**`2aed3ed` — FINAL ATOMICOP LOGGING & THREAD-LOCAL TEST CORRECTION
+PASS (этот отчёт)**:
+
+- `2aed3ed` — **ATOMICOP LOGGING & thread-local test correction** (три
+  замечания независимой проверки Pass M): (1) все три небезопасных
+  logging-пути `tx.py` переведены на предформатированные строки (ни
+  exception-объектов, ни exc_info в LogRecord — удерживающий handler
+  больше не пинит traceback-кадры), доказано собственным retention-
+  handler-тестом ×2; (2) S5/S7 перестроены: каждое физическое
+  соединение создаётся своим потоком (`worker_raw is not main_raw`),
+  соединение основного потока больше не живёт в registry воркера;
+  (3) барьер S5/S7 доказывается против ФИЗИЧЕСКОГО close и точки
+  входа в `wait_for` (test-only обёртка), а не против гонящего
+  append после lifecycle. Тесты 845 → 847. Детали: test-evidence.md.
+
+Предыдущий pass `91a3a09` — **RETIREMENT & SHUTDOWN RACE closure**
+(два замечания аудита,
+  оба воспроизведены до правки): (1) failed-close объекты больше НЕ
+  удерживаются нигде — `_poisoned` хранит только State-A (успешно
+  закрытые), State-B живёт метаданными `(token, tid, reason, close_ok)`
+  в bounded `_retirements`; (2) `close()` — lifecycle-барьер: ждёт
+  drain in-flight физических close (Condition-счётчик, ограниченные
+  30 с) вместо возврата «в пустоте»; бонус: лог-записи больше не
+  держат exception/traceback (pre-formatted `%r`-строка). Детали:
+  test-evidence.md, known-limitations #24–#29.
+- Предыдущий pass `afe71c0` — **HARDENING invalidation-механизма**
+  (три замечания аудита + lifecycle-щель): (1) старый тест I нарушал
+  собственный контракт
+  (продолжал работать на bare-соединении после запрещённого к
+  использованию cleanup failure) — разделён на I1 (ноль использования
+  после сбоя, видимость только через второе соединение) и I2 (отдельное
+  доказательство нормального cleanup); (2) честный контракт close():
+  State A (close УСПЕШЕН — registry-изоляция + физическое закрытие +
+  блокировка raw-ссылок `ProgrammingError`) и State B (close УПАЛ —
+  registry-изоляция гарантирована, `close_failure_count()` диагностирует,
+  но ссылка ВНЕ lifecycle может работать — D3 доказывает именно это
+  ограничение; production хранит ни одной raw-ссылки, риск локализован);
+  иерархия ошибок сохранена (D4), notes больше не заявляют физическое
+  закрытие; (3) `_poisoned` — bounded `deque(maxlen=64)` вместо
+  бесконечного списка (weak refs к `sqlite3.Connection` не поддерживаются
+  — проверено; bounded strong refs + identity); (4) shutdown: `_conn()`
+  после `close()` бросает RuntimeError (конкурентно безопасный детермин-
+  ированный исход, S4), `close()` идемпотентен. Тесты +14 (I1, I2, D1–D5,
+  E1–E3, S1–S4).
+
+Ранее (без изменений в этом pass): INVALIDATION — `d8b5e54`:
+
+- `d8b5e54` — **P0 инвалидация соединения**: предыдущий pass лишь
+  ОБЪЯВЛЯЛ «connection must not be reused» в тексте ошибки, но registry
+  ThreadLocalConnection продолжал выдавать тот же объект (воспроизведено:
+  после проваленного ROLLBACK TO registry-запись выжила, следующий запрос
+  успешно работал на ней). Отдельный непокрытый дефект: сбой RELEASE на
+  УСПЕШНОМ пути уходил из `with` сырой ошибкой — savepoint открыт,
+  состояние commit неизвестно, соединение незаметно продолжало работать.
+  Решение: `invalidate_current(reason, expected=)` — объект удалён из
+  registry НАВСЕГДА, записан в `_poisoned`, причина залогирована,
+  соединение ЗАКРЫТО (единственная жёсткая гарантия: устаревшие прямые
+  ссылки падают `sqlite3.ProgrammingError`). Все шесть комбинаций
+  AtomicOp: ошибка+чистый cleanup → оригинал, коннект пригоден; ошибка+
+  сбой cleanup → оригинал с диагностикой `tgv_savepoint_cleanup_error` +
+  `__notes__` (никогда не заменяется), RELEASE после проваленного
+  rollback НЕattempt'ится (мог бы закоммитить частичный мусор),
+  инвалидация; успех+сбой RELEASE → RuntimeError «cannot be confirmed»
+  (ложных заявлений о долговечности/rollback нет), инвалидация. Закрытие
+  отбрасывает незакоммиченное состояние — dokumentированная осознанная
+  жертва (после сбоя cleanup состояние неизвестно); это НЕ global-rollback
+  fallback. Identity-проверка `expected=`: сбой на одном соединении никогда
+  не инвалидирует другое; идемпотентно; ошибка close логируется и не
+  скрывает оригинал; другие потоки не затрагиваются. Тесты I1–I7 +
+  fault injection (Op/Interface/synthetic/close-failure): 14 новых,
+  реальный lifecycle, независимое второе соединение, устаревшие ссылки,
+  два потока, настоящий PostStore. Аудит: все Store хранят единый wrapper
+  (app.py:103), raw-ссылок нет — инвалидация покрывает все store'ы.
+
+Ранее (без изменений в этом pass): TRANSACTION OWNERSHIP — `3792278`:
+
+- `3792278` — **P0 владение транзакциями**: независимая проверка
+  SAVEPOINT-прохода нашла и воспроизвела два нарушения: (1) `capture_album()`
+  завершался ГЛОБАЛЬНЫМ `conn.commit()` после RELEASE — внутри чужой
+  транзакции savepoint вложенный, RELEASE лишь сливает его, а хвостовой
+  глобальный commit фиксировал ЧУЖУЮ транзакцию вызывачика (доказано:
+  `in_transaction` падал в False, pending-строка вызывачика становилась
+  видимой второму соединению); fallback `conn.rollback()` при сбое cleanup
+  уничтожал бы чужую транзакцию. (2) `IntakeErrorStore.record()` делал
+  глобальный commit — мог зафиксировать чужую pending-транзакцию на общем
+  thread-соединении. Решение: `app/core/tx.py::AtomicOp` — один savepoint
+  на операцию, НИГДЕ глобального commit/rollback; верхнеуровневый RELEASE
+  коммитит операцию (семантика старого commit() на чистом соединении —
+  все продакшн-вызовы), вложенный RELEASE оставляет транзакцию вызывачика
+  открытой; сбой cleanup — chained RuntimeError «connection must not be
+  reused», НИКОГДА global rollback. Контракт `record()`: на чистом
+  соединении запись журнала немедленно долговечна (продакшн-путь — после
+  отката savepoint'а сбоя); внутри чужой транзакции она ПРИСОЕДИНЯЕТСЯ к
+  ней (коммит/rollback — решение вызывачика). Независимая долговечность
+  внутри чужой транзакции потребовала бы второго writer-соединения с
+  риском SQLITE_BUSY против write-lock вызывачика — осознанно не выбрано.
+  Тесты A–K2 (14 шт., реальный SQLite, каждая проверка состояния — через
+  НЕЗАВИСИМОЕ второе соединение): B — успешный capture не фиксирует чужую
+  транзакцию (главный тест); C — коммит вызывачика фиксирует обе операции;
+  D — сбой внутри чужой транзакции откатывает только своё; E/E2 — контракт
+  журнала; F/F2 — продакшн-последовательность capture→record в обоих
+  режимах; G/H — сбои file_names_l и meta_json; I — сбой cleanup savepoint'а
+  поднимает chained ошибку и глобальный rollback НЕ вызывается (spy);
+  J — восстановление соединения; K/K2 — вложенность и одноимённые
+  savepoint'ы.
+
+Ранее (без изменений в этом pass): FINAL BLOCKER CLOSURE —
+`b82e817` SAVEPOINT-атомарность capture_album (fault-injection A–F),
+`376cf9c` приоритет INCOMPATIBLE>UNKNOWN на обоих путях preview + frontend
+по backend `state` + 8 комбинаций, `344bb51` C7 точные topic/reply_to
+(T1–T8, включая ожидаемый None), `37ae1cb` E2E mixed-кейс D7/D8,
+`3757a0f` docs.
+
+Ранее (без изменений в этом pass): FINAL CORRECTNESS FIXES (`19132e2` meta-merge,
+`5e88e1d` три состояния, `91a1ff7` C7 последовательности, `9a90fba`+`b90cc45`+`f874d7b`
+CI: все node-тесты, browser-e2e job, 60-секундный H.264 mp4+faststart-ассет);
+P1 status-guard + журнал приёма (v14); FR-03 ноль тихих потерь; FR-04 кадры;
+FR-05 caption-лимиты/режимы; FR-06 блок назначения; FR-07 per-post действия;
+FR-08 link/ext/MIME (v15); FR-09 полный предпросмотр; FR-10 пароль/lockout;
+FR-11 readable_accounts; v16 `posts.meta_json` + recover_album + visual cards.
+
+Ранее (без изменений в этом pass): P1 status-guard + журнал приёма (v14);
+FR-03 ноль тихих потерь; FR-04 кадры; FR-05 caption-лимиты/режимы; FR-06
+блок назначения; FR-07 per-post действия; FR-08 link/ext/MIME (v15); FR-09
+полный предпросмотр; FR-10 пароль/lockout; FR-11 readable_accounts;
+v16 `posts.meta_json` + recover_album + visual cards.
+
+## Проверки (HEAD кода `2aed3ed`)
+
+- pytest Windows: **847 collected, EXIT=0** (845 pass + 2 skip POSIX-only:
+  `test_startup_shutdown.py:244`, `test_telegram_resilience_20261212.py:180`).
+  Прирост к 836: +9 (D6–D9, S5–S9) +2 (LogRecord retention).
+- pytest Docker/Linux: EXIT=0, все точки зелёные (847).
+- node: ui-logic 23/23, ui-ops 23/23, ui-posts 9/9 — все три файла
+  исполняются и локально, и в CI.
+- ruff `app/ app.py`: All checks passed.
+- Browser E2E (fixture, Chromium): `e2e_fr_completion` **28/28, ok=true,
+  `violations=[]`** (C7-свидетели
+  60/60/60 полными последовательностями с ТОЧНЫМ сравнением topic/reply_to,
+  `violations=[]`; состояния FR-06 D1–D8 включая смешанный кейс; мобильный
+  viewport 360px), `e2e_3141_reliability` **41/41**. Оба набора ALSO в CI.
+- Миграции: `test_migration_v16` 4/4 — на обеих платформах.
+
+## Хронология проверок (этот pass)
+
+| Проверка | SHA | Платформа | Результат | Артефакт |
+|---|---|---|---|---|
+| pytest целевой (atomicity A–F + meta merge) | `b82e817` | Windows | 12/12, EXIT=0 | qa-artifacts/mm4.txt |
+| pytest целевой (tri-state 8 комбинаций + unknown_states) | `376cf9c` | Windows | 39/39, EXIT=0 | qa-artifacts/tp4.txt |
+| pytest целевой (C7 T1–T8 + существующие) | `344bb51` | Windows | 21/21, EXIT=0 | — |
+| E2E fr_completion (28/28, C7 60×3, D7/D8) | `37ae1cb` | Windows, Chromium | ok=true | qa-artifacts/e2e_c7mix.log |
+| E2E 3141 (41/41) | `37ae1cb` | Windows, Chromium | ok=true | qa-artifacts/e2e_rel_fin.log |
+| pytest полный (796) | `37ae1cb` | Windows + Docker Linux | EXIT=0 обе | qa-artifacts/full1.txt, full_linux2.txt |
+| node ×3 файла | `37ae1cb` | Windows | 23+23+9, 0 fail | — |
+| CI (backend + frontend ×3 + browser-e2e) | `37ae1cb` | GitHub Actions | **GREEN, run 50045162888**; логи job'ов просмотрены построчно | e2e-reports artifact |
+| Repro дефектов ownership (до правки: чужая txn фиксируется) | `3757a0f` | Windows | дефекты ПОДТВЕРЖДЕНЫ (in_transaction→False, чужая строка видима 2-му соединению) | — |
+| `test_transaction_ownership.py` A–K2 (после AtomicOp) | `3792278` | Windows | 14/14, EXIT=0 | qa-artifacts/own2.txt |
+| Полный pytest (810) + node ×3 + ruff + E2E 28/28 + 41/41 | `3792278` | Windows + Docker Linux | EXIT=0 везде | qa-artifacts/own_full.txt, own_linux.txt, e2e_own*.log |
+| CI (backend + frontend ×3 + browser-e2e) | `3792278` | GitHub Actions | **GREEN, run 50137406585, с первого attempt**; логи просмотрены построчно | qa-artifacts/ci_3792278.log |
+| Repro P1/P2 (retention + гонка) ДО правки | до `91a3a09` | Windows | оба дефекта подтверждены | временные скрипты |
+| Целевой invalidation+ownership, полный pytest 845, node ×3, ruff, E2E 28/28 + 41/41 | `91a3a09` | Windows + Docker Linux | EXIT=0 везде | qa-artifacts/race4.txt, full_race_win.txt, e2e_*_race.txt |
+| CI (backend + frontend + browser-e2e) | `91a3a09` | GitHub Actions | **GREEN, run 50289749694, 3/3**; ruff «All checks passed!», E2E ok | qa-artifacts/ci_91a3a09.log |
+| Logging-retention ×2 + новые S5/S7, полный pytest 847, node ×3, ruff, E2E 28/28 + 41/41 | `2aed3ed` | Windows + Docker Linux | EXIT=0 везде | qa-artifacts/logtest5.txt, txfix_full_win.txt, e2e_*_txfix.txt |
+| CI (backend + frontend + browser-e2e) | `2aed3ed` | GitHub Actions | **GREEN, run 50302485389, 3/3**; ruff «All checks passed!», pytest [100%], FR ok=true `violations=[]`, REL ok=true | qa-artifacts/ci_2aed3ed.log |
+
+Первый запуск run 50045162888 упал ТОЛЬКО на инфраструктуре раннера
+(`packages.microsoft.com` 403 при apt-обновлении внутри `playwright
+--with-deps`, exit 100 — не код проекта); `gh run rerun --failed` — все
+три job'а success. Промежуточные прогоны отладки (D7 на незакоммиченных
+правках) доказательствами не являются.
+
+## Треки статусов (честно)
+
+| Трек | Статус |
+|---|---|
+| IMPLEMENTATION | DONE (AtomicOp logging-контракт + thread-local изоляция и race-free барьерные assertions в этом pass) |
+| AUTOMATED_TESTS | DONE (847 pytest ×2 платформы + 55 node ×3 файла + ruff clean) |
+| E2E_ACCEPTANCE | PASS (fixture-браузер: 28/28 + 41/41, оба набора в CI) / NOT_TESTED (prod, real TG, Android) |
+| REAL_TELEGRAM_ACCEPTANCE | BLOCKED_OWNER (двухаккаунтный сценарий готов) |
+| ANDROID_ACCEPTANCE | BLOCKED_OWNER (нужно реальное устройство) |
+| PRODUCTION_ACCEPTANCE | NOT_TESTED (ветка не развёрнута; разрешения нет) |
+| CI | **GREEN run 50302485389 на коде `2aed3ed`** (3/3; ruff «All checks passed!», pytest [100%], FR ok=true `violations=[]`, REL ok=true). Предыдущие: 50291341221 GREEN `82868a7`, 50289749694 GREEN `91a3a09`, 50252756503 GREEN `4752ed4`, 50251607106 GREEN `afe71c0` |
+
+ША-разделение (без ложных циклических ссылок): реализация этого pass
+проверена на `2aed3ed`; CI run 50302485389 подтверждает именно `2aed3ed`;
+документационный коммит этого pass следует ЗА run-ом и подтверждается
+отдельным CI-прогоном на новом HEAD (см. test-evidence.md).
+
+## План деплоя (по одобрению владельца)
+
+1. Backup: `data/data.db` (sqlite backup API) + integrity_check +
+   `git archive` кода.
+2. `git checkout <release-sha>`; миграции v14/v15/v16 выполняются приложением
+   аддитивно при старте.
+3. `systemctl restart tg-video.service`; journalctl; healthz;
+   telegram_connected=true; ~30 с на Flowseal-churn.
+4. Smoke: свежий initData → workflow E2E (23/23) → probe TTFB → SHA/version.
+5. Rollback: `git checkout 16e2579 && systemctl restart` (старый код
+   игнорирует новые таблицы/колонки — совместимо).

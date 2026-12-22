@@ -40,3 +40,53 @@ test('applyTemplate leaves non-mask text untouched', () => {
 test('applyTemplate renders source_link', () => {
   assert.equal(applyTemplate('{source_link}', post), 'https://t.me/mychan');
 });
+
+test('FR-08 (product-completion): selected-posts preview + per-post results panel', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /fwdSelPreview/, 'the dialog shows the selected posts');
+  assert.match(src, /Будут отправлены/, 'explicit pre-send list label');
+  assert.match(src, /fwd-results/, 'per-post results panel exists');
+  assert.match(src, /доставка не подтверждена/, 'unknown delivery is honest');
+  // a 200 {ok:false} must never count as delivered:
+  assert.match(src, /r\.ok === false/, 'ok:false handled explicitly');
+  assert.doesNotMatch(src, /Переслано ' \+ ids\.length/, 'old count-all-as-success gone');
+});
+
+test('FR-04 (product-completion): frame regen re-renders visible thumbs', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /rehydratePostThumbs/, 'thumbs re-hydrate after regen');
+  assert.match(src, /refreshPostCatalogs/, 'catalogs refresh after regen');
+});
+
+test('FR-09 (product-completion): full preview — no hidden cap, errors visible, send gated', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  // the hidden 50-cap and error-swallowing are GONE:
+  assert.doesNotMatch(src, /ids\.slice\(0, 50\)/, 'no silent slice(0,50) cap');
+  assert.doesNotMatch(src, /posts\.filter\(Boolean\)\.map/, 'no filter(Boolean) error-swallow');
+  // batched full loading + generation guard + per-entry retry/remove:
+  assert.match(src, /fwdEntries/, 'preview keeps an entry per selected post');
+  assert.match(src, /state\.fwdGen !== fwdGen/, 'stale-generation guard');
+  assert.match(src, /data-fwd-retry/, 'per-error retry action');
+  assert.match(src, /data-fwd-drop/, 'per-error remove-from-selection action');
+  assert.match(src, /fwd-preview-incomplete/, 'incomplete preview is visible');
+  // the send handler BLOCKS on unconfirmed posts and sends the PREVIEWED ids:
+  assert.match(src, /fwdPending\(\) > 0/, 'send gated on pending entries');
+  assert.match(src, /fwdEntries\.map\(function \(e\) \{ return e\.id; \}\)/,
+    'send uses the previewed id snapshot');
+});
+
+test('FR-06 (product-completion): preview shows the server-derived route plan, separate from history', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /loadRoutePlan/, 'route plan loader exists');
+  assert.match(src, /\/api\/topics\/route-preview/, 'uses the REAL backend routing engine');
+  assert.match(src, /post-route-plan/, 'planned route block has a testid');
+  // planned route and delivery history are SEPARATE blocks:
+  assert.ok(src.indexOf('post-route-plan') < src.indexOf('post-forward-history'),
+    'route plan renders above the delivery history');
+  assert.match(src, /Маршрут не определён/, 'undetermined route is honest');
+  assert.match(src, /Не подходит под фильтры/, 'incompatibility is explicit');
+});

@@ -143,16 +143,26 @@ def test_album_recapture_returns_same_post(store):
 
 
 def test_album_group_cap_enforced(store):
-    """A group can never hold more than the Telegram media-group limit."""
+    """FR-03 (product-completion): an over-cap group is NEVER truncated.
+    Every item is kept in the album post, and the anomaly is journalled in
+    the intake journal (stage album_overflow) with the group diagnostics."""
+    from app.core.intake import IntakeErrorStore
+    intake = IntakeErrorStore(store.conn)
+
     async def go():
-        cap = _cap(store)
+        cap = _cap(store, intake_store=intake)
         for i in range(MAX_ALBUM_ITEMS + 5):
             await cap.on_message(FakeMsg(100 + i, photo=FakeMedia(f"d{i}"),
                                          grouped_id=5), source_id=1)
         await asyncio.sleep(0)
     asyncio.run(go())
     album = store.list_for_source(1, kind=KIND_ALBUM)[0]
-    assert len(album.items) == MAX_ALBUM_ITEMS
+    assert len(album.items) == MAX_ALBUM_ITEMS + 5  # nothing silently dropped
+    # the anomaly is visible to the operator, once (dedup), with diagnostics
+    errs = intake.list()
+    overflow = [e for e in errs if e["stage"] == "album_overflow"]
+    assert len(overflow) == 1  # ONE entry per group (dedup), count stays current
+    assert overflow[0]["error_text"].startswith("album group has 15 items")
 
 
 def test_documents_store_name_and_size(store):

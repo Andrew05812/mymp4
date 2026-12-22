@@ -32,6 +32,7 @@ from app.core.avatars import AvatarCache
 from app.core.capture import PostCapture
 from app.core.db import Database, ThreadLocalConnection
 from app.core.events import Ev, EventLog
+from app.core.intake import STAGE_CAPTURE, STAGE_ENQUEUE, IntakeErrorStore
 from app.core.password_auth import Access
 from app.core.pause import PauseStore
 from app.core.posts import PostStore
@@ -109,11 +110,14 @@ work_queue = Queue(db_conn, eventlog=event_log, worker_id="worker1",
                    lease_seconds=QUEUE_LEASE_SECONDS)
 pause_store = PauseStore(db_conn)
 rule_resolver = RuleResolver(db_conn)
+intake_store = IntakeErrorStore(db_conn)
 
 cache = sources.SourceCache(ttl=300.0)
 avatar_cache = AvatarCache(config.DATA_DIR, max_concurrent=3)
 post_store = PostStore(db_conn)
-post_capture = PostCapture(post_store)
+# FR-03: async album-capture failures and >10-item anomalies are journalled
+# into the intake journal so the operator can see and act on them.
+post_capture = PostCapture(post_store, intake_store=intake_store)
 # 3.7.5: the owner (OWNER_ID) is implicit in the allow-list; when set, every
 # other user must have an allowed_users row to pass the password gate.
 access = Access(db_conn, owner_id=OWNER_ID, open_access=AUTH_OPEN_ACCESS)
@@ -153,6 +157,54 @@ async def refresh_sources() -> int:
         return len(items)
 
 
+async def _intake_readd(row: dict) -> None:
+    """Safely re-add an intake-journalled failure (FR-02).
+
+    Raises on failure — the ops endpoint re-journals and returns 409. The
+    re-enqueue path is deduplicated by Queue.enqueue itself (an already
+    active/succeeded task is never duplicated).
+    """
+    import json as _json
+    stage = row.get("stage")
+    src = row.get("source_id")
+    msg_id = row.get("tg_msg_id")
+    if not src or not msg_id:
+        raise RuntimeError("insufficient context to re-add this message")
+    if stage == "queue_enqueue":
+        d = _json.loads(row.get("detail") or "{}")
+        work_queue.enqueue(
+            src, msg_id, grouped_id=d.get("grouped_id"),
+            media_type=d.get("media_type") or "video",
+            destination=TARGET_CHAT, source_title=row.get("source_title"),
+            account_id=row.get("account_id"), correlation=d.get("correlation"))
+        return
+    if stage == "capture":
+        d = _json.loads(row.get("detail") or "{}")
+        ids = d.get("item_msg_ids") or []
+        gid = d.get("grouped_id")
+        cl = account_manager.client_for(row.get("account_id"))
+        if gid is not None and d.get("phase") == "flush" and ids:
+            # FR-02/FR-03: an album-capture failure must be recovered WHOLE —
+            # re-feeding one message through on_message() could flush a
+            # partial composition. Atomic recovery by the recorded id list.
+            await post_capture.recover_album(
+                cl, src, int(gid), ids, account_id=row.get("account_id"))
+            return
+        msg = await cl.get_messages(src, ids=msg_id)
+        if msg is None:
+            raise RuntimeError("source message is no longer available")
+        await post_capture.on_message(msg, source_id=src,
+                                      account_id=row.get("account_id"))
+        return
+    if stage == "album_overflow":
+        # Defensive: the ops endpoint refuses this stage before re-add, but a
+        # direct call must not silently "recover" an over-cap group.
+        raise RuntimeError(
+            "album group exceeds the Telegram 10-item cap; retry cannot fix "
+            "the anomaly (hide the record or handle the post manually)")
+    raise RuntimeError(f"unknown intake stage: {stage}")
+
+
 app = build_app(database=db, auth=auth, tg_client=client,
                 root_dir=config.ROOT_DIR, source_cache=cache,
                 refresher=refresh_sources, avatar_cache=avatar_cache,
@@ -161,7 +213,8 @@ app = build_app(database=db, auth=auth, tg_client=client,
                 post_store=post_store, access=access,
                 account_store=account_store, account_manager=account_manager, frame_dir=FRAME_DIR,
                 auth_required=AUTH_REQUIRED, target_chat=TARGET_CHAT,
-                media_ticket_key=MEDIA_TICKET_KEY)
+                media_ticket_key=MEDIA_TICKET_KEY,
+                intake_store=intake_store, intake_readd=_intake_readd)
 
 
 class TelegramSink:
@@ -223,6 +276,14 @@ def _route_exists(chat_id):
         return db.assignment_for(chat_id) is not None
 
 
+def _safe_source_info(source_id):
+    """_source_info that never raises (used on the intake-error path)."""
+    try:
+        return _source_info(source_id)
+    except Exception:
+        return None
+
+
 async def _handle_incoming(source_id: int, account_id, message) -> None:
     """Shared capture + forward gate for every account's incoming messages.
 
@@ -237,8 +298,17 @@ async def _handle_incoming(source_id: int, account_id, message) -> None:
     #    test seed.
     try:
         await post_capture.on_message(message, source_id=source_id, account_id=account_id)
-    except Exception:
+    except Exception as exc:
         log.exception("post capture failed for chat=%s", source_id)
+        # FR-02: a capture failure must NOT vanish in the logs — journal it so
+        # the operator can see, dismiss or safely re-add the message.
+        intake_store.record(
+            stage=STAGE_CAPTURE, source_id=source_id,
+            tg_msg_id=getattr(message, "id", None), exc=exc,
+            source_title=info0[0] if (info0 := _safe_source_info(source_id)) else None,
+            account_id=account_id,
+            detail={"grouped_id": getattr(message, "grouped_id", None),
+                    "date": str(getattr(message, "date", ""))})
     # 2) Routing / forwarding.
     msg_id = getattr(message, "id", None) or 0
     grouped = getattr(message, "grouped_id", None)
@@ -253,12 +323,22 @@ async def _handle_incoming(source_id: int, account_id, message) -> None:
         if not db.is_sent(source_id, msg_id):
             correlation = (f"topics-album:{source_id}:{grouped}"
                            if grouped else None)
-            work_queue.enqueue(
-                source_id, msg_id, grouped_id=grouped,
-                media_type=_rules.classify_media(message),
-                destination=TARGET_CHAT,
-                source_title=info[0] if info else None,
-                account_id=account_id, correlation=correlation)
+            try:
+                work_queue.enqueue(
+                    source_id, msg_id, grouped_id=grouped,
+                    media_type=_rules.classify_media(message),
+                    destination=TARGET_CHAT,
+                    source_title=info[0] if info else None,
+                    account_id=account_id, correlation=correlation)
+            except Exception as exc:
+                log.exception("queue enqueue failed chat=%s msg=%s", source_id, msg_id)
+                intake_store.record(
+                    stage=STAGE_ENQUEUE, source_id=source_id, tg_msg_id=msg_id,
+                    exc=exc, source_title=info[0] if info else None,
+                    account_id=account_id,
+                    detail={"grouped_id": grouped, "mode": "topics",
+                            "media_type": _rules.classify_media(message),
+                            "correlation": correlation})
         return
     # Legacy: only qualifying videos enter the work queue. (The library above
     # records everything regardless of the forwarding rules.)
@@ -269,10 +349,18 @@ async def _handle_incoming(source_id: int, account_id, message) -> None:
     # enqueue() is the single authoritative emitter of `video.enqueued`
     # (create AND reclaim); the handler no longer records its own copy, which
     # used to double the event on reclaim (one re-detection -> two events).
-    work_queue.enqueue(
-        source_id, msg_id, grouped_id=grouped, media_type="video",
-        destination=TARGET_CHAT, source_title=info[0] if info else None,
-        account_id=account_id)
+    try:
+        work_queue.enqueue(
+            source_id, msg_id, grouped_id=grouped, media_type="video",
+            destination=TARGET_CHAT, source_title=info[0] if info else None,
+            account_id=account_id)
+    except Exception as exc:
+        log.exception("queue enqueue failed chat=%s msg=%s", source_id, msg_id)
+        intake_store.record(
+            stage=STAGE_ENQUEUE, source_id=source_id, tg_msg_id=msg_id,
+            exc=exc, source_title=info[0] if info else None,
+            account_id=account_id,
+            detail={"grouped_id": grouped, "mode": "legacy", "media_type": "video"})
 
 
 @client.on(events.NewMessage())

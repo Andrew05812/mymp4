@@ -216,11 +216,22 @@ def test_singleton_hooks():
 # ---------------------------------------------------------------------------
 
 def _acc_env(tmp_path, uid=42, pwd="s3cret-PASS", owner=999999):
-    import sqlite3
+    """ACCESS TEST HARNESS — PRODUCTION DB MODEL, NOT A SHARED RAW CONN.
+
+    Regression (the once-observed `sqlite3.InterfaceError: bad parameter or
+    other API misuse` in password_auth.is_allowed from the thread pool):
+    miniapp_bot._handle calls is_access_granted() on the EVENT LOOP thread
+    (no lock) and _handle_password_attempt runs verify() via
+    asyncio.to_thread on a WORKER thread. A single raw sqlite3 connection
+    shared across those threads corrupts under concurrency (InterfaceError /
+    IndexError crosstalk) even with check_same_thread=False — reproduced
+    deterministically with the old harness. Production has used
+    ThreadLocalConnection (one connection per thread) since 3.9.0, so the
+    harness now uses the SAME model: per-thread connections, WAL file
+    locking, no shared cursor state."""
     from app.core import password_auth as pa
-    from app.core.db import Database
-    conn = sqlite3.connect(str(tmp_path / "a.db"), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
+    from app.core.db import Database, ThreadLocalConnection
+    conn = ThreadLocalConnection(tmp_path / "a.db", timeout=30)
     Database(conn)
     acc = pa.Access(conn, owner_id=owner)
     acc.set_password(pwd)
@@ -333,6 +344,73 @@ def test_password_delete_failure_not_fatal(tmp_path):
     # the launcher was still sent despite the delete failure (honest warning
     # goes to the log, not to the user)
     assert any(_has_miniapp_button(p) for p in bad.sent)
+    # FR-10 promise: the delete FAILED, so the user is explicitly told to
+    # remove the password message manually — the plaintext must not linger
+    # silently against the invite's promise.
+    assert any("удалите его вручную" in p["text"] for p in bad.sent)
+    conn.close()
+
+
+def test_password_delete_failure_on_wrong_attempt_warns_user(tmp_path):
+    """Wrong attempt + deleteMessage failure: the reply itself carries the
+    manual-removal warning (no extra message needed on the failure path)."""
+    acc, conn = _acc_env(tmp_path, uid=42)
+
+    class _DelFailClient:
+        def __init__(self):
+            self.sent = []
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def post(self, url, json=None, timeout=None):
+            if url.endswith("/getUpdates"):
+                return _Resp({"ok": True, "result": []})
+            if url.endswith("/sendMessage"):
+                self.sent.append(json)
+                return _Resp({"ok": True, "result": {"message_id": 1}})
+            if url.endswith("/deleteMessage"):
+                return _Resp({"ok": False, "description": "not found"})
+            return _Resp({"ok": False, "description": "unknown"})
+
+    bad = _DelFailClient()
+    bot = mb.MiniAppBot(token="TOK", mini_app_url="https://app.example/mini",
+                        access=acc, api_base="http://fake",
+                        client_factory=lambda: bad, poll_timeout=0,
+                        retry_delay=0.01)
+    asyncio.run(bot._handle(_private_text(uid=42, text="wrong-pw", mid=51)))
+    replies = [p["text"] for p in bad.sent]
+    assert any("Неверный пароль" in t for t in replies)
+    assert any("удалите его вручную" in t for t in replies)
+    conn.close()
+
+
+def test_password_server_error_is_not_reported_as_wrong_password(tmp_path):
+    """A verify() infrastructure failure must NOT be shown as "Неверный
+    пароль" (false lockout pressure + wrong diagnosis). It gets an honest
+    "try later" message, stays fail-closed (no grant, no launcher button),
+    and the password message is still deleted."""
+    acc, conn = _acc_env(tmp_path, uid=42)
+
+    def _boom(*a, **k):
+        raise RuntimeError("db exploded")
+
+    acc.verify = _boom
+    rec = _FakeClient()
+    bot = mb.MiniAppBot(token="TOK", mini_app_url="https://app.example/mini",
+                        access=acc, api_base="http://fake",
+                        client_factory=lambda: rec, poll_timeout=0,
+                        retry_delay=0.01)
+    asyncio.run(bot._handle(_private_text(uid=42, text="whatever", mid=52)))
+    texts = [p["text"] for p in rec.sent]
+    assert any("Не удалось проверить пароль" in t for t in texts)
+    assert not any("Неверный пароль" in t for t in texts)
+    assert not any(_has_miniapp_button(p) for p in rec.sent)  # fail closed
+    assert rec.deleted == [{"chat_id": 42, "message_id": 52}]  # pw removed
+    # and the failure counter was NOT polluted by the infrastructure error
+    row = conn.execute(
+        "SELECT COUNT(*) AS c FROM access_attempts WHERE user_id=42").fetchone()
+    assert row["c"] == 0
     conn.close()
 
 
@@ -357,6 +435,62 @@ def test_concurrent_password_attempts_never_lose_increments(tmp_path):
     aio.run(scenario())
     row = conn.execute("SELECT fails FROM access_attempts WHERE user_id=42").fetchone()
     assert row["fails"] == 2  # no lost read-modify-write
+    conn.close()
+
+
+def test_concurrent_attempts_on_thread_local_conn_never_corrupt(tmp_path):
+    """REGRESSION for the once-observed `sqlite3.InterfaceError: bad
+    parameter or other API misuse` in password_auth.is_allowed from the
+    thread pool (known-limitations #10/#18, root cause NOW FOUND).
+
+    Root cause: the harness used to build Access over ONE RAW sqlite3
+    connection while miniapp_bot._handle touches it from TWO thread kinds
+    concurrently — the event loop thread (is_access_granted, unlocked) and
+    asyncio.to_thread workers (verify). A raw connection shared across
+    threads corrupts under concurrency (reproduced: InterfaceError and
+    IndexError crosstalk). The fix aligns the harness (and production has
+    used this model since 3.9.0): ThreadLocalConnection gives every thread
+    its own connection; WAL file locking keeps them consistent.
+
+    This test hammers exactly the production shape — event-loop-thread
+    grant checks + worker-thread verifies, concurrent — and asserts NO
+    exception escapes and the failure counter is exact."""
+    import asyncio as aio
+    import threading
+    acc, conn = _acc_env(tmp_path, uid=42)
+
+    errors: list[BaseException] = []
+    _LOCK = threading.RLock()
+
+    async def handle(uid: str, tag: str):
+        try:
+            # event-loop-thread step (is_access_granted -> is_allowed), NO lock:
+            acc.is_access_granted(int(uid))
+            # worker-thread step (verify), serialized by the production lock:
+            def _verify():
+                with _LOCK:
+                    return acc.verify(int(uid), "bad-" + tag)
+            await aio.to_thread(_verify)
+        except BaseException as e:  # pragma: no cover — the test's whole point
+            errors.append(e)
+
+    async def scenario():
+        # 25 rounds; each round has THREE concurrent handles on the SAME
+        # fresh uid (the corrupting shape: event-loop + worker threads at
+        # the same time). 3 attempts per uid stay below the 5-attempt
+        # lockout threshold, so every attempt must be counted.
+        for r in range(25):
+            uid = str(1000 + r)
+            await aio.gather(handle(uid, "a"), handle(uid, "b"),
+                             handle(uid, "c"))
+
+    aio.run(scenario())
+    assert not errors, f"concurrency corruption escaped: {errors[:3]!r}"
+    rows = conn.execute(
+        "SELECT user_id, fails FROM access_attempts").fetchall()
+    assert len(rows) == 25
+    assert all(r["fails"] == 3 for r in rows), \
+        "a lost read-modify-write or a corrupt counter row"
     conn.close()
 
 

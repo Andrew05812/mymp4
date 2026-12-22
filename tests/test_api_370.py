@@ -992,3 +992,92 @@ def test_topic_activity_and_errors(env):
     _, kw2 = fe.calls[0]
     assert kw2["detail"] == "[dest_topic=" + str(tid) + "; forum=7]"
     assert "dest_topic_id" not in kw2 and "dest_forum" not in kw2
+
+
+# -- FR-05 (product-completion): server-rendered caption preview -------------
+def test_caption_preview_renders_via_send_mechanism(env):
+    c = env["client"]
+    p = _seed_post(env, msg_id=5101, caption="orig", kind="photo")
+    # replace mode: the draft text IS the deliverable caption
+    r = c.post(f"/api/posts/{p.id}/caption-preview",
+               json={"caption": "NEW DESC", "mode": "replace"}, headers=H())
+    assert r.status_code == 200
+    body = r.json()
+    assert body["rendered"]["text"] == "NEW DESC"
+    # media post -> Telegram's 1024 media caption limit, honestly reported
+    assert body["rendered"]["limit"] == 1024
+    assert body["over_limit"] is False
+    # preview must NOT persist anything
+    assert c.get(f"/api/posts/{p.id}", headers=H()).json()["caption"] == "orig"
+
+
+def test_caption_preview_template_and_limits(env):
+    c = env["client"]
+    p = _seed_post(env, msg_id=5102, caption="base", kind="photo")
+    r = c.post(f"/api/posts/{p.id}/caption-preview",
+               json={"caption": "{source_title}!", "mode": "replace",
+                     "template": "{source_title}!"}, headers=H())
+    assert r.status_code == 200
+    # over-limit draft (media post, 1024): truncated + flagged, limit reported
+    r = c.post(f"/api/posts/{p.id}/caption-preview",
+               json={"caption": "x" * 5000, "mode": "replace"}, headers=H())
+    body = r.json()
+    assert body["over_limit"] is True
+    assert body["rendered"]["limit"] == 1024
+    assert len(body["rendered"]["text"]) == 1024
+
+
+def test_caption_preview_append_mode_keeps_original(env):
+    c = env["client"]
+    p = _seed_post(env, msg_id=5103, caption="base text", kind="photo")
+    # API contract (same body the editor sends): `caption` is the ORIGINAL
+    # text kept intact; the appended part rides in `template`.
+    r = c.post(f"/api/posts/{p.id}/caption-preview",
+               json={"caption": "base text", "mode": "append", "template": "tail"},
+               headers=H())
+    assert r.status_code == 200
+    assert r.json()["rendered"]["text"] == "base text\ntail"
+
+
+def test_caption_preview_404(env):
+    c = env["client"]
+    r = c.post("/api/posts/999999/caption-preview",
+               json={"caption": "x", "mode": "replace"}, headers=H())
+    assert r.status_code == 404
+
+
+def test_route_preview_legacy_and_topics_verdicts(env):
+    """FR-06 (product-completion): the route-preview endpoint reports the
+    PLANNED route through the real engine for BOTH modes — legacy (target
+    chat + rules.evaluate verdict) and topics (matching Topics + rejected
+    reasons). The client never derives a route itself."""
+    c = env["client"]
+    p = _seed_post(env, kind="video")
+    # legacy (default): target chat + compatibility verdict
+    r = c.post("/api/topics/route-preview", json={"post_id": p.id}, headers=H())
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["routing_mode"] == "legacy"
+    assert d["target_chat"] is None  # build_app default; honest "не определён"
+    leg = d["legacy"]
+    assert leg["allowed"] is True and leg["reason"] is None  # default rules allow video
+    # topics mode: one matching topic + one rejected by type filter
+    env["db"].set_routing_mode("topics")
+    t1 = env["db"].insert_topic(name="Vid", chat_id=-200, forum_topic_id=5,
+                                policy={"allow_video": True})
+    t2 = env["db"].insert_topic(name="NoVid", chat_id=-300, forum_topic_id=6,
+                                policy={"allow_video": False})
+    r2 = c.post("/api/topics/route-preview", json={"post_id": p.id}, headers=H())
+    d2 = r2.json()
+    assert d2["routing_mode"] == "topics"
+    allowed = [x for x in d2["route"] if x["reason"] is None]
+    rejected = [x for x in d2["route"] if x["reason"] is not None]
+    assert [x["topic_id"] for x in allowed] == [t1]
+    assert len(rejected) == 1 and rejected[0]["topic_id"] == t2
+    assert d2["topic_names"][str(t1)] == "Vid"
+    # disable the matching topic -> NO route, honestly reported
+    env["db"].update_topic(t1, enabled=False)
+    d3 = c.post("/api/topics/route-preview", json={"post_id": p.id},
+                headers=H()).json()
+    allowed3 = [x for x in d3["route"] if x["reason"] is None]
+    assert allowed3 == []  # route undefined — UI must say so

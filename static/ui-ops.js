@@ -310,7 +310,8 @@ function tgvQueueRow(t) {
     '<span class="qid">#' + tgvEsc(t.id) + '</span>' +
     '<span class="pill ' + tgvQueueTone(status) + '" title="' + tgvEsc(status) + '">' +
     tgvEsc(tgvQueueLabel(status)) + '</span></div>' +
-    '<div class="qsub">источник ' + tgvEsc(t.source_id) +
+    '<div class="qsub"><a href="#" class="qtopic" data-gosrc="' + tgvEsc(t.source_id) +
+    '" title="Открыть посты источника">источник ' + tgvEsc(t.source_id) + '</a>' +
     ' · сообщение ' + tgvEsc(t.tg_msg_id) +
     ' · попыток ' + tgvEsc(tries) + topic + '</div>' + err +
     ((act + nav) ? '<div class="qact">' + nav + act + '</div>' : '') +
@@ -345,6 +346,71 @@ function tgvRenderQueue(d) {
     '</div>';
   document.getElementById('ops-queue').innerHTML =
     tgvPaneHead('queue', 'Очередь') + state + stats + actions + rows;
+  tgvIntakeBlock();
+}
+
+// -- intake errors (FR-02, product-completion) --------------------------------
+// Messages whose capture / queue-add FAILED never become queue tasks, so they
+// are invisible in the queue list. The backend journals them (intake_errors,
+// schema v14); this block shows the operator the cause with «Повторить»
+// (safe re-add) and «Скрыть» (dismiss) actions. Rendered INTO the queue pane
+// asynchronously after the queue list itself.
+function tgvIntakeStageLabel(stage) {
+  if (stage === 'capture') return 'Захват поста';
+  if (stage === 'queue_enqueue') return 'Добавление в очередь';
+  if (stage === 'album_overflow') return 'Аномальный альбом';
+  return stage || 'приём';
+}
+
+function tgvIntakeRow(e) {
+  var when = '';
+  try {
+    when = new Date(Number(e.last_seen_at) * 1000).toLocaleString('ru-RU',
+      { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  } catch (ignored) { when = ''; }
+  var src = e.source_id != null
+    ? '<a href="#" class="qtopic" data-gosrc="' + tgvEsc(e.source_id) +
+      '" title="Открыть посты источника">' +
+      (e.source_title ? tgvEsc(e.source_title) : 'источник ' + tgvEsc(e.source_id)) + '</a>'
+    : 'приём';
+  var occ = Number(e.occurrences || 1) > 1
+    ? ' · повторено раз: ' + tgvEsc(e.occurrences) : '';
+  // FR-02 (data-integrity pass): album_overflow is NOT retryable — Telegram's
+  // 10-item cap is a server-side limit; a retry could never repair it. No
+  // false «Повторить» button: explain, keep the record dismissible, and link
+  // the (kept whole) post so the operator can handle it manually.
+  var isOverflow = e.stage === 'album_overflow';
+  var acts = isOverflow
+    ? '<span class="hint" style="font-size:12px">Группа превышает лимит Telegram '
+      + '(10 элементов) — повтор невозможен; автоотправка группы отклоняется. '
+      + 'Все элементы сохранены в посте.</span>'
+    : '<button type="button" class="ghost" data-iretry="' + tgvEsc(e.id) + '">Повторить</button>';
+  return '<div class="qrow" data-testid="intake-row" data-intake="' + tgvEsc(e.id) + '">' +
+    '<div class="qtop"><span class="pill bad" title="' + tgvEsc(e.stage) + '">' +
+    tgvEsc(tgvIntakeStageLabel(e.stage)) + '</span>' +
+    '<span class="qsub">' + src + ' · сообщение ' + tgvEsc(e.tg_msg_id) +
+    (when ? ' · ' + tgvEsc(when) : '') + occ + '</span></div>' +
+    '<div class="qerr">' + tgvEsc(tgvHumanLine(e.error_text) || e.error_text || '') +
+    (e.error_class ? ' (' + tgvEsc(e.error_class) + ')' : '') + '</div>' +
+    '<div class="qact">' + acts +
+    '<button type="button" class="ghost" data-idismiss="' + tgvEsc(e.id) + '">Скрыть</button>' +
+    '</div></div>';
+}
+
+function tgvIntakeBlock() {
+  api('/api/intake-errors').then(function (r) {
+    if (!r || !r.items || !r.items.length) return;
+    var el = document.getElementById('ops-queue');
+    if (!el) return;
+    var box = document.createElement('div');
+    box.setAttribute('data-testid', 'intake-errors');
+    box.innerHTML = '<div class="panehead" style="margin-top:12px"><b>Ошибки приёма (' +
+      r.items.length + ')</b></div>' +
+      '<div class="statrow"><span class="pill bad">внимание</span>' +
+      '<span>Эти сообщения не попали в очередь. Проверьте причину, повторите или скройте.</span></div>' +
+      r.items.map(tgvIntakeRow).join('');
+    el.appendChild(box);
+  }).catch(function () { /* the queue pane itself already reports API errors */ });
 }
 
 // -- history ---------------------------------------------------------------
@@ -372,7 +438,10 @@ function tgvHistoryRow(e) {
     '<div class="htop"><span class="pill ' + tone + '" title="' + tgvEsc(e.etype) + '"><span class="dot ' + tone +
     '"></span>' + tgvEsc(tgvEventLabel(e.etype, e.status)) + '</span>' +
     '<span class="htime">' + fmtHistoryTs(e.ts) + '</span></div>' +
-    (e.source_title ? '<div class="htitle">' + tgvEsc(e.source_title) + '</div>' : '') +
+    (e.source_id != null
+      ? '<div class="htitle"><a href="#" class="qtopic" data-gosrc="' + tgvEsc(e.source_id) +
+        '" title="Открыть посты источника">' + tgvEsc(e.source_title || ('источник ' + e.source_id)) + '</a></div>'
+      : '') +
     (hint ? '<div class="hint">' + tgvEsc(hint) + '</div>' : '') +
     (human ? '<div class="hdetail">' + tgvEsc(human) + '</div>' : '') +
     details + nav +
@@ -754,6 +823,9 @@ var TGV_RULE_TYPES = [
   ['allow_document', 'Документ'],
   ['allow_album', 'Альбом'],
   ['allow_text', 'Текст']
+  // allow_link is TRI-STATE (unset follows allow_text) — rendered as a
+  // dedicated select below the checkbox grid, never as a binary checkbox:
+  // a checkbox would silently PIN «Авто» (NULL) to false on every save.
 ];
 
 var TGV_KW_MODES = [
@@ -793,6 +865,12 @@ function tgvRulesFormHtml(r) {
   }).join('');
   return '<div class="card" style="margin:8px 0"><b>Типы контента</b>' +
       '<div class="chkgrid">' + typeHTML + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Ссылки</b>' +
+      '<select data-k="allow_link">' +
+        '<option value="auto"' + (r.allow_link == null ? ' selected' : '') + '>Авто (как текст)</option>' +
+        '<option value="1"' + (r.allow_link === true ? ' selected' : '') + '>Вкл</option>' +
+        '<option value="0"' + (r.allow_link === false ? ' selected' : '') + '>Выкл</option>' +
+      '</select></div>' +
     '<div class="card" style="margin:8px 0"><b>Длительность (сек)</b>' +
       '<div class="numgrid">' + tgvNumField('min_duration', 'мин', r.min_duration) +
       tgvNumField('max_duration', 'макс', r.max_duration) + '</div></div>' +
@@ -802,6 +880,15 @@ function tgvRulesFormHtml(r) {
     '<div class="card" style="margin:8px 0"><b>Разрешение (макс. сторона)</b>' +
       '<div class="numgrid">' + tgvNumField('min_resolution', 'мин', r.min_resolution) +
       tgvNumField('max_resolution', 'макс', r.max_resolution) + '</div></div>' +
+    '<div class="card" style="margin:8px 0"><b>Файлы (для документов)</b>' +
+      '<div class="fieldrow"><span>Расширения</span>' +
+      '<input type="text" data-k="file_exts" value="' +
+      tgvEsc(r.file_exts || '') + '" placeholder="mp4, mkv (пусто = без фильтра)"></div>' +
+      '<div class="fieldrow"><span>MIME-типы</span>' +
+      '<input type="text" data-k="file_mimes" value="' +
+      tgvEsc(r.file_mimes || '') + '" placeholder="video/mp4, image/* (пусто = без фильтра)"></div>' +
+      '<div class="hint">Фильтруется имя файла и фактический MIME из Telegram. ' +
+      'Сообщения без имени файла при заданном фильтре не пропускаются.</div></div>' +
     '<div class="card" style="margin:8px 0"><b>Ключевые слова</b>' +
       '<div class="fieldrow"><span>Включать</span>' +
       '<input type="text" data-k="include_keywords" value="' +
@@ -944,6 +1031,11 @@ function tgvRulesPreview() {
 
 function tgvRulesSave(scope, id) {
   var body = tgvCollectRules();
+  // allow_link tri-state: the select yields "auto"/"1"/"0"; "auto" is sent
+  // as the explicit "auto" marker (server stores the UNSET state instead of
+  // pinning false).
+  body.allow_link = body.allow_link === '1' ? true
+    : body.allow_link === '0' ? false : 'auto';
   ['min_duration', 'max_duration', 'min_size', 'max_size',
     'min_resolution', 'max_resolution'].forEach(function (k) {
     if (body[k] === '' || body[k] == null) body[k] = null;
@@ -1104,9 +1196,9 @@ var TGV_TOPICS = { list: [], mode: 'legacy', editId: null, formOpen: false,
 function tgvTopicTypes(policy) {
   var names = { allow_video: 'видео', allow_video_note: 'видео-заметки',
     allow_animation: 'GIF/MP4', allow_photo: 'фото', allow_document: 'документы',
-    allow_album: 'альбомы', allow_text: 'текст' };
+    allow_album: 'альбомы', allow_text: 'текст', allow_link: 'ссылки' };
   var keys = ['allow_video', 'allow_video_note', 'allow_animation', 'allow_photo',
-    'allow_document', 'allow_album', 'allow_text'];
+    'allow_document', 'allow_album', 'allow_text', 'allow_link'];
   return keys.map(function (k) {
     var v = policy ? policy[k] : undefined;
     var c = v ? 'background:rgba(45,150,90,.15);color:var(--ok,#1a7f37)' :
@@ -1176,6 +1268,13 @@ function tgvTopicFormHtml() {
     chk('allow_animation', 'GIF/MP4') + chk('allow_photo', 'фото') +
     chk('allow_document', 'документы') + chk('allow_album', 'альбомы') +
     chk('allow_text', 'текст') + '</div>' +
+    '<label>Ссылки <select data-tpf="allow_link">' +
+      '<option value="auto"' + (p.allow_link == null ? ' selected' : '') + '>Авто (как текст)</option>' +
+      '<option value="1"' + (p.allow_link === true ? ' selected' : '') + '>Вкл</option>' +
+      '<option value="0"' + (p.allow_link === false ? ' selected' : '') + '>Выкл</option>' +
+    '</select></label>' +
+    '<label>Расширения файлов (через запятую) <input data-tpf="file_exts" value="' + tgvEsc(p.file_exts || '') + '" placeholder="mp4, mkv"></label>' +
+    '<label>MIME-типы (через запятую) <input data-tpf="file_mimes" value="' + tgvEsc(p.file_mimes || '') + '" placeholder="video/mp4, image/*"></label>' +
     num('min_duration', 'Мин. длительность (с)', p.min_duration) +
     num('max_duration', 'Макс. длительность (с)', p.max_duration) +
     num('min_size', 'Мин. размер (Б)', p.min_size) +
@@ -1200,7 +1299,7 @@ function tgvTopicPreviewHtml() {
     '<div class="statrow"><b>Предпросмотр: ' + tgvEsc(t ? t.name : '') + '</b></div>' +
     tgvTopicActivityHtml() +
     '<label>Тип контента <select id="topicPreviewType">' +
-    ['video', 'video_note', 'animation', 'photo', 'document', 'album', 'other']
+    ['video', 'video_note', 'animation', 'photo', 'document', 'album', 'other', 'link']
       .map(function (m) { return '<option value="' + m + '"' + (TGV_TOPICS.mediaType === m ? ' selected' : '') + '>' + m + '</option>'; }).join('') +
     '</select></label>' +
     '<label>Текст/капшион <input id="topicPreviewText" value="" placeholder="(необязательно)"></label>' +
@@ -1256,6 +1355,9 @@ function tgvTopicCollect(form) {
     allow_animation: out.allow_animation, allow_photo: out.allow_photo,
     allow_document: out.allow_document, allow_album: out.allow_album,
     allow_text: out.allow_text,
+    // tri-state: "auto" -> null (follow allow_text); "1"/"0" -> true/false
+    allow_link: out.allow_link === '1' ? true : out.allow_link === '0' ? false : null,
+    file_exts: str('file_exts'), file_mimes: str('file_mimes'),
     min_duration: num('min_duration'), max_duration: num('max_duration'),
     min_size: num('min_size'), max_size: num('max_size'),
     min_resolution: num('min_resolution'), max_resolution: num('max_resolution'),
@@ -1350,7 +1452,8 @@ document.addEventListener('click', function (ev) {
       priority: cur.priority || 0, source_ids: cur.source_ids || [], category_ids: cur.category_ids || [],
       allow_video: p2.allow_video, allow_video_note: p2.allow_video_note, allow_animation: p2.allow_animation,
       allow_photo: p2.allow_photo, allow_document: p2.allow_document, allow_album: p2.allow_album,
-      allow_text: p2.allow_text,
+      allow_text: p2.allow_text, allow_link: p2.allow_link,
+      file_exts: p2.file_exts || null, file_mimes: p2.file_mimes || null,
       min_duration: p2.min_duration, max_duration: p2.max_duration, min_size: p2.min_size, max_size: p2.max_size,
       min_resolution: p2.min_resolution, max_resolution: p2.max_resolution,
       include_keywords: p2.include_keywords, exclude_keywords: p2.exclude_keywords,
@@ -1411,6 +1514,20 @@ document.addEventListener('click', function (ev) {
     }
     return;
   }
+  // FR-01 (product-completion): a queue/history/intake row's source opens
+  // that source's posts catalog — every «источник» mention is now a real
+  // navigation, not dead text.
+  var gsrc = ev.target.closest('[data-gosrc]');
+  if (gsrc) {
+    ev.preventDefault();
+    var sid = parseInt(gsrc.dataset.gosrc, 10);
+    if (!isNaN(sid) && window.tgvPosts && tgvPosts.openPosts) {
+      tgvPosts.openPosts(sid);
+    } else {
+      tgvToast('Раздел «Посты» недоступен', 'error');
+    }
+    return;
+  }
   if (ev.target.closest('#historyFilter')) { tgvHistoryToggle(); return; }
   var more = ev.target.closest('[data-historymore]');
   if (more) { tgvHistoryMore(more); return; }
@@ -1440,6 +1557,24 @@ document.addEventListener('click', function (ev) {
   if (retry) {
     api('/api/queue/' + retry.dataset.retry + '/retry', 'POST').then(function () {
       tgvToast('Задача возвращена в очередь');
+      tgvLoad('queue');
+    }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
+    return;
+  }
+
+  // intake-error journal (FR-02): safe re-add / dismiss
+  var iretry = ev.target.closest('[data-iretry]');
+  if (iretry) {
+    api('/api/intake-errors/' + iretry.dataset.iretry + '/retry', 'POST').then(function () {
+      tgvToast('Сообщение добавлено повторно');
+      tgvLoad('queue');
+    }).catch(function (e) { tgvToast('Не удалось повторить: ' + tgvErrorText(e.message), 'error'); });
+    return;
+  }
+  var idismiss = ev.target.closest('[data-idismiss]');
+  if (idismiss) {
+    api('/api/intake-errors/' + idismiss.dataset.idismiss + '/dismiss', 'POST').then(function () {
+      tgvToast('Ошибка приёма скрыта');
       tgvLoad('queue');
     }).catch(function (e) { tgvToast('Ошибка: ' + e.message, 'error'); });
     return;
@@ -1602,7 +1737,9 @@ if (typeof module !== 'undefined' && module.exports) {
     tgvRenderMonitor: tgvRenderMonitor, tgvRenderBackup: tgvRenderBackup,
     tgvRenderRules: tgvRenderRules, tgvShow: tgvShow, tgvLoad: tgvLoad,
     tgvEventLabel: tgvEventLabel, tgvQueueLabel: tgvQueueLabel,
-    tgvTopicFormHtml: tgvTopicFormHtml,
+    tgvIntakeRow: tgvIntakeRow, tgvIntakeStageLabel: tgvIntakeStageLabel,
+    tgvTopicFormHtml: tgvTopicFormHtml, tgvTopicCollect: tgvTopicCollect,
+    tgvRulesFormHtml: tgvRulesFormHtml,
     tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead,
     tgvErrorText: tgvErrorText, tgvRestore: tgvRestore,
     tgvDownload: tgvDownload, tgvImportFile: tgvImportFile,

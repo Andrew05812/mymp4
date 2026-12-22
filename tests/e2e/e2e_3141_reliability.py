@@ -42,6 +42,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -54,7 +55,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests" / "e2e"))
 
-from fixture_app import init_data  # noqa: E402
+from fixture_app import init_data
+
+# Cross-platform temp root (GitHub Actions runs these on Linux).
+_TMP = tempfile.gettempdir()  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 VIDEO_MSG_ID = 42423141
@@ -108,10 +112,10 @@ def main() -> int:
         return 2
     video_size = video.stat().st_size
 
-    workdir = Path(args.workdir or f"C:/Users/Andre/AppData/Local/Temp/qa-3141-{args.port}")
+    workdir = Path(args.workdir or f"{_TMP}/qa-3141-{args.port}")
     if workdir.exists():
         shutil.rmtree(workdir)
-    log_path = Path(f"C:/Users/Andre/AppData/Local/Temp/e2e-3141-fixture-{args.port}.log")
+    log_path = Path(f"{_TMP}/e2e-3141-fixture-{args.port}.log")
     base = f"http://127.0.0.1:{args.port}"
     initdata = init_data()
 
@@ -161,12 +165,12 @@ def main() -> int:
             base2 = f"http://127.0.0.1:{args.port + 1}"
             post_id2 = post_id
             if only_letters is None or "F" in only_letters:
-                wd2 = Path(f"C:/Users/Andre/AppData/Local/Temp/qa-3141-ttl-{args.port + 1}")
+                wd2 = Path(f"{_TMP}/qa-3141-ttl-{args.port + 1}")
                 if wd2.exists():
                     shutil.rmtree(wd2)
                 import os as _os
                 env2 = {**_os.environ, "MEDIA_TICKET_TTL": "6"}
-                log2 = Path(f"C:/Users/Andre/AppData/Local/Temp/e2e-3141-fixture2-{args.port}.log")
+                log2 = Path(f"{_TMP}/e2e-3141-fixture2-{args.port}.log")
                 fixture2 = subprocess.Popen(
                     [sys.executable, str(ROOT / "tests" / "e2e" / "fixture_app.py"),
                      "--port", str(args.port + 1), "--workdir", str(wd2),

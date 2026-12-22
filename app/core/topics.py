@@ -39,13 +39,15 @@ from app.core.rules import (
 # RuleConfig default".
 POLICY_FIELDS = (
     "allow_video", "allow_video_note", "allow_animation", "allow_photo",
-    "allow_document", "allow_album", "allow_text", "min_duration", "max_duration", "min_size",
+    "allow_document", "allow_album", "allow_text", "allow_link", "min_duration", "max_duration", "min_size",
     "max_size", "min_resolution", "max_resolution", "include_keywords",
     "exclude_keywords", "keyword_mode", "caption_mode", "caption_template",
+    "file_exts", "file_mimes",
 )
 
 _BOOL_POLICY = ("allow_video", "allow_video_note", "allow_animation",
-                "allow_photo", "allow_document", "allow_album", "allow_text")
+                "allow_photo", "allow_document", "allow_album", "allow_text",
+                "allow_link")
 _INT_POLICY = ("min_duration", "max_duration", "min_size", "max_size",
                "min_resolution", "max_resolution")
 
