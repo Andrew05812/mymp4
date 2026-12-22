@@ -1433,8 +1433,14 @@
           if (t) t.onclick = function () { api('/api/accounts/' + a.id + '/' + (paused ? 'enable' : 'disable'), 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
           var dbtn = node.querySelector('[data-act="disconnect"]');
           if (dbtn) dbtn.onclick = function () { api('/api/accounts/' + a.id + '/disconnect', 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
-          var rm = node.querySelector('[data-act="remove"]');
-          if (rm) rm.onclick = function () { if (confirm('Удалить аккаунт и переназначить его источники на основной?')) api('/api/accounts/' + a.id + '/remove', 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
+          if (rm) rm.onclick = function () {
+            // `connected` (live runtime state) is in closure scope from the
+            // forEach above; the server disconnects the live session before
+            // removing regardless — the warning is UI honesty, not a gate.
+            if (!confirm('Удалить аккаунт?' + (connected ? '\n\nВНИМАНИЕ: аккаунт подключён — активное Telegram-соединение будет разорвано.' : '')
+              + '\n\nЕго источники и задачи очереди будут переназначены на основной аккаунт. История и доставленный контент не затрагиваются.')) return;
+            api('/api/accounts/' + a.id + '/remove', 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); });
+          };
           var ib = node.querySelector('[data-act="import"]');
           if (ib) ib.onclick = function () { ib.disabled = true; ib.textContent = 'Импорт…';
             api('/api/accounts/' + a.id + '/refresh', 'POST').then(function (r) {

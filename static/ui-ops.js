@@ -705,8 +705,11 @@ function tgvImportFile(file) {
       'Импорт').then(function (ok) {
       if (!ok) return;
       api('/api/import', 'POST', payload).then(function (r) {
-        tgvToast('Импорт: +' + (r.added || 0) + ', обновлено ' + (r.updated || 0) +
-          ', конфликтов ' + (r.conflicts || 0) + ', ошибок ' + (r.errors || 0));
+        var msg = 'Импорт: +' + (r.added || 0) + ', обновлено ' + (r.updated || 0) +
+          ', конфликтов ' + (r.conflicts || 0) + ', ошибок ' + (r.errors || 0);
+        // 3.15.1 (QA owner audit #10): surface the WHY when something failed.
+        if (r.error) msg += '. Причина: ' + r.error;
+        tgvToast(msg, r.errors ? 'error' : 'ok');
         if (typeof load === 'function') load();
         tgvLoad('backup');
       }).catch(function (e) { tgvToast('Ошибка импорта: ' + e.message, 'error'); });
@@ -725,11 +728,15 @@ function tgvOpenSettings() {
       title: 'Настройки очереди',
       testid: 'settings-form',
       submitLabel: 'Сохранить',
+      // 3.15.1 (QA owner audit #5): the worker reads its parallel/attempts
+      // limits from the service environment, NOT from these settings —
+      // the form must not promise an effect it cannot have. Honest label.
+      description: 'Значения сохраняются в настройках. Параллельность и число попыток воркера задаются окружением службы (QUEUE_MAX_PARALLEL / QUEUE_MAX_ATTEMPTS) и применяются после её перезапуска.',
       fields: [
         { name: 'queue_max_parallel', label: 'Параллельная отправка',
           type: 'number', min: 1, max: 16, value: s.queue_max_parallel || '2' },
         { name: 'queue_max_attempts', label: 'Попыток на задачу',
-          type: 'number', min: 1, max: 20, value: s.queue_max_attempts || '3' },
+          type: 'number', min: 1, max: 100, value: s.queue_max_attempts || '3' },
         { name: 'ai_enabled', label: 'AI-подписи', type: 'select',
           value: s.ai_enabled === '0' ? '0' : '1',
           options: [{ value: '1', label: 'Включены' },

@@ -20,8 +20,14 @@ def export_json(database, pause_store) -> dict:
         "category_settings": [dict(r) for r in database.conn.execute(
             "SELECT * FROM category_settings").fetchall()],
         "pauses": pause_store.list_paused(),
+        # 3.15.1 security: the export NEVER carries auth material. `secret.*`
+        # was already excluded; `auth.*` holds the Argon2id password hash and
+        # the gate flag — exporting either let any granted user take the hash
+        # offline (and re-import it elsewhere). Only routing/config settings
+        # belong in a portable config file.
         "settings": {k: v for k, v in database.all_settings().items()
-                     if not k.startswith("secret.")},
+                     if not k.startswith("secret.")
+                     and not k.startswith("auth.")},
     }
 
 
@@ -114,7 +120,13 @@ def apply_import(database, payload: dict) -> dict:
                 "resume_at=excluded.resume_at, reason=excluded.reason",
                 (int(p["source_id"]), p.get("paused_at", time.time()),
                  p.get("resume_at"), p.get("reason")))
-        for k, v in payload.get("settings", {}).items():
+        # 3.15.1 security: an import must NEVER write auth material. Without
+        # this filter a crafted payload could replace `auth.password_hash`
+        # (taking over the Mini App) or flip `auth.gate_enabled` off — from
+        # any granted user, not just the owner.
+        for k, v in (payload.get("settings") or {}).items():
+            if str(k).startswith("auth.") or str(k).startswith("secret."):
+                continue
             conn.execute(
                 "INSERT INTO settings(key,value) VALUES(?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, str(v)))

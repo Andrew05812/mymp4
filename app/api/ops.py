@@ -838,14 +838,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         d = t.model_dump()
         return {k: d[k] for k in topics_mod.POLICY_FIELDS}
 
-    @locked
     @app.get("/api/topics", dependencies=[Depends(auth_dep)])
+    @locked
     def list_topics():
         return {"routing_mode": database.get_routing_mode(),
                 "topics": [t.to_dict() for t in database.list_topics()]}
 
-    @locked
     @app.put("/api/topics/routing-mode", dependencies=[Depends(auth_dep)])
+    @locked
     def set_routing_mode(body: dict = Body(...)):
         mode = (body or {}).get("routing_mode")
         try:
@@ -855,8 +855,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         database.audit("topics.routing_mode", detail=mode)
         return {"ok": True, "routing_mode": database.get_routing_mode()}
 
-    @locked
     @app.get("/api/topics/{topic_id}", dependencies=[Depends(auth_dep)])
+    @locked
     def get_topic(topic_id: int):
         t = database.get_topic(topic_id)
         if t is None:
@@ -915,8 +915,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         database.audit("topics.create", target=str(tid), detail=t.name.strip())
         return {"ok": True, "id": tid}
 
-    @locked
     @app.patch("/api/topics/{topic_id}", dependencies=[Depends(auth_dep)])
+    @locked
     def update_topic(topic_id: int, t: TopicIn = Body(...)):
         if database.get_topic(topic_id) is None:
             raise HTTPException(status_code=404, detail="topic not found")
@@ -956,8 +956,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         database.audit("topics.update", target=str(topic_id))
         return {"ok": True}
 
-    @locked
     @app.delete("/api/topics/{topic_id}", dependencies=[Depends(auth_dep)])
+    @locked
     def delete_topic(topic_id: int):
         # 3.15.1 backlog: deleting a topic while ACTIVE queue tasks are still
         # routed by it would silently change their destination mid-flight.
@@ -966,7 +966,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         t = database.get_topic(topic_id)
         if t is None:
             raise HTTPException(status_code=404, detail="topic not found")
-        active = _count_active_tasks_for_topic(topic_id)
+        active = _count_active_tasks_for_topic(t)
         if active > 0:
             raise HTTPException(
                 status_code=409,
@@ -977,27 +977,32 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         database.audit("topics.delete", target=str(topic_id))
         return {"ok": True}
 
-    def _count_active_tasks_for_topic(topic_id: int) -> int:
+    def _count_active_tasks_for_topic(topic) -> int:
         """ACTIVE (pending/processing/sending/retry_wait) queue tasks that the
         given topic would route. Reuses the EXACT scope matcher of the send
         path (topics.topic_matches_scope), so the guard can never claim a task
-        the router would not accept."""
+        the router would not accept.
+
+        3.15.1 (QA owner audit #7/#8): the caller passes the already-loaded
+        Topic (no second get_topic), categories come from ONE all_assignments()
+        read (no N+1), and a NULL source_id can never reach the matcher (the
+        send path would reject it too — queue.source_id is NOT NULL in the
+        schema, the branch is purely defensive)."""
         from app.core import topics as _topics_mod
-        topic = database.get_topic(topic_id)   # already a Topic object
-        if topic is None:
-            return 0
         rows = database.conn.execute(
             "SELECT source_id FROM queue WHERE deleted_at IS NULL "
             "AND status IN ('pending','processing','sending','retry_wait')"
         ).fetchall()
+        if not rows:
+            return 0
+        assignments = database.all_assignments()
         n = 0
         for r in rows:
             sid = r["source_id"]
-            try:
-                cat = database.assignment_for(int(sid)) if sid is not None else None
-            except Exception:
-                cat = None
-            matches, _reason = _topics_mod.topic_matches_scope(topic, sid, cat)
+            if sid is None:
+                continue   # defensive: the router cannot route it either
+            matches, _reason = _topics_mod.topic_matches_scope(
+                topic, sid, assignments.get(int(sid)))
             if matches:
                 n += 1
         return n
@@ -1010,8 +1015,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         date: str = ""
         time: str = ""
 
-    @locked
     @app.post("/api/topics/{topic_id}/preview", dependencies=[Depends(auth_dep)])
+    @locked
     def preview_topic(topic_id: int, p: TopicPreviewIn):
         t = database.get_topic(topic_id)
         if t is None:
@@ -1052,8 +1057,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     class TopicRoutePreviewIn(BaseModel):
         post_id: int
 
-    @locked
     @app.post("/api/topics/route-preview", dependencies=[Depends(auth_dep)])
+    @locked
     def route_preview(p: TopicRoutePreviewIn):
         """For a given post: which enabled Topics would receive it (and why).
         Uses the SAME evaluate() the send path uses AND the SAME stored
@@ -1254,8 +1259,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
     # -- settings ---------------------------------------------------------
     class SettingsIn(BaseModel):
-        queue_max_parallel: int | None = None
-        queue_max_attempts: int | None = None
+        # 3.15.1 (QA owner audit #5): server-side range validation — the UI
+        # min/max attributes alone were cosmetic (any int was stored).
+        queue_max_parallel: int | None = Field(default=None, ge=1, le=16)
+        queue_max_attempts: int | None = Field(default=None, ge=1, le=100)
         ai_enabled: bool | None = None
 
     @app.get("/api/settings", dependencies=[Depends(auth_dep)])
@@ -1274,19 +1281,27 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         return {"ok": True}
 
     # -- export -----------------------------------------------------------
+    # 3.15.1 security (QA owner audit #1/#2): export/import is a FULL config
+    # takeover (routes, rules, sources) — owner-only. The JSON export used to
+    # be readable by any granted user; even with the auth.* key filter the
+    # routing config itself must not be portable by non-owners.
     @app.get("/api/export", dependencies=[Depends(auth_dep)])
-    def export():
+    def export(x_init_data: str = Header(default="", alias="X-Init-Data")):
+        _require_owner(x_init_data)
         return importexport.export_json(database, pause_store)
 
     @app.get("/api/export/csv", dependencies=[Depends(auth_dep)])
-    def export_csv():
+    def export_csv(x_init_data: str = Header(default="", alias="X-Init-Data")):
+        _require_owner(x_init_data)
         from fastapi.responses import Response
         return Response(importexport.export_csv(database), media_type="text/csv",
                         headers={"Content-Disposition": "attachment; filename=sources.csv"})
 
     # -- import -----------------------------------------------------------
     @app.post("/api/import", dependencies=[Depends(auth_dep)])
-    def do_import(payload: dict = Body(...)):
+    def do_import(payload: dict = Body(...),
+                  x_init_data: str = Header(default="", alias="X-Init-Data")):
+        _require_owner(x_init_data)
         try:
             if db_lock is not None:
                 with db_lock:
@@ -2632,7 +2647,25 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             return {"ok": True}
 
         @app.post("/api/accounts/{account_id}/remove", dependencies=[Depends(auth_dep)])
-        def remove_account(account_id: int, reassign_to: int | None = Query(None)):
+        async def remove_account(account_id: int, reassign_to: int | None = Query(None)):
+            if account_store.get(account_id) is None:
+                raise HTTPException(status_code=404, detail="account not found")
+            # 3.15.1 (QA owner audit #6): a reassignment target must exist and
+            # must not be the account being removed — otherwise sources/tasks
+            # would dangle on a deleted row.
+            if reassign_to is not None:
+                if reassign_to == account_id:
+                    raise HTTPException(status_code=400,
+                                        detail="нельзя переназначить на удаляемый аккаунт")
+                if account_store.get(reassign_to) is None:
+                    raise HTTPException(status_code=400,
+                                        detail="целевой аккаунт не найден")
+            # 3.15.1 (QA owner audit #4): remove a CONNECTED account and the
+            # live Telethon session used to stay running (no disconnect) — the
+            # account row vanished while its client kept sending. Disconnect
+            # FIRST, then remove.
+            if account_manager is not None:
+                await account_manager.disconnect(account_id)
             r = account_store.remove(account_id, reassign_sources_to=reassign_to)
             if not r["ok"]:
                 raise HTTPException(status_code=409, detail=r.get("error", "cannot remove"))

@@ -24,6 +24,7 @@ from app.core.auth import TelegramAuth
 from app.core.db import Database
 from app.core.events import EventLog
 from app.core.password_auth import Access
+from app.core.pause import PauseStore
 from app.core.posts import PostStore
 from app.core.queue import Queue
 from app.core.rules import RuleResolver
@@ -57,6 +58,7 @@ def env(tmp_path):
     posts = PostStore(conn)
     access = Access(conn)
     account_store = AccountStore(conn)
+    pause_store = PauseStore(conn)
     auth = TelegramAuth(bot_tokens=[BOT], owner_id=OWNER,
                         max_age_seconds=3600)
     resolver = RuleResolver(conn)
@@ -67,13 +69,14 @@ def env(tmp_path):
 
     from app.api import build_app
     app = build_app(database=db, auth=auth, tg_client=TgFake(), events=el,
-                    queue=queue, pause_store=None,
+                    queue=queue,
                     rule_resolver=resolver, source_cache=None,
                     refresher=None, post_store=posts, access=access,
-                    account_store=account_store,
+                    account_store=account_store, pause_store=pause_store,
                     frame_dir=tmp_path / "frames", auth_required=False)
     yield {"db": db, "conn": conn, "resolver": resolver, "queue": queue,
-           "access": access, "client": TestClient(app), "tmp": tmp_path}
+           "access": access, "client": TestClient(app), "tmp": tmp_path,
+           "pause_store": pause_store}
     conn.close()
 
 
@@ -157,3 +160,85 @@ def test_delete_topic_terminal_task_does_not_block(env):
 def test_delete_topic_missing_404(env):
     r = env["client"].delete("/api/topics/999999", headers=H)
     assert r.status_code == 404
+
+# -- 3. QA owner-audit security fixes (3.15.1) -------------------------------
+
+def test_export_never_carries_auth_material(env):
+    from app.core import importexport
+    from app.core.pause import PauseStore
+    env["access"].set_password("Str0ngPass!123")
+    env["db"].set_setting("auth.access_days", "30")
+    env["db"].set_setting("rule.max_size", "100")
+    data = importexport.export_json(env["db"], PauseStore(env["conn"]))
+    keys = data["settings"]
+    assert not any(k.startswith("auth.") for k in keys), keys
+    assert not any(k.startswith("secret.") for k in keys), keys
+    assert "rule.max_size" in keys           # legit config still exports
+
+
+def test_import_never_writes_auth_material(env):
+    from app.core import importexport
+    from app.core.pause import PauseStore
+    env["access"].set_password("Str0ngPass!123")
+    before = env["access"]._stored_hash()
+    env["db"].set_setting("auth.gate_enabled", "1")
+    payload = importexport.export_json(env["db"], PauseStore(env["conn"]))
+    # a crafted payload trying to swap the hash / flip the gate:
+    payload["settings"]["auth.password_hash"] = "pbkdf2$fake$hash"
+    payload["settings"]["auth.gate_enabled"] = "0"
+    res = importexport.apply_import(env["db"], payload)
+    assert res["errors"] == 0
+    assert env["access"]._stored_hash() == before      # untouched
+    assert env["db"].get_setting("auth.gate_enabled") == "1"
+
+
+def test_export_and_import_are_owner_only(env):
+    c = env["client"]
+    r = c.get("/api/export", headers=H_OTHER)
+    assert r.status_code == 403, r.text
+    r = c.post("/api/import", json={"version": 1, "categories": [], "sources": []},
+               headers=H_OTHER)
+    assert r.status_code == 403, r.text
+    # owner passes
+    assert c.get("/api/export", headers=H).status_code == 200
+
+
+def test_settings_validate_ranges(env):
+    c = env["client"]
+    r = c.put("/api/settings", json={"queue_max_parallel": 0}, headers=H)
+    assert r.status_code in (400, 422), r.text
+    r = c.put("/api/settings", json={"queue_max_parallel": 999}, headers=H)
+    assert r.status_code in (400, 422), r.text
+    r = c.put("/api/settings", json={"queue_max_parallel": 4}, headers=H)
+    assert r.status_code == 200, r.text
+
+
+def test_remove_account_validates_reassign_target(env):
+    c = env["client"]
+    aid = 2
+    env["db"].conn.execute(
+        "INSERT INTO accounts(id,username,status,created_at) VALUES(?, 'qa2','active',0)",
+        (aid,))
+    env["db"].conn.commit()
+    r = c.post(f"/api/accounts/{aid}/remove", headers=H,
+               params={"reassign_to": aid})
+    assert r.status_code == 400, r.text          # self-target
+    r = c.post(f"/api/accounts/{aid}/remove", headers=H,
+               params={"reassign_to": 99999})
+    assert r.status_code == 400, r.text          # missing target
+    r = c.post("/api/accounts/99999/remove", headers=H)
+    assert r.status_code == 404, r.text          # unknown account
+
+
+def test_topic_delete_guard_counts_without_n_plus_one(env):
+    # regression for the guard refactor: it still counts correctly when
+    # multiple active tasks span categories (single all_assignments read).
+    c = env["client"]
+    tid = env["db"].insert_topic(name="Многоразовый-гард")
+    cat = env["db"].create_category("К1", topic_id=7, min_seconds=0)
+    env["db"].set_assignment(1001, cat)
+    env["queue"].enqueue(1001, 51)
+    env["queue"].enqueue(1002, 52)
+    r = c.delete(f"/api/topics/{tid}", headers=H)
+    assert r.status_code == 409, r.text
+    assert "2" in r.json()["detail"]
