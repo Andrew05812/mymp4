@@ -216,11 +216,22 @@ def test_singleton_hooks():
 # ---------------------------------------------------------------------------
 
 def _acc_env(tmp_path, uid=42, pwd="s3cret-PASS", owner=999999):
-    import sqlite3
+    """ACCESS TEST HARNESS — PRODUCTION DB MODEL, NOT A SHARED RAW CONN.
+
+    Regression (the once-observed `sqlite3.InterfaceError: bad parameter or
+    other API misuse` in password_auth.is_allowed from the thread pool):
+    miniapp_bot._handle calls is_access_granted() on the EVENT LOOP thread
+    (no lock) and _handle_password_attempt runs verify() via
+    asyncio.to_thread on a WORKER thread. A single raw sqlite3 connection
+    shared across those threads corrupts under concurrency (InterfaceError /
+    IndexError crosstalk) even with check_same_thread=False — reproduced
+    deterministically with the old harness. Production has used
+    ThreadLocalConnection (one connection per thread) since 3.9.0, so the
+    harness now uses the SAME model: per-thread connections, WAL file
+    locking, no shared cursor state."""
     from app.core import password_auth as pa
-    from app.core.db import Database
-    conn = sqlite3.connect(str(tmp_path / "a.db"), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
+    from app.core.db import Database, ThreadLocalConnection
+    conn = ThreadLocalConnection(tmp_path / "a.db", timeout=30)
     Database(conn)
     acc = pa.Access(conn, owner_id=owner)
     acc.set_password(pwd)
@@ -357,6 +368,62 @@ def test_concurrent_password_attempts_never_lose_increments(tmp_path):
     aio.run(scenario())
     row = conn.execute("SELECT fails FROM access_attempts WHERE user_id=42").fetchone()
     assert row["fails"] == 2  # no lost read-modify-write
+    conn.close()
+
+
+def test_concurrent_attempts_on_thread_local_conn_never_corrupt(tmp_path):
+    """REGRESSION for the once-observed `sqlite3.InterfaceError: bad
+    parameter or other API misuse` in password_auth.is_allowed from the
+    thread pool (known-limitations #10/#18, root cause NOW FOUND).
+
+    Root cause: the harness used to build Access over ONE RAW sqlite3
+    connection while miniapp_bot._handle touches it from TWO thread kinds
+    concurrently — the event loop thread (is_access_granted, unlocked) and
+    asyncio.to_thread workers (verify). A raw connection shared across
+    threads corrupts under concurrency (reproduced: InterfaceError and
+    IndexError crosstalk). The fix aligns the harness (and production has
+    used this model since 3.9.0): ThreadLocalConnection gives every thread
+    its own connection; WAL file locking keeps them consistent.
+
+    This test hammers exactly the production shape — event-loop-thread
+    grant checks + worker-thread verifies, concurrent — and asserts NO
+    exception escapes and the failure counter is exact."""
+    import asyncio as aio
+    import threading
+    acc, conn = _acc_env(tmp_path, uid=42)
+
+    errors: list[BaseException] = []
+    _LOCK = threading.RLock()
+
+    async def handle(uid: str, tag: str):
+        try:
+            # event-loop-thread step (is_access_granted -> is_allowed), NO lock:
+            acc.is_access_granted(int(uid))
+            # worker-thread step (verify), serialized by the production lock:
+            def _verify():
+                with _LOCK:
+                    return acc.verify(int(uid), "bad-" + tag)
+            await aio.to_thread(_verify)
+        except BaseException as e:  # pragma: no cover — the test's whole point
+            errors.append(e)
+
+    async def scenario():
+        # 25 rounds; each round has THREE concurrent handles on the SAME
+        # fresh uid (the corrupting shape: event-loop + worker threads at
+        # the same time). 3 attempts per uid stay below the 5-attempt
+        # lockout threshold, so every attempt must be counted.
+        for r in range(25):
+            uid = str(1000 + r)
+            await aio.gather(handle(uid, "a"), handle(uid, "b"),
+                             handle(uid, "c"))
+
+    aio.run(scenario())
+    assert not errors, f"concurrency corruption escaped: {errors[:3]!r}"
+    rows = conn.execute(
+        "SELECT user_id, fails FROM access_attempts").fetchall()
+    assert len(rows) == 25
+    assert all(r["fails"] == 3 for r in rows), \
+        "a lost read-modify-write or a corrupt counter row"
     conn.close()
 
 

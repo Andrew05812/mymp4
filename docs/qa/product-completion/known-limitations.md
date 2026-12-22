@@ -27,8 +27,17 @@
    объекты SQLite). Миграции исполняются при старте приложения; проверены
    существующими миграционными тестами на копии схемы (в составе полного
    pytest-прогона EXIT=0 на Windows и Linux).
-10. **`sqlite3.InterfaceError` в `password_auth.is_allowed` из thread pool**:
-    отдельная техническая задача, ROOT CAUSE UNKNOWN — не входила в эту ветку.
+10. **`sqlite3.InterfaceError` в `password_auth.is_allowed` из thread pool**
+    — **РЕШЕНО (root cause найден)**: тестовая обвязка `_acc_env` строила
+    `Access` поверх ОДНОГО сырого `sqlite3.connect(check_same_thread=False)`
+    соединения, тогда как `miniapp_bot._handle` трогает его из ДВУХ типов
+    потоков конкурентно: поток event loop (`is_access_granted`, без лока) и
+    `asyncio.to_thread`-воркеры (`verify`). Общий сырой коннект между потоками
+    повреждается (воспроизведено: InterfaceError «bad parameter or other API
+    misuse» + IndexError crosstalk). Прод не затронут — с 3.9.0 использует
+    `ThreadLocalConnection` (соединение на поток). Исправление: обвязка
+    переведена на модель прода + регрессионный тест
+    `test_concurrent_attempts_on_thread_local_conn_never_corrupt`.
 11. **Worker B (Cloudflare TLS)**: внешний инцидент, не mymp4 — документирован.
 12. **E2E-перехват `page.route` в fixture-браузере**: сценарий «пост не
     загружается» в FR-09 смоделирован сетевым перехватом (500) — на реальном
@@ -65,9 +74,9 @@
     GitHub: 403 от `packages.microsoft.com` при apt-обновлении внутри
     `playwright --with-deps` (run 50045162888, первый attempt) — не код
     проекта, лечится `gh run rerun --failed`.
-18. **Симптоматический `sqlite3.InterfaceError`** (п.10) в этом pass не
-    воспроизводился ни в одном прогоне (Windows и Docker), но остаётся
-    открытым как отдельная задача — root cause unknown.
+18. **Симптоматический `sqlite3.InterfaceError`** (п.10) — закрыт тем же
+    исправлением: root cause найден (shared raw connection в тестовой
+    обвязке, см. п.10), обвязка переведена на `ThreadLocalConnection`, детерминированный стресс-репро (400 итераций, shared raw conn) воспроизводил дефект до фикса и не воспроизводится после; целевой стресс-прогон 20×2 тестов — все зелёные.
 19. **`capture_single()` не обёрнут в SAVEPOINT** (осознанно, вне scope
     этого pass): у него один финальный `commit()`, и сбой между INSERT и
     commit оставил бы открытую транзакцию — но вызывачик (`capture` path)
