@@ -2650,6 +2650,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         async def remove_account(account_id: int, reassign_to: int | None = Query(None)):
             if account_store.get(account_id) is None:
                 raise HTTPException(status_code=404, detail="account not found")
+            # Refuse the PRIMARY account BEFORE any disconnect: the removal
+            # would fail with 409 anyway, and disconnecting it first would
+            # leave the main live session torn down for nothing (QA
+            # verifier finding H.2).
+            if account_id == 1:
+                raise HTTPException(status_code=409,
+                                    detail="основной аккаунт нельзя удалить")
             # 3.15.1 (QA owner audit #6): a reassignment target must exist and
             # must not be the account being removed — otherwise sources/tasks
             # would dangle on a deleted row.

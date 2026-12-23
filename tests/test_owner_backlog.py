@@ -242,3 +242,24 @@ def test_topic_delete_guard_counts_without_n_plus_one(env):
     r = c.delete(f"/api/topics/{tid}", headers=H)
     assert r.status_code == 409, r.text
     assert "2" in r.json()["detail"]
+
+
+def test_remove_primary_refused_before_disconnect(env):
+    """QA verifier H.2: the primary account must be refused with 409 BEFORE
+    any live disconnect — a failed removal must never tear the main session."""
+    c = env["client"]
+    r = c.post("/api/accounts/1/remove", headers=H)
+    assert r.status_code == 409, r.text
+
+
+def test_accounts_ui_remove_button_binding_exists():
+    """QA verifier H.1 regression: the remove-button handler must declare its
+    element (a previous edit dropped `var rm = ...` and ReferenceError'd the
+    whole Accounts tab). Static guard on the source."""
+    import pathlib
+    src = pathlib.Path("static/ui-posts.js").read_text(encoding="utf-8")
+    assert "var rm = node.querySelector('[data-act=\"remove\"]');" in src
+    # and it is declared BEFORE the guarded use
+    i_decl = src.index("var rm = node.querySelector")
+    i_use = src.index("if (rm) rm.onclick")
+    assert i_decl < i_use

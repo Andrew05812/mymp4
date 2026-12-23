@@ -1433,6 +1433,7 @@
           if (t) t.onclick = function () { api('/api/accounts/' + a.id + '/' + (paused ? 'enable' : 'disable'), 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
           var dbtn = node.querySelector('[data-act="disconnect"]');
           if (dbtn) dbtn.onclick = function () { api('/api/accounts/' + a.id + '/disconnect', 'POST').then(loadAccounts).catch(function (e) { toast(e.message, 'error'); }); };
+          var rm = node.querySelector('[data-act="remove"]');
           if (rm) rm.onclick = function () {
             // `connected` (live runtime state) is in closure scope from the
             // forEach above; the server disconnects the live session before
