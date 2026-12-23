@@ -257,7 +257,7 @@ def main():
 
         dismiss_form()
         # 10. empty + extreme rule keywords
-        pg.click("#tab-rules")
+        pg.click("#tab-more"); pg.click("#tab-rules")
         pg.wait_for_timeout(900)
         kw = pg.locator('[data-k=include_keywords]')
         if kw.count():

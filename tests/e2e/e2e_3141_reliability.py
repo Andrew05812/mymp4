@@ -258,7 +258,7 @@ def phase_a(base, initdata, new_page, verdict):
     try:
         p.goto(f"{base}/qa", wait_until="domcontentloaded")
         p.wait_for_function("() => !!window.tgvPosts", timeout=15000)
-        p.click("#tab-access")
+        p.click("#tab-more"); p.click("#tab-access")
         p.wait_for_selector("#accessPwd [data-pw]", timeout=15000)
 
         # A1: no password yet -> «Задать пароль» is offered (3.14.1)
@@ -378,7 +378,7 @@ def phase_b(base, new_page, verdict):
         _check(verdict, "net_online_tab_refreshed", True)
 
         # diagnostics ring buffer recorded the transitions, no secrets
-        p.click("#tab-monitor")
+        p.click("#tab-more"); p.click("#tab-monitor")
         p.wait_for_selector("#tgvDiagBox", timeout=10000)
         diag = p.evaluate(
             "() => (window.tgvDiag && window.tgvDiag.buf || []).map(e => e.d + '|' + e.kind)")
@@ -450,11 +450,12 @@ def _open_video(p, base, post_id, stall=None, pre_click=None):
         p.wait_for_selector(card, timeout=15000)
     p.click(card)
     v_sel = f"#previewModal.open video.vplayer[data-post='{post_id}']"
-    p.wait_for_selector(v_sel, timeout=15000)
     # 3.15.3 poster-first: the preview shows the frame + a ▶ button; the
-    # ticket/stream only starts on the FIRST tap. The E2E performs that tap
-    # here — everything below still proves the real streaming/recovery.
+    # <video> stays HIDDEN until the first tap (bytes/ticket start only then),
+    # so we wait for it ATTACHED, tap ▶, and only then require visibility.
+    p.wait_for_selector(v_sel, state="attached", timeout=15000)
     p.click("#previewModal.open .vwrap .vplay")
+    p.wait_for_selector(v_sel, state="visible", timeout=15000)
     p.wait_for_function(
         """(sel) => { const v = document.querySelector(sel);
              return !!(v && v.src && v.src.includes('ticket=')); }""",
@@ -1228,12 +1229,21 @@ def phase_h(base, post_id, new_page, verdict):
         p.wait_for_function("() => !!window.tgvPosts", timeout=15000)
         # switch tabs while requests are in flight
         for tab in ("queue", "history", "monitor", "posts", "srcs"):
+            # 3.15.3: secondary tabs live under «Ещё» — open the sheet first
+            # so the target tab is actually visible/clickable.
+            if tab in ("monitor", "rules", "topics", "backup", "accounts", "access"):
+                p.click("#tab-more")
             p.click(f"#tab-{tab}")
             p.wait_for_timeout(120)
         p.wait_for_timeout(1500)
         _check(verdict, "tab_switch_no_errors", not errors, errors[:3])
         # editor: open/close x3 with real UI
         p.click("#tab-posts")
+        # 3.15.3: the default «только опубликованные» may hide the injected post
+        p.wait_for_selector("#allPub", timeout=15000)
+        if p.is_checked("#allPub"):
+            p.uncheck("#allPub")
+            p.wait_for_timeout(600)
         p.wait_for_selector("#allList .postcard", timeout=15000)
         ok = True
         for _ in range(3):

@@ -272,7 +272,7 @@ def main():
 
         # ---------- 10. monitor ----------
         close_dialogs(pg)
-        pg.click("#tab-monitor")
+        pg.click("#tab-more"); pg.click("#tab-monitor")
         pg.wait_for_timeout(900)
         pg.wait_for_selector("[data-testid=monitor-row], .tgv-empty")
         n_mon = pg.locator("[data-testid=monitor-row]").count()
@@ -281,7 +281,7 @@ def main():
 
         # ---------- 11. rules ----------
         close_dialogs(pg)
-        pg.click("#tab-rules")
+        pg.click("#tab-more"); pg.click("#tab-rules")
         pg.wait_for_timeout(900)
         pg.wait_for_selector("#ruleForm select, #ruleForm input, #ruleForm .tgv-state")
         pg.screenshot(path=str(rep.out / "28-rules.png"), full_page=True)
@@ -310,7 +310,7 @@ def main():
 
         # ---------- 12. backup ----------
         close_dialogs(pg)
-        pg.click("#tab-backup")
+        pg.click("#tab-more"); pg.click("#tab-backup")
         pg.wait_for_timeout(900)
         pg.wait_for_selector("[data-backupcreate], .tgv-empty")
         n_bk_before = pg.locator("[data-testid=backup-card]").count()

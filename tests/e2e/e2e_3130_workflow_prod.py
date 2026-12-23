@@ -146,6 +146,10 @@ def main() -> int:
             'Не удалось загрузить' state with a real 'Повторить' button —
             retry through THAT button instead of failing the run."""
             for i in range(tries):
+                # 3.15.3: второстепенные вкладки живут в меню «Ещё».
+                if tab_id in ("#tab-monitor", "#tab-rules", "#tab-topics",
+                              "#tab-backup", "#tab-accounts", "#tab-access"):
+                    page.click("#tab-more")
                 page.click(tab_id)
                 try:
                     page.wait_for_selector(ready_sel, timeout=30000)

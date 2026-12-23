@@ -91,6 +91,7 @@ def main():
             pg = ctx.new_page()
             pg.goto(f"{BASE}/qa?theme=light", wait_until="networkidle", timeout=30000)
             pg.wait_for_selector("#tabnav", timeout=15000)
+            pg.click("#tab-more")  # 3.15.3: secondary tabs live under «Ещё»
             pg.click(f"#{tab}"); pg.wait_for_timeout(700)
             # capture the active panel text (heuristic: the visible tab panel)
             txt = pg.evaluate("""() => {

@@ -95,7 +95,7 @@ def capture(base, shots, owner_idata, user_idata) -> None:
             # owner-only: the access tab
             if role == "owner":
                 page.set_viewport_size({"width": 414, "height": 896})
-                page.click("#tab-access")
+                page.click("#tab-more"); page.click("#tab-access")
                 page.wait_for_selector("#ops-access:not([hidden])", timeout=8000)
                 page.wait_for_timeout(500)
                 for w in WIDTHS:

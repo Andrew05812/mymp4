@@ -244,7 +244,7 @@ def _screenshots(base, SRC, token):
             p.screenshot(path=str(OUT / f"posts-{w}.png"), full_page=True)
             if w >= 768:
                 try:
-                    p.click("#tab-accounts", timeout=8000)
+                    p.click("#tab-more"); p.click("#tab-accounts", timeout=8000)
                     p.wait_for_timeout(400)
                     p.screenshot(path=str(OUT / f"accounts-{w}.png"), full_page=True)
                 except Exception:

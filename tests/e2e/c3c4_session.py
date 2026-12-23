@@ -43,7 +43,7 @@ def main():
         pg.goto(BASE + "/qa", wait_until="domcontentloaded")
         pg.wait_for_selector("#tabnav")
         pg.wait_for_selector("[data-testid=source]")
-        pg.click("#tab-backup")
+        pg.click("#tab-more"); pg.click("#tab-backup")
         pg.wait_for_selector("[data-backupcreate]")
         pg.wait_for_timeout(600)
         pg.screenshot(path=str(OUT / "01-backup-pane.png"))

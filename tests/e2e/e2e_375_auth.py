@@ -152,6 +152,9 @@ def run(base: str, port: int, shots: Path) -> None:
              media_pid is not None, f"post_id={media_pid}")
 
         # ---------------- 2. OWNER: add user in the 'Доступ' tab (UI) --------
+        # 3.15.3: «Доступ» живёт в меню «Ещё» — открываем его и лишь затем
+        # проверяем видимость вкладки владельцу.
+        po.click("#tab-more")
         po.wait_for_selector("#tab-access", state="visible", timeout=10000)
         step("2. the 'Доступ' tab is visible to the owner", po.is_visible("#tab-access"))
         po.click("#tab-access")
@@ -216,6 +219,7 @@ def run(base: str, port: int, shots: Path) -> None:
         po.on("dialog", lambda d: d.accept())  # the revoke prompt()
         po.goto(base + f"/qa?theme=light&initdata={urllib.request.quote(owner_idata)}",
                 wait_until="networkidle", timeout=30000)
+        po.click("#tab-more")
         po.wait_for_selector("#tab-access", state="visible", timeout=10000)
         po.click("#tab-access")
         po.wait_for_selector(
