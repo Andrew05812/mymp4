@@ -48,8 +48,15 @@ def message_link(*, chat_id: int, msg_id: int, username: str | None = None,
                           source_id=source_id, origin_chat=chat_id,
                           origin_msg_id=msg_id)
     # Channel supergroups (chat_id < -1e15 convention) expose t.me/c/<id>.
+    # 3.15.3 BUGFIX: the <id> in t.me/c/ is the INTERNAL id — the '-100'
+    # prefix must be STRIPPED (-1001234567890 -> t.me/c/1234567890). The old
+    # code kept the leading 100 and produced links that open nowhere — a
+    # root cause of the owner's «гиперпереходы не работают» report.
     if isinstance(chat_id, int) and chat_id < -1_000_000_000_000_000:
-        return TgLink(url=f"https://t.me/c/{-chat_id}/{msg_id}",
+        internal = str(-chat_id)
+        if internal.startswith("100"):
+            internal = internal[3:]
+        return TgLink(url=f"https://t.me/c/{internal}/{msg_id}",
                       reason="channel link; opens for members",
                       source_id=source_id, origin_chat=chat_id,
                       origin_msg_id=msg_id)

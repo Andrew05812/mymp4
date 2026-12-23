@@ -304,6 +304,15 @@ function tgvQueueRow(t) {
   var topic = t.dest_topic_name
     ? ' · <a href="#" class="qtopic" data-gotopics="' + (t.dest_topic_id || '') + '" title="Открыть вкладку Топики">→ ' + tgvEsc(t.dest_topic_name) + '</a>'
     : '';
+  // 3.15.3: гиперпереходы в Telegram — исходное сообщение (↗) и
+  // опубликованное сообщение (когда доставка подтверждена).
+  var srcHref = (t.src_link && t.src_link.url) || tgvMsgLink(t.source_id, t.tg_msg_id);
+  var srcLink = srcHref
+    ? ' <a href="' + tgvEsc(srcHref) + '" target="_blank" rel="noopener" title="Открыть сообщение источника в Telegram">↗</a>'
+    : '';
+  var destLink = (t.dest_link && t.dest_link.url)
+    ? ' · <a href="' + tgvEsc(t.dest_link.url) + '" target="_blank" rel="noopener" title="Открыть опубликованное сообщение">опубликовано ↗</a>'
+    : '';
   return '<article class="qrow" data-testid="queue-row">' +
     '<div class="qtop">' +
     check +
@@ -312,43 +321,107 @@ function tgvQueueRow(t) {
     tgvEsc(tgvQueueLabel(status)) + '</span></div>' +
     '<div class="qsub">' + (t.source_id != null
       ? '<a href="#" class="qtopic" data-gosrc="' + tgvEsc(t.source_id) +
-        '" title="Открыть посты источника">источник ' + tgvEsc(t.source_id) + '</a>'
+        '" title="Открыть посты источника">источник ' + tgvEsc(t.source_id) + '</a>' + srcLink
       : '<span>источник неизвестен</span>') +
     ' · сообщение ' + tgvEsc(t.tg_msg_id) +
-    ' · попыток ' + tgvEsc(tries) + topic + '</div>' + err +
+    ' · попыток ' + tgvEsc(tries) + topic + destLink + '</div>' + err +
     ((act + nav) ? '<div class="qact">' + nav + act + '</div>' : '') +
     '</article>';
 }
 
+// 3.15.3: клиентский fallback-построитель ссылки на сообщение источника,
+// когда бэкенд не отдал готовую ссылку (строки ошибок приёма). Те же честные
+// правила, что и в app/core/links.py: публичный — t.me/<username>, приватная
+// супергруппа (-100…) — t.me/c/<id> (открывается участникам). Профиль
+// приватного канала без username ссылкой не открывается НИГДЕ — не выдумываем.
+function tgvMsgLink(sourceId, msgId) {
+  try {
+    var list = (window.tgvState && window.tgvState.sources) || [];
+    var s = null;
+    for (var i = 0; i < list.length; i++) if (list[i].id === sourceId) { s = list[i]; break; }
+    var user = s && s.username ? String(s.username).replace(/^@/, '') : '';
+    if (user) {
+      return 'https://t.me/' + user + (msgId != null ? '/' + msgId : '');
+    }
+    var sid = String(sourceId == null ? '' : sourceId);
+    if (msgId != null && sid.indexOf('-100') === 0) {
+      return 'https://t.me/c/' + sid.slice(4) + '/' + msgId;
+    }
+  } catch (e) { /* никогда не роняем рендер ради ссылки */ }
+  return null;
+}
+
 function tgvRenderQueue(d) {
   d = d || {};
-  var c = d.counts || {};
-  var items = d.items || [];
+  // 3.15.3: помним загруженные строки между перезагрузками — кнопка
+  // «Показать раньше» догружает страницу ЗА ТЕКУЩЕЙ (offset), а не заменяет
+  // список (раньше к более ранним задачам пролистать было нельзя).
+  if (d.items) TGV_QUEUE.items = d.items;
+  if (d.counts) TGV_QUEUE.counts = d.counts || {};
+  if (d.paused != null) TGV_QUEUE.paused = !!d.paused;
+  var c = TGV_QUEUE.counts;
+  var items = TGV_QUEUE.items;
   var total = 0;
   ['pending', 'processing', 'sending', 'retry_wait', 'delivery_unknown',
     'succeeded', 'dead_letter', 'cancelled'].forEach(function (k) {
     total += Number(c[k] || 0);
   });
   var stats = tgvQueueSummary(c, total);
-  var state = d.paused
+  var state = TGV_QUEUE.paused
     ? '<div class="statrow">' + tgvPill('пауза', 'bad') +
       '<span>Новые видео не отправляются, пока очередь на паузе</span></div>'
     : '<div class="statrow">' + tgvPill('активна', 'ok') +
       '<span>Очередь отправляет видео автоматически</span></div>';
   var rows = items.map(tgvQueueRow).join('');
   if (!rows) rows = tgvEmpty('Очередь пуста. Новые видео появятся здесь автоматически.');
-  var actions = '<div class="toolbar">' +
-    '<button type="button" class="ghost" data-qpause="' + (d.paused ? 'resume' : 'pause') + '">' +
-    (d.paused ? 'Возобновить очередь' : 'Приостановить очередь') + '</button>' +
+  // 3.15.3: фильтр статусов — «только ошибки» и т.п. (бэкенд умеет
+  // список статусов через запятую — одна согласованная выборка).
+  function fopt(v, label) {
+    return '<option value="' + v + '"' + (TGV_QUEUE.status === v ? ' selected' : '') + '>' + label + '</option>';
+  }
+  var filter = '<select id="qFilter" aria-label="Фильтр очереди" style="max-width:170px">' +
+    fopt('', 'Все задачи') +
+    fopt('pending,processing,sending,retry_wait', 'В работе') +
+    fopt('dead_letter,failed,delivery_unknown', 'Только ошибки') +
+    fopt('succeeded,cancelled', 'Завершённые') +
+    '</select>';
+  var older = items.length < total
+    ? '<button type="button" class="ghost" data-qmore>Показать раньше (ещё ' +
+      (total - items.length) + ')</button>'
+    : '';
+  var actions = '<div class="toolbar">' + filter +
+    '<button type="button" class="ghost" data-qpause="' + (TGV_QUEUE.paused ? 'resume' : 'pause') + '">' +
+    (TGV_QUEUE.paused ? 'Возобновить очередь' : 'Приостановить очередь') + '</button>' +
     (c.dead_letter || c.failed
       ? '<button type="button" class="ghost" data-qretryall>Повторить ошибки (' +
         ((c.dead_letter || 0) + (c.failed || 0)) + ')</button>'
       : '') +
     '<button type="button" class="ghost" data-qbulkdel style="display:none">Удалить выбранные</button>' +
+    older +
     '</div>';
   document.getElementById('ops-queue').innerHTML =
     tgvPaneHead('queue', 'Очередь') + state + stats + actions + rows;
   tgvIntakeBlock();
+}
+
+// 3.15.3: догрузка более ранних страниц очереди (окно 50 строк).
+function tgvQueueMore(btn) {
+  if (TGV_QUEUE.loadingMore) return;
+  TGV_QUEUE.loadingMore = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Загрузка…'; }
+  var params = 'limit=50&offset=' + TGV_QUEUE.items.length;
+  if (TGV_QUEUE.status) params = 'status=' + encodeURIComponent(TGV_QUEUE.status) + '&' + params;
+  api('/api/queue?' + params)
+    .then(function (dd) {
+      TGV_QUEUE.items = TGV_QUEUE.items.concat(dd.items || []);
+      TGV_QUEUE.loadingMore = false;
+      tgvRenderQueue({ items: TGV_QUEUE.items, counts: dd.counts, paused: dd.paused });
+    })
+    .catch(function (e) {
+      TGV_QUEUE.loadingMore = false;
+      tgvToast('Не удалось загрузить раньше: ' + e.message, 'error');
+      tgvRenderQueue({});
+    });
 }
 
 // -- intake errors (FR-02, product-completion) --------------------------------
@@ -373,7 +446,13 @@ function tgvIntakeRow(e) {
   var src = e.source_id != null
     ? '<a href="#" class="qtopic" data-gosrc="' + tgvEsc(e.source_id) +
       '" title="Открыть посты источника">' +
-      (e.source_title ? tgvEsc(e.source_title) : 'источник ' + tgvEsc(e.source_id)) + '</a>'
+      (e.source_title ? tgvEsc(e.source_title) : 'источник ' + tgvEsc(e.source_id)) + '</a>' +
+      // 3.15.3: ↗ на исходное сообщение в Telegram (публичные и приватные
+      // супергруппы — t.me/c/ для участников).
+      (function () {
+        var href = tgvMsgLink(e.source_id, e.tg_msg_id);
+        return href ? ' <a href="' + tgvEsc(href) + '" target="_blank" rel="noopener" title="Открыть сообщение в Telegram">↗</a>' : '';
+      })()
     : 'приём';
   var occ = Number(e.occurrences || 1) > 1
     ? ' · повторено раз: ' + tgvEsc(e.occurrences) : '';
@@ -1064,8 +1143,16 @@ function tgvRulesSave(scope, id) {
   }).catch(function (e) { toast('Ошибка сохранения: ' + e.message, 'error'); });
 }
 // -- panes and interaction --------------------------------------------------
+// 3.15.3: эти вкладки скрыты в меню «Ещё» (компактная нижняя навигация).
+var TGV_SECONDARY = ['monitor', 'rules', 'topics', 'backup', 'accounts', 'access'];
+// 3.15.3: состояние очереди между перезагрузками — фильтр статусов и
+// сколько строк уже загружено (кнопка «Показать раньние»). 
+var TGV_QUEUE = { status: '', items: [], counts: {}, paused: false, loadingMore: false };
 var TGV_PANES = {
-  queue: { title: 'Очередь', path: '/api/queue', render: tgvRenderQueue },
+  queue: { title: 'Очередь', path: '/api/queue', render: tgvRenderQueue,
+    query: function () {
+      return TGV_QUEUE.status ? '?status=' + encodeURIComponent(TGV_QUEUE.status) : '';
+    } },
   // 3.9.0 / FR-09: global "Предыдущие посты". Rendered by tgvPosts (loaded
   // later) via the tab click handler, same delegation pattern as accounts.
   posts: { title: 'Посты', path: null, render: function (el) {
@@ -1137,7 +1224,7 @@ function tgvLoad(id) {
     return;
   }
   el.innerHTML = tgvPaneHeadHtml(id, conf.title) + tgvSkeleton(3);
-  api(conf.path).then(function (d) {
+  api(conf.path + (typeof conf.query === 'function' ? conf.query() : '')).then(function (d) {
     conf.render(d);
     // 3.13.0 T9.3: re-apply a pending topic preview after the fetch (a
     // queue-row click lands here while the pane is loading).
@@ -1166,6 +1253,22 @@ function tgvShow(tab) {
       btns[i].classList.toggle('on', on);
       btns[i].setAttribute('aria-selected', on ? 'true' : 'false');
     }
+  }
+  // 3.15.3: второстепенные вкладки живут в меню «Ещё» (#moreSheet) — их
+  // состояние и подсветка самой кнопки «Ещё» обновляются здесь же.
+  var sheet = document.getElementById('moreSheet');
+  if (sheet) {
+    var sbtns = sheet.querySelectorAll('button[data-tab]');
+    for (var s = 0; s < sbtns.length; s++) {
+      var son = sbtns[s].dataset.tab === tab;
+      sbtns[s].classList.toggle('on', son);
+      sbtns[s].setAttribute('aria-selected', son ? 'true' : 'false');
+    }
+  }
+  var moreBtn = document.getElementById('tab-more');
+  if (moreBtn) {
+    var secondary = TGV_SECONDARY.indexOf(tab) >= 0;
+    moreBtn.classList.toggle('on', secondary);
   }
   var ids = Object.keys(TGV_PANES);
   for (var j = 0; j < ids.length; j++) {
@@ -1226,11 +1329,20 @@ function tgvTopicById(id) {
   return null;
 }
 
+function tgvTopicSrcName(id) {
+  var list = (window.tgvState && window.tgvState.sources) || [];
+  for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i].title || ('#' + id);
+  return '#' + id;
+}
+
 function tgvTopicCard(t) {
   var dest = (t.chat_id ? t.chat_id : 'цель по умолчанию') +
     (t.topic_id != null ? ' / #' + t.topic_id : '');
   var scope = [];
-  if (t.source_ids && t.source_ids.length) scope.push('источники: ' + t.source_ids.join(', '));
+  // 3.15.3: человекочитаемые имена источников вместо «голых» id.
+  if (t.source_ids && t.source_ids.length) {
+    scope.push('источники: ' + t.source_ids.map(tgvTopicSrcName).join(', '));
+  }
   if (t.category_ids && t.category_ids.length) scope.push('категории: ' + t.category_ids.join(', '));
   if (!scope.length) scope.push('все источники');
   return '<div class="mstats tgv-topic" data-testid="topic-card-' + t.id + '">' +
@@ -1271,10 +1383,16 @@ function tgvTopicFormHtml() {
   }
   return '<form id="topicForm" class="tgv-form">' +
     '<h4>' + (TGV_TOPICS.editId != null ? 'Редактирование: ' + tgvEsc(e.name || '') : 'Новый топик') + '</h4>' +
+    // 3.15.3: форма сгруппирована по смыслу (было полотно из 20 полей).
+    '<fieldset><legend>Куда доставлять</legend>' +
     '<label>Название <input data-tpf="name" value="' + tgvEsc(e.name || '') + '" required></label>' +
     '<label>Chat ID (пусто = цель по умолчанию) <input type="number" data-tpf="chat_id" value="' + (e.chat_id == null ? '' : e.chat_id) + '"></label>' +
     '<label>Forum Topic ID (пусто = без темы) <input type="number" data-tpf="topic_id" value="' + (e.topic_id == null ? '' : e.topic_id) + '"></label>' +
-    '<label>Приоритет <input type="number" data-tpf="priority" value="' + (e.priority == null ? 0 : e.priority) + '"></label>' +
+    '<label>Приоритет (больше = выше) <input type="number" data-tpf="priority" value="' + (e.priority == null ? 0 : e.priority) + '"></label>' +
+    '<label class="tgv-chk"><input type="checkbox" data-tpf="enabled"' +
+      (e.enabled == null || e.enabled ? ' checked' : '') + '> Включён</label>' +
+    '</fieldset>' +
+    '<fieldset><legend>На какие посты действует</legend>' +
     '<label>Источники (id через запятую; пусто = все) <input data-tpf="source_ids" value="' + tgvEsc((e.source_ids || []).join(',')) + '"></label>' +
     '<label>Категории (id через запятую; пусто = все) <input data-tpf="category_ids" value="' + tgvEsc((e.category_ids || []).join(',')) + '"></label>' +
     '<div class="tgv-chks">' +
@@ -1298,10 +1416,11 @@ function tgvTopicFormHtml() {
     '<label>Ключевые слова (включать) <input data-tpf="include_keywords" value="' + tgvEsc(p.include_keywords || '') + '"></label>' +
     '<label>Ключевые слова (исключать) <input data-tpf="exclude_keywords" value="' + tgvEsc(p.exclude_keywords || '') + '"></label>' +
     sel('keyword_mode', 'Режим ключевых слов', TGV_KW_MODES, p.keyword_mode) +
+    '</fieldset>' +
+    '<fieldset><legend>Подпись</legend>' +
     sel('caption_mode', 'Подпись', TGV_CAP_MODES, p.caption_mode) +
     '<label>Шаблон подписи <input data-tpf="caption_template" value="' + tgvEsc(p.caption_template || '') + '"></label>' +
-    '<label class="tgv-chk"><input type="checkbox" data-tpf="enabled"' +
-      (e.enabled == null || e.enabled ? ' checked' : '') + '> Включён</label>' +
+    '</fieldset>' +
     '<div class="toolbar">' +
     '<button type="submit" class="btn">' + (TGV_TOPICS.editId != null ? 'Сохранить' : 'Создать') + '</button>' +
     '<button type="button" class="ghost" data-topics-closeform>Отмена</button></div></form>';
@@ -1392,6 +1511,11 @@ function tgvRenderTopics(d) {
   var head = tgvPaneHeadHtml('topics', 'Топики') +
     '<div class="statrow">' + modePill +
     '<span>Legacy — как раньше (одна цель + категория). Топики — гибкая маршрутизация по типу/фильтрам.</span></div>' +
+    // 3.15.3: короткая памятка «что для чего» — раньше вкладка ничего не
+    // объясняла и была непонятна даже владельцу.
+    '<div class="statrow"><span class="hint">Топик = куда доставлять (чат и тема форума) + какие посты брать. ' +
+    'Пост уходит в первый включённый топик, где проходит все фильтры; при одинаковом — по приоритету (больше = выше). ' +
+    'Пустые «источники/категории» = действует на всё. «Предпросмотр» показывает, попадёт ли пост в топик, без отправки.</span></div>' +
     '<div class="toolbar">' +
     '<button type="button" class="btn" data-topics-new>＋ Новый топик</button>' + modeBtn + '</div>';
   var form = TGV_TOPICS.formOpen ? tgvTopicFormHtml() : '';
@@ -1405,6 +1529,15 @@ function tgvRenderTopics(d) {
 function tgvTopicsRerender() { tgvRenderTopics({ topics: TGV_TOPICS.list, routing_mode: TGV_TOPICS.mode }); }
 
 // -- topics: delegated handlers (3.10.0 / FR-08) --------------------------
+// 3.15.3: фильтры очереди (select) — change-событие не проходит через
+// click-делегат, поэтому свой слушатель.
+document.addEventListener('change', function (ev) {
+  if (ev.target && ev.target.id === 'qFilter') {
+    TGV_QUEUE.status = ev.target.value;
+    tgvLoad('queue');
+  }
+});
+
 document.addEventListener('submit', function (ev) {
   if (ev.target && ev.target.id === 'topicForm') {
     ev.preventDefault();
@@ -1549,6 +1682,9 @@ document.addEventListener('click', function (ev) {
   if (more) { tgvHistoryMore(more); return; }
   var refresh = ev.target.closest('[data-oprefresh]');
   if (refresh) { tgvLoad(refresh.dataset.oprefresh); return; }
+
+  var qmore = ev.target.closest('[data-qmore]');
+  if (qmore) { tgvQueueMore(qmore); return; }
 
   var qpause = ev.target.closest('[data-qpause]');
   if (qpause) {
@@ -1759,7 +1895,8 @@ if (typeof module !== 'undefined' && module.exports) {
     tgvHistoryToggle: tgvHistoryToggle, tgvRulesSaveFromHead: tgvRulesSaveFromHead,
     tgvErrorText: tgvErrorText, tgvRestore: tgvRestore,
     tgvDownload: tgvDownload, tgvImportFile: tgvImportFile,
-    tgvOpenSettings: tgvOpenSettings, tgvLoadAudit: tgvLoadAudit };
+    tgvOpenSettings: tgvOpenSettings, tgvLoadAudit: tgvLoadAudit,
+    tgvMsgLink: tgvMsgLink, tgvQueueMore: tgvQueueMore, tgvTopicSrcName: tgvTopicSrcName };
 }
 
 // Event timestamps to the second: dozens of events can share the same minute,

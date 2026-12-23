@@ -284,6 +284,12 @@ def main():
             # open «Все посты» and preview the album: ALL 11 items visible
             tabp = page.locator("#tab-posts")
             tabp.first.click()
+            # 3.15.3: the «только опубликованные» filter is ON by default;
+            # injected QA posts have no delivered queue task — show all.
+            pub = page.locator("#allPub")
+            pub.wait_for(timeout=15000)
+            if pub.is_checked():
+                pub.uncheck()
             page.wait_for_selector('[data-post]', timeout=15000)
             card = page.locator(f'[data-post="{ovf["id"]}"]')
             card.first.click()
@@ -301,6 +307,12 @@ def main():
             page.wait_for_selector('[data-testid="source"], .tabbar', timeout=15000)
             tabp = page.locator("#tab-posts")
             tabp.first.click()
+            # 3.15.3: the «только опубликованные» filter is ON by default;
+            # injected QA posts have no delivered queue task — show all.
+            pub = page.locator("#allPub")
+            pub.wait_for(timeout=15000)
+            if pub.is_checked():
+                pub.uncheck()
             page.wait_for_selector('[data-post]', timeout=15000)
             page.locator(f'[data-post="{video_post["id"]}"]').first.click()
             page.wait_for_selector('[data-testid="post-route-plan"]', timeout=10000)
@@ -356,6 +368,12 @@ def main():
             page.goto(base + "/qa", wait_until="networkidle")
             page.wait_for_selector('[data-testid="source"], .tabbar', timeout=15000)
             page.locator("#tab-posts").first.click()
+            # 3.15.3: «только опубликованные» is ON by default; QA posts have no
+            # delivered queue task — uncheck it so the catalog shows them.
+            pub = page.locator("#allPub")
+            pub.wait_for(timeout=15000)
+            if pub.is_checked():
+                pub.uncheck()
             page.wait_for_selector('[data-post]', timeout=15000)
 
             def open_route(pid):
@@ -428,6 +446,12 @@ def main():
             page.goto(base + "/qa", wait_until="networkidle")
             page.wait_for_selector('[data-testid="source"], .tabbar', timeout=15000)
             page.locator("#tab-posts").first.click()
+            # 3.15.3: «только опубликованные» is ON by default; QA posts have no
+            # delivered queue task — uncheck it so the catalog shows them.
+            pub = page.locator("#allPub")
+            pub.wait_for(timeout=15000)
+            if pub.is_checked():
+                pub.uncheck()
             page.wait_for_selector('[data-post]', timeout=20000)
             # select EXACTLY the 60 new posts (real checkbox clicks)
             page.evaluate(

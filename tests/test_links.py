@@ -17,7 +17,10 @@ def test_public_username_message_link():
 def test_numeric_channel_super_group_link():
     cid = -1001234567890123456  # channel supergroup id convention
     r = message_link(chat_id=cid, msg_id=99)
-    assert r.url == f"https://t.me/c/{-cid}/99"
+    # 3.15.3: t.me/c/ uses the INTERNAL id — the '-100' prefix is stripped.
+    # (The old assertion pinned the BUGGY t.me/c/1001... form that opens
+    # nowhere; that was a root cause of «гиперпереходы не работают».)
+    assert r.url == "https://t.me/c/1234567890123456/99"
     assert "opens for members" in r.reason
 
 

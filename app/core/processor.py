@@ -187,7 +187,7 @@ def verify_album_group(post_store, source_id: int, grouped_id: int,
 class VideoProcessor:
     def __init__(self, *, resolver, is_sent, mark_sent, events, target_chat,
                  category_of, category_topic, category_name, source_info,
-                 sink, topics_provider=None, post_store=None):
+                 sink, topics_provider=None, post_store=None, frame_dir=None):
         self.resolver = resolver
         self.is_sent = is_sent
         self.mark_sent = mark_sent
@@ -209,6 +209,59 @@ class VideoProcessor:
         # Topic policies never re-render it (FR-05.4). Absent/None: the
         # legacy rules path runs unchanged.
         self.post_store = post_store
+        # 3.15.3: where generated video frames live. None disables the
+        # frame-with-video album (the send falls back to the plain video).
+        self.frame_dir = frame_dir
+
+    async def _video_frame_path(self, client, msg, source_id: int):
+        """3.15.3: best-effort preview frame for a SINGLE video send.
+
+        The owner contract: a video is delivered as an album «кадр + видео»
+        (the frame first, as a separate photo). Frame generation is strictly
+        BEST-EFFORT — any failure (no ffmpeg, download error, corrupt file)
+        returns None and the video is sent exactly as before. A generated
+        frame is also persisted on the canonical post so list cards get a
+        real thumbnail without a second download."""
+        try:
+            if not self.frame_dir or msg is None:
+                return None
+            file_id = getattr(getattr(msg, "file", None), "id", None)
+            if file_id is None:
+                file_id = getattr(getattr(msg, "media", None), "file", None)
+                file_id = getattr(file_id, "id", None)
+            if file_id is None:
+                return None
+            from pathlib import Path
+
+            from app.core import frames, media_cache
+            post = None
+            try:
+                if self.post_store is not None:
+                    post = self.post_store.get_by_origin(source_id, int(msg.id))
+            except Exception:
+                post = None
+            pid = int(post.id) if post is not None else int(msg.id)
+            cache_dir = Path(self.frame_dir).parent / "media-cache"
+            vpath = await media_cache.get_or_download(
+                client, file_id, cache_dir, key=f"send-{source_id}-{msg.id}",
+                media_type="video", origin_chat=getattr(msg, "chat_id", None),
+                origin_msg_id=int(msg.id))
+            if vpath is None:
+                return None
+            res = await asyncio.to_thread(
+                frames.regenerate_frame, str(vpath),
+                out_dir=str(self.frame_dir), post_id=pid)
+            try:
+                if self.post_store is not None and post is not None:
+                    self.post_store.set_frame(post.id, str(res.path),
+                                              source="auto")
+            except Exception:
+                pass  # a thumbnail side-benefit must never affect the send
+            return res.path
+        except Exception as exc:
+            log.warning("frame for send unavailable (msg=%s): %s",
+                        getattr(msg, "id", None), exc)
+            return None
 
     def _explicit_post_caption(self, msg, source_id: int, category_id, ctx) -> str | None:
         """Return the operator's explicit caption for this message, or None.
@@ -496,6 +549,12 @@ class VideoProcessor:
                       else _pr.TG_TEXT_LIMIT)
 
         queue.start_delivery(tid)
+        # 3.15.3: single videos go as an album «кадр + видео» (best-effort;
+        # computed ONCE per task, reused for every destination).
+        frame_path = None
+        if not album and str(task.get("media_type") or "") in (
+                "video", "video_note", "animation"):
+            frame_path = await self._video_frame_path(client, msg, source_id)
         for d in to_send:
             chat = d["chat_id"] or self.target_chat
             reply_to = d["topic_forum_id"]
@@ -519,8 +578,16 @@ class VideoProcessor:
                     await self.sink.send_album(chat, media, caption=caption,
                                                reply_to=reply_to)
                 else:
-                    await self.sink.send_file(chat, msg.media, caption=caption,
-                                              reply_to=reply_to)
+                    media = msg.media
+                    if frame_path is not None:
+                        media = [frame_path, msg.media]
+                    if isinstance(media, list):
+                        await self.sink.send_album(chat, media,
+                                                   caption=caption,
+                                                   reply_to=reply_to)
+                    else:
+                        await self.sink.send_file(chat, media, caption=caption,
+                                                  reply_to=reply_to)
             except FloodWaitError as exc:
                 queue.fail(tid, error=f"FloodWait {exc.seconds}",
                            dest_topic_id=d["topic_id"])
@@ -607,12 +674,27 @@ class VideoProcessor:
                            category_id, topic_id) -> str:
         tid = int(task["id"])
         caption = self._caption(msg, source_id, category_id)
+        # 3.15.3: a single video is delivered as an album «кадр + видео» —
+        # the generated frame goes FIRST as a separate photo. Best-effort:
+        # any frame failure keeps the historical plain-video send.
+        media = msg.media
+        if str(task.get("media_type") or "") in ("video", "video_note",
+                                                 "animation"):
+            frame = await self._video_frame_path(client, msg, source_id)
+            if frame is not None:
+                media = [frame, msg.media]
         # Enter the `sending` phase; if we crash mid-send, recovery will move
         # this task to delivery_unknown instead of blindly re-sending.
         queue.start_delivery(tid)
         try:
-            res = await self.sink.send_file(self.target_chat, msg.media,
-                                            caption=caption, reply_to=topic_id)
+            if isinstance(media, list):
+                res = await self.sink.send_album(self.target_chat, media,
+                                                 caption=caption,
+                                                 reply_to=topic_id)
+            else:
+                res = await self.sink.send_file(self.target_chat, media,
+                                                caption=caption,
+                                                reply_to=topic_id)
         except FloodWaitError as exc:
             # queue.fail() emits the single video.retry event for this attempt;
             # we do not emit a second one (would double-count the retry in History).
@@ -638,7 +720,11 @@ class VideoProcessor:
             # permanent failure in History.
             queue.fail(tid, error=str(exc)[:300])
             return "retry_wait"
-        delivered_id = getattr(res, "id", None)
+        delivered_id = None
+        if isinstance(res, list):
+            delivered_id = getattr(res[-1], "id", None) if res else None
+        else:
+            delivered_id = getattr(res, "id", None)
         self.mark_sent(source_id, int(task["tg_msg_id"]))
         queue.complete(tid, destination=self.target_chat,
                        delivered_msg_id=delivered_id)

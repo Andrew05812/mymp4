@@ -90,3 +90,43 @@ test('FR-06 (product-completion): preview shows the server-derived route plan, s
   assert.match(src, /Маршрут не определён/, 'undetermined route is honest');
   assert.match(src, /Не подходит под фильтры/, 'incompatibility is explicit');
 });
+
+// -- 3.15.3 owner-UI batch: static source guards -----------------------------
+// The node suite is grep-style by design; these guards pin the behaviours the
+// owner reported broken so a refactor can never silently drop them again.
+test('3.15.3 video preview is poster-first (no auto-stream on render)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  // the player markup starts as a THUMB + play button, video hidden…
+  assert.match(src, /class="mreal vposter"[^>]*data-thumb="1"/,
+    'poster is a real /thumb image');
+  assert.match(src, /class="vplay"/, 'play button exists');
+  assert.match(src, /<video class="vplayer" style="display:none"/,
+    'video element is hidden until tapped');
+  // …and bytes only start after the first tap (one-time binding).
+  assert.match(src, /v\.dataset\.tapBound/, 'tap binding is one-time');
+  assert.doesNotMatch(src, /mountVideoPlayer\(v\);\n    \}\);\n  \}/,
+    'mountVideoPlayers no longer auto-mounts every player');
+});
+
+test('3.15.3 re-tapping the post menu closes it', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /existing\.getAttribute\('data-post'\) === String\(postId\)/);
+  assert.match(src, /if \(same\) return;/, 'second tap on the same ⋯ closes');
+  assert.match(src, /sheet\.setAttribute\('data-post', String\(postId\)\)/);
+});
+
+test('3.15.3 posts have the published-only filter (default ON) and links', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /published: true/, '«только опубликованные» включена по умолчанию');
+  assert.match(src, /id="allPub"/);
+  assert.match(src, /published_only=1/, 'filter is sent to the backend');
+  // card + preview hyperlinks (original & published message)
+  assert.match(src, /p\.src_link && p\.src_link\.url/);
+  assert.match(src, /Опубликовано ↗/);
+  assert.match(src, /d\.dest_link && d\.dest_link\.url/);
+  // card clicks on the ↗ link must NOT open the preview
+  assert.match(src, /e\.target\.closest\('a'\)/);
+});

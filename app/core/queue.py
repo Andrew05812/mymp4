@@ -486,7 +486,16 @@ class Queue:
              offset: int = 0, post_id: int | None = None) -> list[dict]:
         where, params = ["deleted_at IS NULL"], []
         if status:
-            where.append("status=?"); params.append(status)
+            # 3.15.3: a COMMA-SEPARATED status list filters with IN (...) —
+            # the queue UI's «только ошибки» view needs several statuses at
+            # once (dead_letter,failed,delivery_unknown) in ONE consistent
+            # page instead of client-side filtering of a partial page.
+            parts = [s.strip() for s in str(status).split(",") if s.strip()]
+            if len(parts) > 1:
+                where.append("status IN ({})".format(",".join("?" for _ in parts)))
+                params.extend(parts)
+            else:
+                where.append("status=?"); params.append(parts[0] if parts else status)
         if post_id is not None:
             where.append("post_id=?"); params.append(int(post_id))
         sql = "SELECT * FROM queue"
@@ -496,6 +505,20 @@ class Queue:
         params += [int(limit), int(offset)]
         rows = self.conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
+
+    def publication_for(self, source_id: int, tg_msg_id: int) -> dict | None:
+        """3.15.3: the DELIVERED verdict for a captured post (or None).
+
+        The posts catalog asks the queue's own record — never a second,
+        possibly divergent notion of «опубликован» — for (destination,
+        delivered_msg_id) so the UI can filter and link to the published
+        message honestly."""
+        row = self.conn.execute(
+            "SELECT status, destination, delivered_msg_id FROM queue "
+            "WHERE source_id=? AND tg_msg_id=? AND status='succeeded' "
+            "ORDER BY id DESC LIMIT 1",
+            (int(source_id), int(tg_msg_id))).fetchone()
+        return dict(row) if row is not None else None
 
     def prune(self, keep: int = 5000) -> int:
         """Delete oldest terminal rows beyond `keep` per status."""

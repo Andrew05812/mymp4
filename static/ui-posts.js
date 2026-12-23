@@ -294,9 +294,16 @@
   // server prepares/buffers, an explicit retry on failure -- never a silent
   // "недоступно" and never a fake success.
   function videoPlayerHtml(post, pos) {
+    // 3.15.3 poster-first: раньше <video> монтировался (и начинал стримить
+    // тикет+Range от Telegram) САМ при рендере — список постов открывал
+    // десятки параллельных потоков (зависания Mini App) и «грузил сразу».
+    // Теперь при рендере показывается маленький кадр (тот же /thumb), а байты
+    // поток начинается только после первого нажатия на «▶».
     return '<div class="mwrap vwrap">' +
-      '<video class="vplayer" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '" ' +
-      'controls playsinline preload="metadata"></video>' +
+      '<img class="mreal vposter" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '" data-thumb="1" alt="" style="display:none">' +
+      '<div class="ph" style="display:flex">🎬</div>' +
+      '<button type="button" class="vplay" aria-label="Воспроизвести видео">▶</button>' +
+      '<video class="vplayer" style="display:none" controls playsinline preload="metadata" data-post="' + esc(post.id) + '" data-pos="' + (pos || 1) + '"></video>' +
       '<div class="vstate" style="display:none"></div>' +
       '</div>';
   }
@@ -411,7 +418,24 @@
         }
         _vstate(v, 'Не удалось загрузить видео', true);
       };
-      mountVideoPlayer(v);
+      // 3.15.3 poster-first: байты НЕ грузятся при рендере. Первый тап по
+      // «▶» скрывает кадр и монтирует player (дальше — вся штатная логика
+      // тикета/восстановлений выше).
+      var wrap = v.parentElement;
+      var playBtn = wrap && wrap.querySelector('.vplay');
+      if (playBtn && !v.dataset.tapBound) {
+        v.dataset.tapBound = '1';
+        playBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          var poster = wrap.querySelector('.vposter');
+          if (poster) poster.style.display = 'none';
+          var ph = wrap.querySelector('.ph');
+          if (ph) ph.style.display = 'none';
+          playBtn.style.display = 'none';
+          v.style.display = 'block';
+          mountVideoPlayer(v);
+        });
+      }
     });
   }
   function initData() {
@@ -440,7 +464,8 @@
 
   function refreshPosts() {
     if (!state.sourceId) return;
-    api('/api/posts?source_id=' + encodeURIComponent(state.sourceId) + '&limit=50')
+    api('/api/posts?source_id=' + encodeURIComponent(state.sourceId) + '&limit=50' +
+        (allPostsState.published ? '&published_only=1' : ''))
       .then(function (j) { state.posts = j.posts || []; renderPosts(j.count); })
       .catch(function (e) { toast('Ошибка: ' + e.message, 'error'); byId('postsList').innerHTML = '<div style="padding:16px;color:var(--hint)">' + esc(e.message) + '</div>'; });
   }
@@ -472,17 +497,29 @@
   function postCardHtml(p) {
     var ki = kindInfo(p.kind);
     var n = p.items && p.items.length ? ' · ' + p.items.length + ' фото' : '';
+    // 3.15.3: честные гиперпереходы — ссылка на ОРИГИНАЛ в Telegram (↗)
+    // (публичные — t.me/<username>, приватные супергруппы — t.me/c/, куда
+    // заходят участники) и бейдж «опубликован» (вердиккт самой очереди).
+    var links = '';
+    if (p.src_link && p.src_link.url) {
+      links += '<a href="' + esc(p.src_link.url) + '" target="_blank" rel="noopener" ' +
+        'title="Открыть оригинал в Telegram">↗</a> ';
+    }
+    if (p.published) {
+      links += '<span class="kindtag" title="Опубликовано (доставлено)">опубл.</span> ';
+    }
     return '<div class="postcard" data-post="' + p.id + '" tabindex="0">' +
       '  <label class="pcheck" data-pcheck="' + p.id + '" title="Выбрать" aria-label="Выбрать">' + (state.selected.has(p.id) ? '✓' : '') + '</label>' +
       '  <div class="pthumb">' + postThumb(p) + '</div>' +
       '  <div class="pbody"><div class="ptitle">' + esc(postTitle(p)) + '</div>' +
-      '    <div class="pmeta"><span class="kindtag">' + ki.label + n + '</span><span>' + esc(fmtDate(p.ts)) + '</span></div></div>' +
+      '    <div class="pmeta"><span class="kindtag">' + ki.label + n + '</span><span>' + esc(fmtDate(p.ts)) + '</span>' + links + '</div></div>' +
       '  <button type="button" class="pmenu" data-pmenu="' + p.id + '" aria-label="Действия">⋯</button>' +
       '</div>';
   }
   function wirePostCard(card, p) {
     card.addEventListener('click', function (e) {
-      if (e.target.closest('[data-pcheck]') || e.target.closest('[data-pmenu]')) return;
+      if (e.target.closest('[data-pcheck]') || e.target.closest('[data-pmenu]') ||
+          e.target.closest('a')) return;
       openPreview(p.id);
     });
     card.querySelector('[data-pcheck]').addEventListener('click', function (e) {
@@ -507,7 +544,10 @@
   }
 
   // -- FR-09: global "Предыдущие посты" tab ----------------------------------
-  var allPostsState = { q: '', source_id: null, kind: '', offset: 0, total: 0, loading: false };
+  // 3.15.3: published=true по умолчанию — владелец хочет видеть сначала
+  // реально доставленные посты; галочка в панели фильтров снимается.
+  var allPostsState = { q: '', source_id: null, kind: '', offset: 0, total: 0,
+                        loading: false, published: true };
   var ALL_PAGE = 100;
   function loadAllPosts() {
     var pane = byId('ops-posts'); if (!pane) return;
@@ -522,6 +562,8 @@
       '    <option value="photo">Фото</option><option value="album">Альбом</option>' +
       '    <option value="document">Документ</option><option value="link">Ссылка</option>' +
       '    <option value="text">Текст</option></select>' +
+      '  <label class="tgv-chk" style="display:flex;align-items:center;gap:6px;font-size:13px;flex-basis:100%">' +
+      '    <input type="checkbox" id="allPub"' + (allPostsState.published ? ' checked' : '') + '>Только опубликованные</label>' +
       '</div>' +
       '<div id="allMeta" style="font-size:12px;color:var(--hint);padding:6px 2px"></div>' +
       '<div id="allList"></div>' +
@@ -536,6 +578,7 @@
     q.addEventListener('input', function () { clearTimeout(st); st = setTimeout(function () { allPostsState.q = q.value; loadAllPostsData(0, false); }, 350); });
     ssel.addEventListener('change', function () { allPostsState.source_id = ssel.value ? Number(ssel.value) : null; loadAllPostsData(0, false); });
     byId('allKind').addEventListener('change', function () { allPostsState.kind = this.value; loadAllPostsData(0, false); });
+    byId('allPub').addEventListener('change', function () { allPostsState.published = this.checked; loadAllPostsData(0, false); });
     byId('allMore').addEventListener('click', function () { loadAllPostsData(allPostsState.offset, true); });
     loadAllPostsData(0, false);
   }
@@ -557,6 +600,7 @@
     if (allPostsState.source_id) params += '&source_id=' + allPostsState.source_id;
     if (allPostsState.kind) params += '&kind=' + encodeURIComponent(allPostsState.kind);
     if (allPostsState.q) params += '&q=' + encodeURIComponent(allPostsState.q);
+    if (allPostsState.published) params += '&published_only=1';
     if (!append) list.innerHTML = '<div style="padding:16px;color:var(--hint)">Загрузка…</div>';
     api('/api/posts?' + params, 'GET', null, { signal: _allCtrl ? _allCtrl.signal : undefined })
       .then(function (j) {
@@ -593,7 +637,14 @@
 
   // -- post menu (simple action sheet) ---------------------------------------
   function openPostMenu(postId, anchor) {
-    var existing = byId('pmenuSheet'); if (existing) existing.remove();
+    var existing = byId('pmenuSheet');
+    if (existing) {
+      // 3.15.3: повторное нажатие на «⋯» ЗАКРЫВАЕТ меню того же поста
+      // (раньше оно просто перерисовывалось и «не скрывалось»).
+      var same = existing.getAttribute('data-post') === String(postId);
+      existing.remove();
+      if (same) return;
+    }
     // resolve the post from EITHER catalog list (per-source modal or the
     // global «Все посты» tab) so the kind-conditional actions work everywhere.
     var p = state.posts.find(function (x) { return x.id === postId; });
@@ -611,6 +662,7 @@
       '  <button type="button" class="btn" data-act="open" style="width:100%;margin:3px 0">Открыть в Telegram</button>' +
       '  <button type="button" class="btn" data-act="delete" style="width:100%;margin:3px 0;background:var(--dest);color:#fff">Удалить</button>' +
       '</div>');
+    sheet.setAttribute('data-post', String(postId));
     document.body.appendChild(sheet);
     sheet.addEventListener('click', function (e) {
       var b = e.target.closest('[data-act]'); if (!b) return;
@@ -722,6 +774,13 @@
       var links = '';
       if (d.link && d.link.url) links += '<a href="' + esc(d.link.url) + '" target="_blank" rel="noopener">Открыть оригинал</a>';
       if (d.link && !d.link.url) links += '<span>Оригинал: приватный — только в приложении</span>';
+      // 3.15.3: переход к ОПУБЛИКОВАННОМУ сообщению (вердиккт очереди +
+      // delivered_msg_id). Без подтверждённого id ссылка честно не рисуется.
+      if (d.published && d.dest_link && d.dest_link.url) {
+        links += '<a href="' + esc(d.dest_link.url) + '" target="_blank" rel="noopener" title="Открыть опубликованное сообщение">Опубликовано ↗</a>';
+      } else if (d.published) {
+        links += '<span title="Доставлено (id сообщения не подтверждён)">Опубликовано ✓</span>';
+      }
       var sheet = byId('previewSheet');
       sheet.innerHTML =
         '<div class="theader"><h3>' + esc(ki.label) + ' · ' + esc(d.source && d.source.title || '') + '</h3><button type="button" class="x" data-close aria-label="Закрыть">✕</button></div>' +

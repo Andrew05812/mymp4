@@ -449,3 +449,83 @@ test('queue render: a null source_id renders an honest label, no dead link', () 
   assert.doesNotMatch(html, /data-gosrc=""/);   // no misleading dead link
   assert.doesNotMatch(html, /источник null/);
 });
+
+// -- 3.15.3: owner-UI batch (queue links/filters/pagination, topics, msgs) ----
+
+test('tgvMsgLink builds honest links: public username and private supergroup', () => {
+  globalThis.window = { tgvState: { sources: [
+    { id: -100111, username: 'durov', title: 'Durov' },
+    { id: -100222, username: null, title: null },
+  ] } };
+  try {
+    assert.equal(u.tgvMsgLink(-100111, 77), 'https://t.me/durov/77');
+    assert.equal(u.tgvMsgLink(-100111, null), 'https://t.me/durov');
+    // приватная супергруппа: t.me/c/<id> — работает у участников
+    assert.equal(u.tgvMsgLink(-100222, 5), 'https://t.me/c/222/5');
+    // без сообщения профиль приватного канала НЕ выдумывается
+    assert.equal(u.tgvMsgLink(-100222, null), null);
+    // неизвестный -100… источник — ссылка по конвенции id всё равно валидна;
+    // а вот обычная группа/неизвестный формат — никогда не угадываем
+    assert.equal(u.tgvMsgLink(-100999, 1), 'https://t.me/c/999/1');
+    assert.equal(u.tgvMsgLink(-555, 1), null);
+    assert.equal(u.tgvMsgLink(null, 1), null);
+  } finally { delete globalThis.window; }
+});
+
+test('queue rows carry Telegram hyperlinks (original + published)', () => {
+  const q = {
+    counts: { pending: 1 },
+    paused: false,
+    items: [{ id: 1, source_id: -100111, tg_msg_id: 5, status: 'succeeded',
+              attempts: 1, last_error: null,
+              src_link: { url: 'https://t.me/durov/5' },
+              dest_link: { url: 'https://t.me/c/555/9' } }],
+  };
+  u.tgvRenderQueue(q);
+  const html = els['ops-queue'].innerHTML;
+  assert.match(html, /href="https:\/\/t\.me\/durov\/5"[^>]*>↗</);
+  assert.match(html, /href="https:\/\/t\.me\/c\/555\/9"[^>]*>опубликовано ↗</);
+});
+
+test('queue pane has a status filter and a "show older" page button', () => {
+  // 15 задач по counts, но показаны только 2 строки -> должна быть кнопка
+  u.tgvRenderQueue(QUEUE);
+  const html = els['ops-queue'].innerHTML;
+  assert.match(html, /id="qFilter"/);
+  assert.match(html, /Только ошибки/);
+  assert.match(html, /value="dead_letter,failed,delivery_unknown"/);
+  assert.match(html, /data-qmore[^>]*>Показать раньше/);
+  // а когда показаны ВСЕ — кнопки «раньше» нет
+  const all = JSON.parse(JSON.stringify(QUEUE));
+  all.counts = { pending: 1 };
+  all.items = [{ id: 1, source_id: -100, tg_msg_id: 1, status: 'pending',
+                 attempts: 0, last_error: null }];
+  u.tgvRenderQueue(all);
+  assert.doesNotMatch(els['ops-queue'].innerHTML, /data-qmore/);
+});
+
+test('topic form is grouped into semantic fieldsets (readability fix)', () => {
+  const html = u.tgvTopicFormHtml();
+  assert.match(html, /<fieldset><legend>Куда доставлять<\/legend>/);
+  assert.match(html, /<fieldset><legend>На какие посты действует<\/legend>/);
+  assert.match(html, /<fieldset><legend>Подпись<\/legend>/);
+  // все поля формы остались на своих местах (collect по [data-tpf])
+  for (const f of ['name', 'chat_id', 'topic_id', 'priority', 'enabled',
+                   'source_ids', 'category_ids', 'allow_video', 'allow_link',
+                   'min_duration', 'include_keywords', 'keyword_mode',
+                   'caption_mode', 'caption_template']) {
+    assert.ok(html.includes('data-tpf="' + f + '"'), 'missing field ' + f);
+  }
+});
+
+test('intake error rows get the same Telegram hyperlink fallback', () => {
+  globalThis.window = { tgvState: { sources: [
+    { id: -100222, username: null, title: 'Priv' },
+  ] } };
+  try {
+    const html = u.tgvIntakeRow({ id: 1, source_id: -100222, tg_msg_id: 9,
+                                  stage: 'capture', error_text: 'x',
+                                  occurrences: 1 });
+    assert.match(html, /href="https:\/\/t\.me\/c\/222\/9"/);
+  } finally { delete globalThis.window; }
+});

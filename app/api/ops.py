@@ -449,6 +449,24 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             t = topic_names.get((it.get("destination"), it.get("topic_id")))
             it["dest_topic_name"] = t.name if t else None
             it["dest_topic_id"] = t.id if t else None
+        # 3.15.3: honest hyperlinks per row — the ORIGINAL message in the
+        # source (username, or the member-only t.me/c/ form for private
+        # supergroups) and the PUBLISHED message when delivery succeeded.
+        from app.core import links as _qlinks
+        _smeta: dict = {}
+        for it in items:
+            sid = it.get("source_id")
+            if sid is not None:
+                if sid not in _smeta:
+                    _smeta[sid] = _source_meta(database, sid, source_cache)
+                it["src_link"] = _qlinks.message_link(
+                    chat_id=sid, msg_id=int(it["tg_msg_id"]),
+                    username=_smeta[sid].get("username"),
+                    source_id=sid).to_dict()
+            if it.get("status") == "succeeded" and it.get("delivered_msg_id"):
+                it["dest_link"] = _qlinks.message_link(
+                    chat_id=it.get("destination") or target_chat,
+                    msg_id=int(it["delivered_msg_id"])).to_dict()
         return {"items": items, "counts": queue.counts(),
                 "paused": queue.is_paused()}
 
@@ -1708,15 +1726,50 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         @app.get("/api/posts", dependencies=[Depends(auth_dep)])
         def list_posts(source_id: int | None = None, kind: str | None = None,
                        q: str | None = None, limit: int = Query(100, ge=1, le=500),
-                       offset: int = Query(0, ge=0)):
+                       offset: int = Query(0, ge=0),
+                       published_only: int = 0):
             # 3.9.0 / FR-09: source_id is now OPTIONAL -- None returns the GLOBAL
             # "Previous Posts" catalog (all sources, newest first). The count
             # always respects the same filters as the page (incl. text/numeric q),
             # fixing the 3.8.0 count bug (§8.1: count ignored q).
+            # 3.15.3: published_only=1 -> only posts whose queue task actually
+            # succeeded (the UI's «только опубликованные» filter).
+            pub = bool(published_only)
+            from app.core import links as tglinks
             items = post_store.list_posts(source_id=source_id, kind=kind, q=q,
-                                          limit=limit, offset=offset)
-            return {"posts": [p.to_dict() for p in items],
-                    "count": post_store.count_posts(source_id=source_id, kind=kind, q=q)}
+                                          limit=limit, offset=offset,
+                                          published_only=pub)
+            out = []
+            _meta_cache: dict = {}
+            for p in items:
+                d = p.to_dict()
+                # Honest per-post links: the ORIGINAL message (username or the
+                # member-only t.me/c/ form for private supergroups) and the
+                # PUBLISHED message (queue's own delivered verdict).
+                src = _meta_cache.get(p.source_id)
+                if src is None:
+                    src = _source_meta(database, p.source_id, source_cache)
+                    _meta_cache[p.source_id] = src
+                d["src_link"] = tglinks.message_link(
+                    chat_id=p.origin_chat, msg_id=p.origin_msg_id,
+                    username=src.get("username"),
+                    source_id=p.source_id).to_dict()
+                publication = None
+                try:
+                    publication = queue.publication_for(p.source_id,
+                                                        p.origin_msg_id)
+                except Exception:
+                    publication = None
+                d["published"] = publication is not None
+                d["dest_link"] = None
+                if publication and publication.get("delivered_msg_id"):
+                    d["dest_link"] = tglinks.message_link(
+                        chat_id=publication["destination"] or target_chat,
+                        msg_id=publication["delivered_msg_id"]).to_dict()
+                out.append(d)
+            return {"posts": out,
+                    "count": post_store.count_posts(source_id=source_id, kind=kind,
+                                                    q=q, published_only=pub)}
 
         @app.get("/api/posts/{post_id}", dependencies=[Depends(auth_dep)])
         def get_post(post_id: int):
@@ -1749,6 +1802,18 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             ]
             d["rendered_caption"] = _post_rendered_caption(
                 p, src, database, rule_resolver).to_dict()
+            # 3.15.3: the PUBLISHED verdict + a link to the delivered message
+            # (queue's own record — never a second notion of «опубликован»).
+            try:
+                publication = queue.publication_for(p.source_id, p.origin_msg_id)
+            except Exception:
+                publication = None
+            d["published"] = publication is not None
+            d["dest_link"] = None
+            if publication and publication.get("delivered_msg_id"):
+                d["dest_link"] = tglinks.message_link(
+                    chat_id=publication["destination"] or target_chat,
+                    msg_id=publication["delivered_msg_id"]).to_dict()
             return d
 
         class CaptionIn(BaseModel):

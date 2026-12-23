@@ -538,7 +538,8 @@ class PostStore:
         return [self._hydrate(r, by_post.get(r["id"], [])) for r in rows]
 
     def _where_posts(self, *, source_id: int | None, kind: str | None,
-                     q: str | None, include_deleted: bool = False):
+                     q: str | None, include_deleted: bool = False,
+                     published_only: bool = False):
         """Shared WHERE builder for list + count so the two can never diverge
         (this is the 3.8.0/\u00a78.1 fix: the count must respect the same filters
         -- including the text/numeric `q` -- as the page it counts).
@@ -560,6 +561,14 @@ class PostStore:
             where.append("p.source_id=?"); args.append(source_id)
         if kind:
             where.append("p.kind=?"); args.append(kind)
+        if published_only:
+            # 3.15.3: «только опубликованные» — a post counts as published
+            # when its queue task actually SUCCEEDED (delivered to the
+            # destination). Same coordinates as the queue uniqueness key, so
+            # the filter can never diverge from the queue's own verdict.
+            where.append(
+                "EXISTS (SELECT 1 FROM queue q WHERE q.source_id=p.source_id "
+                "AND q.tg_msg_id=p.origin_msg_id AND q.status='succeeded')")
         search = None
         if q:
             qn = normalize_query(q)
@@ -609,12 +618,14 @@ class PostStore:
 
     def list_posts(self, *, source_id: int | None = None, kind: str | None = None,
                    q: str | None = None, limit: int = 100, offset: int = 0,
-                   include_deleted: bool = False) -> list[Post]:
+                   include_deleted: bool = False,
+                   published_only: bool = False) -> list[Post]:
         """List posts; ``source_id=None`` -> the GLOBAL catalog (FR-09
         'Previous Posts'). New-first (ts DESC); with a search query the
         deterministic relevance order (see ``_search_order``) is used."""
         where, args, search = self._where_posts(
-            source_id=source_id, kind=kind, q=q, include_deleted=include_deleted)
+            source_id=source_id, kind=kind, q=q, include_deleted=include_deleted,
+            published_only=published_only)
         order_sql, order_args = self._search_order(search)
         sql = ("SELECT p.* FROM posts p WHERE " + " AND ".join(where) +
                " ORDER BY " + order_sql + " LIMIT ? OFFSET ?")
@@ -623,9 +634,9 @@ class PostStore:
         return self._hydrate_many(rows)
 
     def count_posts(self, *, source_id: int | None = None, kind: str | None = None,
-                    q: str | None = None) -> int:
+                    q: str | None = None, published_only: bool = False) -> int:
         where, args, _search = self._where_posts(
-            source_id=source_id, kind=kind, q=q)
+            source_id=source_id, kind=kind, q=q, published_only=published_only)
         return int(self.conn.execute(
             "SELECT COUNT(*) FROM posts p WHERE " + " AND ".join(where), args).fetchone()[0])
 

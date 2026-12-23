@@ -428,6 +428,13 @@ def _open_video(p, base, post_id, stall=None, pre_click=None):
     p.wait_for_function("() => !!window.tgvPosts", timeout=15000)
     p.click("#tab-posts")
     p.wait_for_selector(f"#allList", timeout=15000)
+    # 3.15.3: «только опубликованные» включена по умолчанию; у внедрённой
+    # QA-видео нет доставленной задачи очереди — снимаем фильтр, иначе
+    # карточка не появится и все фазы стриминга упадут на пустом списке.
+    p.wait_for_selector("#allPub", timeout=15000)
+    if p.is_checked("#allPub"):
+        p.uncheck("#allPub")
+        p.wait_for_timeout(600)
     # 3.14.2: network shaping hook - Chromium on localhost buffers a
     # small clip in milliseconds, so a throttle enabled after the media
     # load starts is useless. Phases that need a genuinely unbuffered
@@ -444,6 +451,10 @@ def _open_video(p, base, post_id, stall=None, pre_click=None):
     p.click(card)
     v_sel = f"#previewModal.open video.vplayer[data-post='{post_id}']"
     p.wait_for_selector(v_sel, timeout=15000)
+    # 3.15.3 poster-first: the preview shows the frame + a ▶ button; the
+    # ticket/stream only starts on the FIRST tap. The E2E performs that tap
+    # here — everything below still proves the real streaming/recovery.
+    p.click("#previewModal.open .vwrap .vplay")
     p.wait_for_function(
         """(sel) => { const v = document.querySelector(sel);
              return !!(v && v.src && v.src.includes('ticket=')); }""",
