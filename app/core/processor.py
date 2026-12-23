@@ -76,7 +76,9 @@ def verify_album_group(post_store, source_id: int, grouped_id: int,
     - no PostStore / no canonical album  -> unknown composition, never an
       assumed-complete send;
     - an expected message id is missing  -> permanent, with the exact ids;
-    - a fetched id is NOT in the canonical composition -> permanent
+    - a fetched id is NOT in the canonical composition -> when every extra
+      member carries media the store is RECONCILED with the current group
+      (the source edited the album) and re-verified; otherwise permanent
       (foreign/mismatched grouped member);
     - an expected item has no media      -> permanent;
     - the canonical group exceeds the Telegram 10-item cap -> permanent.
@@ -128,11 +130,48 @@ def verify_album_group(post_store, source_id: int, grouped_id: int,
             f"available; missing message ids {missing} ({ctx}); refusing a "
             f"partial album (FR-03)", permanent=True)
     extra = [mid for mid in fetched_ids if mid not in set(expected)]
+    reconciled = None
+    if extra:
+        # 3.15.2 (prod journal 23.12.2026, tasks 1298/1299): Telegram lets
+        # the source EDIT a sent album — the fetched group can be a strict
+        # SUPERSET of the stored composition. When every extra member
+        # really carries media, reconcile the canonical store with the
+        # idempotent capture_album() merge (same AtomicOp write path as
+        # intake) and re-verify against the UPDATED composition. An extra
+        # without media — or a failed merge — stays a permanent refusal.
+        extras_ok = all(getattr(seen[mid], "media", None) is not None
+                        for mid in extra)
+        if extras_ok:
+            try:
+                post_store.capture_album(
+                    source_id=int(source_id),
+                    origin_chat=int(getattr(canon, "origin_chat", None)
+                                    or source_id),
+                    grouped_id=int(grouped_id),
+                    messages=[seen[mid] for mid in fetched_ids],
+                    account_id=account_id)
+                canon2 = post_store.get_by_grouped_id(int(source_id),
+                                                      int(grouped_id))
+                expected2 = ([int(it["origin_msg_id"]) for it in canon2.items]
+                             if canon2 is not None and canon2.items else [])
+                if set(expected2) == set(fetched_ids):
+                    reconciled = {"added": extra}
+                    expected = expected2
+                    extra = [mid for mid in fetched_ids
+                             if mid not in set(expected)]
+            except Exception:
+                reconciled = None   # merge failed -> honest refusal below
     if extra:
         raise AlbumIntegrityError(
             f"album group {grouped_id} composition mismatch: fetched ids "
             f"{extra} are not part of the stored composition {expected} "
             f"({ctx}); refusing to send (FR-03)", permanent=True)
+    if len(expected) > 10:
+        raise AlbumIntegrityError(
+            f"reconciled canonical album group {grouped_id} has "
+            f"{len(expected)} items ({ctx}); Telegram allows at most 10 "
+            f"per media group; refusing to send an over-cap album (FR-03)",
+            permanent=True)
     no_media = [mid for mid in expected
                 if getattr(seen[mid], "media", None) is None]
     if no_media:
@@ -142,7 +181,7 @@ def verify_album_group(post_store, source_id: int, grouped_id: int,
             permanent=True)
     ordered = [seen[mid] for mid in expected]
     return ordered, {"expected": expected, "fetched": fetched_ids,
-                     "duplicates": duplicates}
+                     "duplicates": duplicates, "reconciled": reconciled}
 
 
 class VideoProcessor:

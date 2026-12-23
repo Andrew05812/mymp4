@@ -444,9 +444,13 @@ def test_duplicate_fetched_ids_are_deduped_then_compared(db, topics):
 
 
 @pytest.mark.parametrize("topics", [False, True])
-def test_foreign_group_member_is_refused(db, topics):
-    """An id that is NOT part of the canonical composition (someone else's
-    message with the same grouped_id) refuses the send."""
+def test_foreign_group_member_with_media_is_reconciled(db, topics):
+    """3.15.2 (prod journal 23.12.2026): Telegram lets the source EDIT a sent
+    album — the fetched group can be a strict SUPERSET of the stored
+    composition (task 1298/1299 dead-lettered on exactly this). When every
+    extra member really carries media, the canonical store is reconciled
+    with the idempotent capture_album() merge and the CURRENT full group is
+    sent — an edited album must not be silently lost."""
     if topics:
         _setup_topics(db)
     _canonical(db, 2)
@@ -454,6 +458,27 @@ def test_foreign_group_member_is_refused(db, topics):
     q = Queue(db.conn)
     q.enqueue(1001, 1, grouped_id=42)
     fetched = [_amsg(1), _amsg(2), _amsg(77)]
+    st = _run(_proc(db, sink, topics=topics, post_store=PostStore(db.conn)),
+              AlbumClient(fetched[0], fetched), q)
+    assert st == "succeeded", q.get(1)["last_error"]
+    assert len(sink.albums) == 1
+    assert len(sink.albums[0]) == 3          # the reconciled full group
+    # the canonical composition now describes the current truth
+    canon = PostStore(db.conn).get_by_grouped_id(1001, 42)
+    assert sorted(it["origin_msg_id"] for it in canon.items) == [1, 2, 77]
+
+
+@pytest.mark.parametrize("topics", [False, True])
+def test_foreign_group_member_without_media_is_refused(db, topics):
+    """An extra member with NO media cannot be reconciled into a sendable
+    album — the permanent refusal stands."""
+    if topics:
+        _setup_topics(db)
+    _canonical(db, 2)
+    sink = RecSink()
+    q = Queue(db.conn)
+    q.enqueue(1001, 1, grouped_id=42)
+    fetched = [_amsg(1), _amsg(2), _amsg(77, media=None)]
     st = _run(_proc(db, sink, topics=topics, post_store=PostStore(db.conn)),
               AlbumClient(fetched[0], fetched), q)
     assert st == "failed"
