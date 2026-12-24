@@ -45,3 +45,23 @@ def test_channel_link():
 def test_link_serializable():
     d = message_link(chat_id=-100, msg_id=1, username="@x").to_dict()
     assert set(d) == {"url", "reason", "source_id", "origin_chat", "origin_msg_id"}
+
+
+def test_real_13_digit_channel_ids_are_links():
+    """3.15.4 BUGFIX: the old `chat_id < -1e15` guard only matched 16+ digit
+    ids, so REAL channel ids (-100 + 9..13 digits, e.g. -1002123508241) fell
+    through to the «no public handle» fallback — the owner's «приватные
+    каналы и группы всё ещё не кликабельны»."""
+    r = message_link(chat_id=-1002123508241, msg_id=14972)
+    assert r.url == "https://t.me/c/2123508241/14972"
+    r2 = message_link(chat_id=-100999888777, msg_id=5)
+    assert r2.url == "https://t.me/c/999888777/5"
+
+
+def test_basic_group_without_100_prefix_stays_unlinked():
+    """Legacy basic groups (<= 10 digits, no '-100' shape) have no t.me/c
+    form — the honest fallback must stand, never a fabricated URL."""
+    r = message_link(chat_id=-100123456, msg_id=7)   # 9 digits: basic group
+    assert r.url is None
+    r2 = message_link(chat_id=-123456789, msg_id=7)
+    assert r2.url is None

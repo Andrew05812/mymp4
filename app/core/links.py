@@ -47,19 +47,23 @@ def message_link(*, chat_id: int, msg_id: int, username: str | None = None,
             return TgLink(url=f"https://t.me/{user}/{msg_id}",
                           source_id=source_id, origin_chat=chat_id,
                           origin_msg_id=msg_id)
-    # Channel supergroups (chat_id < -1e15 convention) expose t.me/c/<id>.
-    # 3.15.3 BUGFIX: the <id> in t.me/c/ is the INTERNAL id — the '-100'
-    # prefix must be STRIPPED (-1001234567890 -> t.me/c/1234567890). The old
-    # code kept the leading 100 and produced links that open nowhere — a
-    # root cause of the owner's «гиперпереходы не работают» report.
-    if isinstance(chat_id, int) and chat_id < -1_000_000_000_000_000:
+    # Channel supergroups expose t.me/c/<id>. 3.15.3 BUGFIX: the <id> in
+    # t.me/c/ is the INTERNAL id — the '-100' prefix must be STRIPPED
+    # (-1001234567890 -> t.me/c/1234567890). 3.15.4 BUGFIX (owner: «приватные
+    # каналы и группы всё ещё не кликабельны»): the old guard `chat_id < -1e15`
+    # only matched 16+ digit ids, while REAL channel ids are -100 + 9..13
+    # digits (e.g. -1002123508241) — every such link fell through to the
+    # «no public handle» fallback. Detect the '-100' SUPERGROUP prefix by
+    # shape instead: '100' prefix and >= 12 digits total (legacy basic groups
+    # are at most 10 digits and never take the t.me/c/ form).
+    if isinstance(chat_id, int) and chat_id < 0:
         internal = str(-chat_id)
-        if internal.startswith("100"):
+        if internal.startswith("100") and len(internal) >= 12:
             internal = internal[3:]
-        return TgLink(url=f"https://t.me/c/{internal}/{msg_id}",
-                      reason="channel link; opens for members",
-                      source_id=source_id, origin_chat=chat_id,
-                      origin_msg_id=msg_id)
+            return TgLink(url=f"https://t.me/c/{internal}/{msg_id}",
+                          reason="channel link; opens for members",
+                          source_id=source_id, origin_chat=chat_id,
+                          origin_msg_id=msg_id)
     # Otherwise we cannot guarantee the link opens the right message.
     return TgLink(url=None,
                   reason="no public handle; open in-app or from Telegram",
