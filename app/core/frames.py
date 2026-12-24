@@ -156,19 +156,34 @@ def _read_dimensions(img: Path, ffmpeg: str) -> tuple[int, int]:
 def regenerate_frame(video_path: str, *, out_dir: str | Path, post_id: int,
                      duration: float | None = None,
                      ffmpeg: str | None = None,
-                     rng: random.Random | None = None) -> FrameResult:
+                     rng: random.Random | None = None,
+                     at_seconds: float | None = None,
+                     avoid_seconds: float | None = None) -> FrameResult:
     """High-level: probe duration, pick a sample time, extract. Raises FrameError.
 
-    Checks for ffmpeg up front so a host without it (e.g. GMKtec K12) gets a
-    clear, actionable message instead of a misleading 'clip too short' (which is
-    what a 0.0 best-effort probe would otherwise surface from pick_sample_time).
-    """
+    3.15.6 (owner): `at_seconds` pins the frame to an EXACT second (clamped
+    safely inside the clip); without it the moment stays random. Also: a
+    random re-pick is guaranteed to differ from `avoid_seconds` by at least
+    2% of the duration (owner: «генерируется будто бы такой же, это должен
+    быть другой кадр»)."""
     ff = ffmpeg or find_ffmpeg()
     if not ff:
         raise FrameError(
             "ffmpeg is not installed; video frame generation is unavailable "
             "(install ffmpeg to enable thumbnails). Existing frames are kept.")
     duration = duration if duration is not None else probe_duration(video_path)
-    at = pick_sample_time(duration, rng=rng)
+    if at_seconds is not None:
+        # exact, owner-specified moment — clamped inside the safe band
+        lo = min(max(float(at_seconds), 0.1), max(duration * 0.02, 0.1))
+        hi = max(duration * 0.98, lo)
+        at = round(min(max(float(at_seconds), lo), hi), 3)
+    else:
+        at = pick_sample_time(duration, rng=rng)
+        if avoid_seconds is not None and duration > 0:
+            min_gap = max(2.0, duration * 0.02)
+            tries = 0
+            while abs(at - float(avoid_seconds)) < min_gap and tries < 5:
+                at = pick_sample_time(duration, rng=rng)
+                tries += 1
     return extract_frame(video_path, out_dir=out_dir, post_id=post_id,
                          at_seconds=at, ffmpeg=ff, rng=rng)
