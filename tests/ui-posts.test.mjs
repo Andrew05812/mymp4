@@ -147,3 +147,14 @@ test('3.15.4 preview: rich HTML caption, source jump, delivered-first route', as
   assert.match(src, /Форматирование Telegram поддерживается/);
   assert.match(src, /rr\.html/, 'editor live preview renders server HTML');
 });
+
+test('3.15.5 regen frame polls frame-status; caption edit reports propagation', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  // regeneration is async: the UI never shows a false timeout error
+  assert.match(src, /tgvRegenFrame/, 'frame button delegates to tgvRegenFrame');
+  assert.match(src, /frame-status/, 'the UI polls /frame-status');
+  assert.match(src, /publish_note/, 'honest re-publish outcome is surfaced');
+  // caption PUT response drives the toast (published_updated / publish_note)
+  assert.match(src, /published_updated/, 'caption save reports publication update');
+});

@@ -994,7 +994,10 @@ function tgvRulesFormHtml(r) {
       '<div class="fieldrow"><span>Шаблон</span>' +
       '<textarea data-k="caption_template" rows="2" ' +
       'placeholder="{source_title} · {date}">' +
-      tgvEsc(r.caption_template || '') + '</textarea></div>' +
+      tgvEsc(r.caption_template || '') + '</textarea>' +
+      '<div class="hint">Форматирование Telegram поддерживается: '
+      + '<b>**жирный**</b>, *курсив*, __подчёркивание__, ~~зачёркнутый~~, '
+      + '`код`, [текст](ссылка). Как в редакторе поста.</div></div>' +
       '<div class="hint" id="rulePreview">Предпросмотр появится после нажатия кнопки</div>' +
       '</div>' +
     '<div class="toolbar"><button type="button" class="ghost" id="rulePreviewBtn">' +
@@ -1112,7 +1115,9 @@ function tgvRulesPreview() {
   api('/api/rules/preview', 'POST', body).then(function (d) {
     var el = document.getElementById('rulePreview');
     if (!el) return;
-    el.textContent = 'Итог: ' + (d.preview || '—');
+    // 3.15.5: render the SAME safe HTML the server produces for delivery
+    // (d.html from /api/rules/preview) — preview == what Telegram receives.
+    el.innerHTML = (d.html != null) ? d.html : tgvEsc('Итог: ' + (d.preview || '—'));
     el.style.color = 'var(--txt)';
   }).catch(function () { toast('Не удалось построить предпросмотр', 'error'); });
 }
@@ -1420,6 +1425,9 @@ function tgvTopicFormHtml() {
     '<fieldset><legend>Подпись</legend>' +
     sel('caption_mode', 'Подпись', TGV_CAP_MODES, p.caption_mode) +
     '<label>Шаблон подписи <input data-tpf="caption_template" value="' + tgvEsc(p.caption_template || '') + '"></label>' +
+    '<div class="hint">Форматирование Telegram поддерживается: '
+    + '<b>**жирный**</b>, *курсив*, __подчёркивание__, ~~зачёркнутый~~, '
+    + '`код`, [текст](ссылка).</div>' +
     '</fieldset>' +
     '<div class="toolbar">' +
     '<button type="submit" class="btn">' + (TGV_TOPICS.editId != null ? 'Сохранить' : 'Создать') + '</button>' +
@@ -1635,7 +1643,11 @@ function tgvTopicPreviewResultHtml(r) {
   var line = (r.compatible
     ? '<span style="color:var(--ok,#1a7f37)">✓ примет этот контент</span>'
     : '<span style="color:var(--bad,#b42318)">✗ не примет: ' + tgvEsc(r.reason || '') + '</span>');
-  return line + '<div style="margin-top:6px"><b>Капшион:</b> ' + tgvEsc(r.caption || '—') + '</div>' +
+  // 3.15.5: the caption preview uses the server-rendered safe HTML — the
+  // SAME conversion the delivered message gets (форматирование fix, part 2).
+  var cap = (r.caption_html != null && r.caption_html !== '')
+    ? r.caption_html : tgvEsc(r.caption || '—');
+  return line + '<div style="margin-top:6px"><b>Капшион:</b> ' + cap + '</div>' +
     (r.album_note ? '<div>' + tgvEsc(r.album_note) + '</div>' : '');
 }
 

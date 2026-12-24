@@ -835,9 +835,43 @@
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };
       var back = sheet.querySelector('[data-act="back"]'); if (back) back.onclick = function () { closePreview(); navigateToSource(d.source && d.source.channel_id); };
-      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () { fr.disabled = true; fr.textContent = 'Генерация…'; api('/api/posts/' + d.id + '/regenerate-frame', 'POST').then(function (r) { invalidateThumb(d.id, 1); toast('Кадр обновлён'); openPreview(d.id); rehydratePostThumbs(d.id); refreshPostCatalogs(); }).catch(function (e) { toast(e.message, 'error'); fr.disabled = false; fr.textContent = 'Новый кадр'; }); };
+      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () { tgvRegenFrame(d.id, fr); };
     }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });
   }
+  // 3.15.5 owner batch: regeneration is a LONG operation (download + ffmpeg).
+  // The endpoint returns 202 {started:true} at once; we poll /frame-status so
+  // the owner never sees a scary timeout error while the server works. When
+  // the post is already published, the server re-publishes the album with the
+  // new frame and reports the honest outcome in publish_note.
+  function tgvRegenFrame(postId, fr) {
+    fr.disabled = true; fr.textContent = 'Генерация…';
+    function done(msg, isError) {
+      toast(msg, isError ? 'error' : 'success');
+      fr.disabled = false; fr.textContent = 'Новый кадр';
+      invalidateThumb(postId, 1);
+      openPreview(postId); rehydratePostThumbs(postId); refreshPostCatalogs();
+    }
+    function pollLeft(n) {
+      api('/api/posts/' + postId + '/frame-status').then(function (st) {
+        if (st.state === 'done') {
+          var note = st.publish_note ? ' · ' + st.publish_note : '';
+          done('Кадр обновлён' + note, !!st.publish_note);
+        } else if (st.state === 'error') {
+          done('Кадр: ' + (st.detail || 'ошибка'), true);
+        } else if (n <= 0) {
+          done('Генерация ещё идёт — обновите карточку позже', true);
+        } else {
+          setTimeout(function () { pollLeft(n - 1); }, 1500);
+        }
+      }).catch(function () {
+        done('Кадр: ошибка связи со статусом', true);
+      });
+    }
+    api('/api/posts/' + postId + '/regenerate-frame', 'POST')
+      .then(function () { pollLeft(120); })  // up to ~3 minutes
+      .catch(function (e) { done(e.message, true); });
+  }
+
   function kindIcon(k) { return KIND_ICON[k] || '▪️'; }
 
   // FR-06 (product-completion): planned-destination block inside the post
@@ -1068,7 +1102,14 @@
         // FR-05 (product-completion): the body matches the server preview EXACTLY
         // (same mode/template mapping the caption-preview endpoint rendered).
         api('/api/posts/' + d.id + '/caption', 'PUT', draftBody())
-          .then(function () { toast('Сохранено'); closeEditor(); refreshCatalog(); })
+          .then(function (r) {
+            // 3.15.5 owner batch: an edited caption is propagated to the
+            // ALREADY published message; report the honest outcome.
+            closeEditor(); refreshCatalog();
+            if (r && r.published_updated) toast('Сохранено и обновлено в опубликованном посте');
+            else if (r && r.publish_note) toast(r.publish_note, 'error');
+            else toast('Сохранено');
+          })
           .catch(function (e) { toast(e.message, 'error'); });
       };
       byId('edCancel').onclick = closeEditor;
@@ -1077,7 +1118,12 @@
       byId('edRules').onclick = function () {
         api('/api/posts/' + d.id + '/caption', 'PUT',
             { caption: original, mode: 'keep', template: null, reset_to_rules: true })
-          .then(function () { toast('Описание снова по правилам'); closeEditor(); refreshCatalog(); })
+          .then(function (r) {
+            closeEditor(); refreshCatalog();
+            if (r && r.published_updated) toast('Описание снова по правилам — публикация обновлена');
+            else if (r && r.publish_note) toast(r.publish_note, 'error');
+            else toast('Описание снова по правилам');
+          })
           .catch(function (e) { toast(e.message, 'error'); });
       };
       sheet.querySelector('[data-close]').onclick = closeEditor;

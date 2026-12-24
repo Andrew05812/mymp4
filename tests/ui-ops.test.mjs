@@ -537,3 +537,17 @@ test('3.15.4 queue/intake links open via the Mini App shell (data-ext)', async (
   assert.doesNotMatch(src, /target="_blank" rel="noopener" title="Открыть сообщение источника/,
     'plain target=_blank anchors are gone (they do not open in the WebView)');
 });
+
+test('3.15.5 rules preview renders the server HTML (форматирование в правилах)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-ops.js', 'utf8');
+  // the rules preview paints d.html from /api/rules/preview (same converter
+  // as delivery), not a plain textContent dump
+  assert.match(src, /el\.innerHTML = \(d\.html != null\) \? d\.html/,
+    'rules preview uses the server-rendered HTML');
+  // formatting hint next to the caption template (rules + topics forms)
+  const hints = src.match(/Форматирование Telegram поддерживается/g) || [];
+  assert.ok(hints.length >= 2, 'both rules and topics forms carry the hint');
+  // topic caption preview also paints caption_html
+  assert.match(src, /r\.caption_html/, 'topic preview uses caption_html');
+});
