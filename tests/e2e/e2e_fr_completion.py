@@ -393,6 +393,14 @@ def main():
                 page.wait_for_selector('[data-testid="post-route-plan"]',
                                        timeout=10000)
                 page.wait_for_timeout(1200)  # the plan renders asynchronously
+                # 3.15.4: a delivered post collapses the plan into <details>;
+                # expand it so every verdict row stays readable (inner_text
+                # of a closed <details> is empty).
+                det = page.locator(
+                    '[data-testid="post-route-plan"] details summary')
+                if det.count():
+                    det.first.click()
+                    page.wait_for_timeout(300)
 
             def rows_of(tid):
                 return page.locator(f'[data-testid="{tid}"]').all_inner_texts()
