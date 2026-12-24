@@ -303,7 +303,7 @@ class ThreadLocalConnection:
         with self._lock:
             return self._close_failures
 
-CURRENT_VERSION = 16
+CURRENT_VERSION = 17
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -461,13 +461,6 @@ class Database:
                 # JSON list of "chat:forum" already delivered, so a retry never
                 # re-sends to a destination that already got the post.
                 self._ensure_column("queue", "delivered_dests", "TEXT")
-                # 3.15.5: the ids of the delivered message(s) PER destination.
-                # The topic routing path used to discard send_file()'s return
-                # value entirely, so delivered_msg_id stayed NULL and the UI
-                # could not offer the «Опубликовано ↗» jump (owner: post #5009).
-                # JSON list of message ids (albums deliver one message per
-                # element). ADDITIVE — old rows simply have no ids.
-                self._ensure_column("queue", "delivered_msg_ids", "TEXT")
                 # NOTE: no `settings` row is inserted. `get_routing_mode()`
                 # defaults to "legacy" when the row is absent, so the migration
                 # never touches the settings table (keeps backup/snapshot row
@@ -600,6 +593,21 @@ class Database:
                 self._ensure_column("posts", "meta_json", "TEXT")
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','16') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 17:
+                # 3.15.5: the ids of the delivered message(s) PER destination.
+                # The topic routing path used to discard send_file()'s return
+                # value entirely, so delivered_msg_id stayed NULL and the UI
+                # could not offer the «Опубликовано ↗» jump (owner: post #5009).
+                # JSON list of message ids (albums deliver one message per
+                # element). ADDITIVE — old rows simply have no ids.
+                # NOTE: this MUST be its own version step — an ensure inside
+                # the old `version < 5` block never runs on databases that
+                # are already at v16 (the prod deploy of 3.15.5 caught this).
+                self._ensure_column("queue", "delivered_msg_ids", "TEXT")
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','17') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             conn.commit()
