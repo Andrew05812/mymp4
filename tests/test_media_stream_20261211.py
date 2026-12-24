@@ -392,7 +392,8 @@ def test_regenerate_frame_real_path(env, monkeypatch):
     p = _seed(posts)
 
     def fake_regen(video_path, *, out_dir, post_id, duration=None,
-                   ffmpeg=None, rng=None):
+                   ffmpeg=None, rng=None, at_seconds=None,
+                   avoid_seconds=None):  # 3.15.6 kwargs
         out = Path(out_dir) / f"frame-{post_id}.jpg"
         out.write_bytes(JPEG)
         return _FrameRes(out, 1.5)
@@ -450,7 +451,8 @@ def test_background_frame_after_first_video(env, monkeypatch):
     calls = []
 
     def fake_regen(video_path, *, out_dir, post_id, duration=None,
-                   ffmpeg=None, rng=None):
+                   ffmpeg=None, rng=None, at_seconds=None,
+                   avoid_seconds=None):  # 3.15.6 kwargs
         calls.append(post_id)
         out = Path(out_dir) / f"frame-{post_id}.jpg"
         out.write_bytes(JPEG)

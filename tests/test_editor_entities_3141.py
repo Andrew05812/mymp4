@@ -193,10 +193,11 @@ def _env2(tmp_path, tg_messages=()):
             "client": TestClient(app)}
 
 
-def _fwd(env, post_id, mode="custom"):
+def _fwd(env, post_id, mode="custom", dup=False):
     return env["client"].post(
         "/api/forward-post",
-        json={"post_id": post_id, "dest_channel": 777, "mode": mode},
+        json={"post_id": post_id, "dest_channel": 777, "mode": mode,
+              "allow_duplicate": dup},
         headers=H())
 
 
@@ -216,14 +217,19 @@ def test_unedited_text_caption_passes_entities(tmp_path):
     assert s["formatting_entities"] == ents
 
 
-def test_edited_caption_sent_as_literal_plain_text(tmp_path):
+def test_edited_caption_sent_as_safe_html_with_clickable_links(tmp_path):
+    """3.15.6 (owner, 3rd re-file «ссылки всё не кликабельны»): the forward
+    path used to send edited/explicit captions as PLAIN text — invite and
+    t.me links arrived without entities. Now the fallback is the same safe
+    HTML conversion every other send path uses («превью == отправка»): a
+    markdown link becomes a real hyperlink, markup stays escaped."""
     ents = [_Ent(0, 4)]
     msg = _EntMsg(5001, text="orig caption", entities=ents)
     env = _env2(tmp_path, [msg])
     p = env["posts"].capture_single(source_id=100, origin_chat=-1000,
                                     origin_msg_id=5001,
                                     message=_M2("text", "orig caption"))
-    # user edits the caption (explicit) -> literal text, NO entities
+    # user edits the caption (explicit) -> NO source-entity passthrough…
     r = env["client"].put(f"/api/posts/{p.id}/caption",
                           json={"caption": "моё *редактирование*", "mode": "replace"},
                           headers=H())
@@ -231,9 +237,32 @@ def test_edited_caption_sent_as_literal_plain_text(tmp_path):
     r2 = _fwd(env, p.id)
     assert r2.status_code == 200, r2.text
     s = env["tg"].sends[-1]
-    assert s["text"] == "моё *редактирование*"  # literal, not md-parsed
-    assert s["parse_mode"] is None
+    # single *…* is Telegram italic -> converted, still safe HTML
+    assert s["text"] == "моё <i>редактирование</i>"
+    assert s["parse_mode"] == "HTML"
     assert s["formatting_entities"] is None
+    # …and a link in an edited caption becomes a REAL clickable hyperlink
+    r = env["client"].put(f"/api/posts/{p.id}/caption",
+                          json={"caption": "заходи [тут](https://t.me/+abc123)",
+                                "mode": "replace"},
+                          headers=H())
+    assert r.status_code == 200, r.text
+    r2 = _fwd(env, p.id, dup=True)
+    assert r2.status_code == 200, r2.text
+    s = env["tg"].sends[-1]
+    assert 'href="https://t.me/+abc123"' in s["text"]
+    assert s["parse_mode"] == "HTML"
+    # injection stays impossible: raw markup is escaped, never passed through
+    r = env["client"].put(f"/api/posts/{p.id}/caption",
+                          json={"caption": "<b>inj</b> <a href=x>z</a>",
+                                "mode": "replace"},
+                          headers=H())
+    assert r.status_code == 200, r.text
+    r2 = _fwd(env, p.id, dup=True)
+    assert r2.status_code == 200, r2.text
+    s = env["tg"].sends[-1]
+    assert "<b>" not in s["text"] and "&lt;b&gt;" in s["text"]
+    assert s["parse_mode"] == "HTML"
 
 
 def test_video_unedited_passes_entities(tmp_path):

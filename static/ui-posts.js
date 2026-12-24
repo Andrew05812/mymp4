@@ -674,23 +674,13 @@
         // FR-04 (product-completion): the regen action is reachable straight
         // from the card menu (not only inside the preview); the visible card
         // image really updates (rehydrate + catalog refresh).
-        var fb = b; fb.disabled = true; fb.textContent = 'Генерация…';
-        api('/api/posts/' + postId + '/regenerate-frame', 'POST')
-          .then(function () {
-            toast('Кадр обновлён');
-            invalidateThumb(postId, 1);
-            rehydratePostThumbs(postId);
-            refreshCatalog();
-          })
-          .catch(function (e) {
-            var why = (typeof explainError === 'function') ? explainError(e.message) : e.message;
-            toast(e.message === 'busy' ? 'Кадр уже генерируется — подождите'
-              : 'Не удалось создать кадр: ' + why, 'error');
-            fb.disabled = false; fb.textContent = 'Новый кадр';
-          });
+        // 3.15.6: the same async contract as the preview button — poll
+        // /frame-status instead of a false instant «Кадр обновлён».
+        tgvRegenFrame(postId, b, null, { menu: true });
+        return;
       }
       else if (act === 'send') { state.selected = new Set([postId]); openForward(); }
-      else if (act === 'open') { api('/api/posts/' + postId).then(function (d) { if (d.link && d.link.url) window.open(d.link.url, '_blank'); else toast('Ссылка недоступна', 'error'); }); }
+      else if (act === 'open') { api('/api/posts/' + postId).then(function (d) { if (d.link && d.link.url) { var ol = window.tgvOpenLink || (window.TGV_LOGIC && window.TGV_LOGIC.tgvOpenLink); (ol ? ol(d.link.url) : window.open(d.link.url, '_blank')); } else toast('Ссылка недоступна', 'error'); }); }
       else if (act === 'delete') {
         // 3.13.0 T10.3 (FR-07): honest deletion flow — first check the queue:
         // active tasks for this post would fail after the row is gone, so the
@@ -796,7 +786,9 @@
         '<div class="pactions">' +
         '  <button type="button" class="btn" data-act="edit">Описание</button>' +
         '  <button type="button" class="btn" data-act="send">Переслать</button>' +
-        (d.kind === 'video' ? '  <button type="button" class="btn plain" data-act="frame">Новый кадр</button>' : '') +
+        (d.kind === 'video'
+          ? '  <input type="number" id="frameAtInput" min="0" step="1" placeholder="сек (пусто=рандом)" style="width:130px;font-size:12px" title="Точный момент кадра в секундах. Пусто — случайный.">'
+            + '  <button type="button" class="btn plain" data-act="frame">Новый кадр</button>' : '') +
         '  <button type="button" class="btn plain" data-act="back">К источнику</button>' +
         '</div>';
       byId('previewModal').classList.add('open');
@@ -835,7 +827,11 @@
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };
       var back = sheet.querySelector('[data-act="back"]'); if (back) back.onclick = function () { closePreview(); navigateToSource(d.source && d.source.channel_id); };
-      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () { tgvRegenFrame(d.id, fr); };
+      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () {
+        var atEl = sheet.querySelector('#frameAtInput');
+        var at = atEl && atEl.value !== '' ? +atEl.value : null;
+        tgvRegenFrame(d.id, fr, at);
+      };
     }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });
   }
   // 3.15.5 owner batch: regeneration is a LONG operation (download + ffmpeg).
@@ -843,13 +839,16 @@
   // the owner never sees a scary timeout error while the server works. When
   // the post is already published, the server re-publishes the album with the
   // new frame and reports the honest outcome in publish_note.
-  function tgvRegenFrame(postId, fr) {
+  function tgvRegenFrame(postId, fr, atSeconds, opts) {
+    var menu = !!(opts && opts.menu);
     fr.disabled = true; fr.textContent = 'Генерация…';
     function done(msg, isError) {
       toast(msg, isError ? 'error' : 'success');
       fr.disabled = false; fr.textContent = 'Новый кадр';
       invalidateThumb(postId, 1);
-      openPreview(postId); rehydratePostThumbs(postId); refreshPostCatalogs();
+      rehydratePostThumbs(postId);
+      if (menu) refreshCatalog();
+      else { openPreview(postId); refreshPostCatalogs(); }
     }
     function pollLeft(n) {
       api('/api/posts/' + postId + '/frame-status').then(function (st) {
@@ -867,7 +866,10 @@
         done('Кадр: ошибка связи со статусом', true);
       });
     }
-    api('/api/posts/' + postId + '/regenerate-frame', 'POST')
+    // 3.15.6: optional exact second («цифра разброса кадра по времени»);
+    // empty -> the server picks a random moment (guaranteed different).
+    var body = (atSeconds != null && !isNaN(atSeconds)) ? { at_seconds: atSeconds } : {};
+    api('/api/posts/' + postId + '/regenerate-frame', 'POST', body)
       .then(function () { pollLeft(120); })  // up to ~3 minutes
       .catch(function (e) { done(e.message, true); });
   }

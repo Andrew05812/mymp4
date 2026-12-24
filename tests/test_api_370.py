@@ -1093,3 +1093,70 @@ def test_route_preview_legacy_and_topics_verdicts(env):
                 headers=H()).json()
     allowed3 = [x for x in d3["route"] if x["reason"] is None]
     assert allowed3 == []  # route undefined — UI must say so
+
+
+def test_regen_frame_accepts_exact_seconds(env, monkeypatch):
+    """3.15.6: the owner may pin the frame moment («цифра разброса кадра по
+    времени»); the endpoint forwards at_seconds and random stays the default."""
+    import time
+    from app.core import frames as framesmod
+    from fastapi.testclient import TestClient
+    posts = env["posts"]
+
+    class Media61:
+        id = "AQADvideo61"
+        size = 42
+
+    class M61:
+        video = Media61()
+        photo = None
+        gif = False
+        video_note = None
+        document = None
+        animation = None
+        text = "orig"
+    p = posts.capture_single(source_id=100, origin_chat=-1000,
+                             origin_msg_id=6101, message=M61())
+    captured = {}
+
+    def fake_regen(video_path, *, out_dir, post_id, at_seconds=None,
+                   avoid_seconds=None, **kw):
+        captured["at_seconds"] = at_seconds
+        import pathlib
+        out = pathlib.Path(out_dir) / f"frame-{post_id}.jpg"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"F" + bytes([0xFF, 0xD9]))
+
+        chosen = at_seconds if at_seconds is not None else 7.0
+
+        class R:
+            pass
+        R.path = out
+        R.at_seconds = chosen
+        return R
+
+    monkeypatch.setattr(framesmod, "regenerate_frame", fake_regen)
+    with TestClient(env["app"]) as c:
+        r = c.post(f"/api/posts/{p.id}/regenerate-frame", headers=H(),
+                   json={"at_seconds": 12.5})
+        assert r.status_code == 200 and r.json()["started"] is True
+        st = {"state": "idle"}
+        for _ in range(400):
+            st = c.get(f"/api/posts/{p.id}/frame-status", headers=H()).json()
+            if st.get("state") in ("done", "error"):
+                break
+            time.sleep(0.05)
+        assert st["state"] == "done", st
+    assert captured["at_seconds"] == 12.5
+    # random default: no body -> at_seconds=None forwarded, server picks
+    captured.clear()
+    with TestClient(env["app"]) as c:
+        r = c.post(f"/api/posts/{p.id}/regenerate-frame", headers=H(), json={})
+        assert r.status_code == 200
+        for _ in range(400):
+            st = c.get(f"/api/posts/{p.id}/frame-status", headers=H()).json()
+            if st.get("state") in ("done", "error"):
+                break
+            time.sleep(0.05)
+        assert st["state"] == "done", st
+    assert captured["at_seconds"] is None

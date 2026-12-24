@@ -39,13 +39,20 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
 
     @app.middleware("http")
     async def cache_policy(request: Request, call_next):
-        # index.html already carries ?v= on every asset. Without an explicit
-        # Cache-Control the Cloudflare edge applies heuristic caching to *.js/*.css
-        # and keeps serving a stale build after a deploy, so ask for revalidation.
+        # 3.15.6 (owner: «многое долго грузится»): every asset URL in
+        # index.html carries ?v=<release>, and the query string is part of
+        # the cache key (browser AND Cloudflare edge). Long-lived caching on
+        # /static/* is therefore safe: a deploy bumps ?v and everyone gets
+        # the new URL — measured before: 8 assets x a full Worker→Funnel→
+        # origin round-trip on EVERY open (~1.4 s each on a bad day).
+        # The `no-cache` revalidation policy forced exactly that round trip
+        # every single time. index.html itself stays uncacheable — it is the
+        # document that points at the versioned URLs.
         response = await call_next(request)
         path = request.url.path
         if path.startswith("/static/"):
-            response.headers.setdefault("Cache-Control", "no-cache")
+            response.headers.setdefault("Cache-Control",
+                                        "public, max-age=604800, immutable")
         elif path != "/healthz":
             response.headers.setdefault("Cache-Control", "no-store")
         return response

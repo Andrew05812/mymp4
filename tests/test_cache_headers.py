@@ -32,7 +32,10 @@ def test_shell_and_assets_are_not_cached_heuristically(tmp_path):
 
     asset = client.get("/static/ui-ops.js")
     assert asset.status_code == 200
-    assert asset.headers["cache-control"] == "no-cache"
+    # 3.15.6: versioned assets (?v= in index.html) are now cached for 7 days
+    # — the version tag IS the cache key, so a deploy can never pin a stale
+    # build. The test_3156_cache_guard test enforces the ?v= discipline.
+    assert asset.headers["cache-control"] == "public, max-age=604800, immutable"
 
     # Health probes stay free of no-store so monitoring can reuse responses.
     health = client.get("/healthz")

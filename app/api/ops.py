@@ -2059,8 +2059,15 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             st = _regen_state.get(post_id)
             return st or {"state": "idle"}
 
+        class RegenFrameIn(BaseModel):
+            # 3.15.6: the owner may pin the frame to an exact second
+            # («цифру разброса кадра по времени, которую можно менять»);
+            # without it the moment stays random.
+            at_seconds: float | None = Field(default=None, ge=0, le=172800)
+
         @app.post("/api/posts/{post_id}/regenerate-frame", dependencies=[Depends(auth_dep)])
-        async def regen_frame(post_id: int):
+        async def regen_frame(post_id: int,
+                              body: RegenFrameIn | None = Body(default=None)):
             p = post_store.get(post_id)
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
@@ -2076,10 +2083,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     detail="frame regeneration already in progress")
             _regen_inflight[post_id] = now
             _regen_state[post_id] = {"state": "generating", "started_at": now}
+            _at = (body.at_seconds if body is not None else None)
 
             async def _run():
                 try:
-                    out = await _regen_frame_body(post_id, p)
+                    out = await _regen_frame_body(post_id, p, at_seconds=_at)
                     _regen_state[post_id] = {"state": "done", **out}
                 except HTTPException as e:
                     _regen_state[post_id] = {
@@ -2096,7 +2104,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             _regen_task.add_done_callback(_regen_tasks.discard)
             return {"ok": True, "started": True}
 
-        async def _regen_frame_body(post_id: int, p):
+        async def _regen_frame_body(post_id: int, p, *,
+                                    at_seconds: float | None = None):
             from app.core import frames
             try:
                 # Real generation needs the video file. In the local fixture we
@@ -2144,10 +2153,16 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     if vpath is None:
                         raise frames.FrameError(
                             "video file not available in this context")
+                    # avoid re-picking nearly the same moment as the last
+                    # regeneration in this process (owner: «будто бы такой
+                    # же») — the previous at_seconds is remembered.
+                    _avoid = (_regen_state.get(post_id) or {}).get("at_seconds")                         if at_seconds is None else None
                     res = await asyncio.to_thread(frames.regenerate_frame,
                                                   str(vpath),
                                                   out_dir=str(frame_dir),
-                                                  post_id=p.id)
+                                                  post_id=p.id,
+                                                  at_seconds=at_seconds,
+                                                  avoid_seconds=_avoid)
                 post_store.set_frame(post_id, str(res.path), source="manual")
                 out = {"ok": True, "frame": str(res.path),
                        "at_seconds": res.at_seconds}
@@ -3142,6 +3157,26 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
         return post_render.entities_for_send(
             orig, getattr(src_msg, "entities", None), caption)
 
+    def _caption_send(caption_text, ents):
+        """3.15.6 (owner, 3rd re-file): «ссылки на приватные каналы/группи
+        всё не кликабельны». Root cause found in the FORWARD path: whenever
+        the entity passthrough was impossible (edited/explicit/templated
+        caption, or the source message could not be resolved) the caption
+        went out as PLAIN text (parse_mode=None, formatting_entities=None)
+        — so invite links and t.me links arrived WITHOUT hyperlink entities
+        and were not clickable in Telegram. Fallback: the same safe HTML
+        conversion every other send path uses («превью == отправка»);
+        to_html escapes first, so injected markup stays impossible."""
+        from app.core.rich_text import to_html
+        if ents:
+            return caption_text, {"parse_mode": None,
+                                  "formatting_entities": ents}
+        if caption_text:
+            return to_html(caption_text), {"parse_mode": "HTML",
+                                           "formatting_entities": None}
+        return caption_text, {"parse_mode": None,
+                              "formatting_entities": None}
+
     async def _local_media(file_id: str, pos: int):
         """Secondary-account media: download locally through its own session;
         the path is re-uploaded by `client` (never a file_ref transfer)."""
@@ -3191,9 +3226,9 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                 if not local:
                     raise HTTPException(status_code=404, detail="album media no longer available")
                 sm = await _src_message()
-                delivered = await client.send_file(dest_peer, local, caption=caption,
-                                                   parse_mode=None,
-                                                   formatting_entities=_ents(sm, "caption"),
+                _cap, _ck = _caption_send(caption, _ents(sm, "caption"))
+                delivered = await client.send_file(dest_peer, local, caption=_cap,
+                                                   **_ck,
                                                    reply_to=reply_to)
             else:
                 msgs = await client.get_messages(post.origin_chat, ids=ids)
@@ -3221,16 +3256,16 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                 if cap_src is not None:
                     ents = post_render.entities_for_send(
                         cap_src.caption, getattr(cap_src, "entities", None), caption)
-                delivered = await client.send_file(dest_peer, media, caption=caption,
-                                                   parse_mode=None, formatting_entities=ents,
+                _cap, _ck = _caption_send(caption, ents)
+                delivered = await client.send_file(dest_peer, media, caption=_cap,
+                                                   **_ck,
                                                    reply_to=reply_to)
         elif post.kind in (KIND_TEXT, KIND_LINK):
             sm = await _src_message()
-            delivered = await client.send_message(dest_peer,
-                                                  caption or (post.caption or ""),
-                                                  parse_mode=None,
-                                                  formatting_entities=_ents(sm, "message"),
-                                                  reply_to=reply_to)
+            _cap, _ck = _caption_send(caption or (post.caption or ""),
+                                      _ents(sm, "message"))
+            delivered = await client.send_message(dest_peer, _cap, reply_to=reply_to,
+                                                  **_ck)
         else:
             if via_secondary:
                 it0 = next((it for it in post.items if it["pos"] == 1), None)
@@ -3240,17 +3275,17 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
                 if pth is None:
                     raise HTTPException(status_code=404, detail="original media no longer exists")
                 sm = await _src_message()
-                delivered = await client.send_file(dest_peer, str(pth), caption=caption,
-                                                   parse_mode=None,
-                                                   formatting_entities=_ents(sm, "caption"),
+                _cap, _ck = _caption_send(caption, _ents(sm, "caption"))
+                delivered = await client.send_file(dest_peer, str(pth), caption=_cap,
+                                                   **_ck,
                                                    reply_to=reply_to)
             else:
                 msg = await _get_single_message(client, post.origin_chat, post.origin_msg_id)
                 if msg is None or msg.media is None:
                     raise HTTPException(status_code=404, detail="original media no longer exists")
-                delivered = await client.send_file(dest_peer, msg.media, caption=caption,
-                                                   parse_mode=None,
-                                                   formatting_entities=_ents(msg, "caption"),
+                _cap, _ck = _caption_send(caption, _ents(msg, "caption"))
+                delivered = await client.send_file(dest_peer, msg.media, caption=_cap,
+                                                   **_ck,
                                                    reply_to=reply_to)
     except HTTPException:
         raise
