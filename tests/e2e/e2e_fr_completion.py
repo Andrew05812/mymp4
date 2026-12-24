@@ -317,9 +317,21 @@ def main():
             page.locator(f'[data-post="{video_post["id"]}"]').first.click()
             page.wait_for_selector('[data-testid="post-route-plan"]', timeout=10000)
             page.wait_for_timeout(1200)  # route plan is async
+            # 3.15.4: when the post IS delivered, the delivery fact leads and
+            # the hypothetical plan collapses into a <details> block whose
+            # content inner_text() does not include while closed — expand it
+            # before reading so every verdict is still verifiable.
+            det = page.locator('[data-testid="post-route-plan"] details summary')
+            if det.count():
+                det.first.click()
+                page.wait_for_timeout(300)
+            delivered = page.locator(
+                '[data-testid="post-route-plan"] [data-testid="route-delivered"]').count()
             route_txt = page.locator('[data-testid="post-route-plan"]').inner_text()
             check("B1_route_plan_present",
-                  "Предполагаемое назначение" in route_txt, route_txt[:200])
+                  ("Предполагаемое назначение" in route_txt
+                   or "Предполагаемый маршрут" in route_txt
+                   or delivered), route_txt[:200])
             check("B2_route_plan_has_honest_verdict",
                   any(s in route_txt for s in
                       ("✓", "Маршрут не определён", "Не подходит под фильтры",
