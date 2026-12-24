@@ -20,10 +20,12 @@ def _fresh(tmp_path):
 
 def test_v16_is_current_and_consistent(tmp_path):
     conn = _fresh(tmp_path)
-    assert CURRENT_VERSION == 16
+    # The version only ever GROWS (additive steps); the invariant under test
+    # is that a fresh DB carries the whole migration chain through v16.
+    assert CURRENT_VERSION >= 16
     v = conn.execute(
         "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-    assert v == "16"
+    assert v == str(CURRENT_VERSION)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
     assert "meta_json" in cols
 
@@ -34,7 +36,7 @@ def test_migration_idempotent_and_integrity(tmp_path):
     Database(conn)  # twice more — nothing may drift
     v = conn.execute(
         "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-    assert v == "16"
+    assert v == str(CURRENT_VERSION)
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
