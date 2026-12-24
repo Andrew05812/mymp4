@@ -1802,6 +1802,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             ]
             d["rendered_caption"] = _post_rendered_caption(
                 p, src, database, rule_resolver).to_dict()
+            # 3.15.4: the SAME text converted to safe Telegram HTML — the
+            # preview shows real formatting (**bold**, links, …) instead of
+            # literal markup; the send boundary applies the same conversion.
+            from app.core import rich_text as _rt
+            d["rendered_caption"]["html"] = _rt.to_html(
+                d["rendered_caption"].get("text"))
             # 3.15.3: the PUBLISHED verdict + a link to the delivered message
             # (queue's own record — never a second notion of «опубликован»).
             try:
@@ -1846,6 +1852,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
             from app.core import post_render
+            from app.core import rich_text as _rt
             src = _source_meta(database, p.source_id, source_cache)
             if r.reset_to_rules:
                 rendered = _post_rendered_caption(p, src, database, rule_resolver)
@@ -1856,7 +1863,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     caption_template=r.template, caption_explicit=1)
                 rendered = post_render.render_post_caption(
                     draft, vars_=_caption_vars(p, src))
-            return {"rendered": rendered.to_dict(),
+            rd = rendered.to_dict()
+            # 3.15.4: live formatted preview for the caption editor.
+            rd["html"] = _rt.to_html(rd.get("text"))
+            return {"rendered": rd,
                     "over_limit": bool(rendered.truncated),
                     "length": len(rendered.text)}
 

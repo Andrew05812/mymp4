@@ -225,12 +225,34 @@ class VideoProcessor:
         try:
             if not self.frame_dir or msg is None:
                 return None
-            file_id = getattr(getattr(msg, "file", None), "id", None)
+            # 3.15.4 BUGFIX: Telethon's Message.file wraps ONLY photo/document
+            # — for a VIDEO message it is None, so the old extraction returned
+            # no file_id and the frame was silently skipped on every send
+            # (owner: «кадр к видео не генерируется»). Extract from the typed
+            # media attributes; a None file_id is still FINE when the origin
+            # message can be resolved (media_cache resolves via origin_chat +
+            # origin_msg_id and only needs a non-empty target).
+            file_id = None
+            for attr in ("video", "animation", "document", "audio",
+                         "voice", "photo"):
+                m = getattr(msg, attr, None)
+                if m is None:
+                    continue
+                if isinstance(m, (list, tuple)):
+                    m = m[-1] if m else None
+                if m is None:
+                    continue
+                cand = getattr(m, "file_id", None)
+                if cand is None:
+                    f = getattr(m, "file", None)
+                    cand = getattr(f, "id", None)
+                if cand is not None:
+                    file_id = cand
+                    break
             if file_id is None:
-                file_id = getattr(getattr(msg, "media", None), "file", None)
-                file_id = getattr(file_id, "id", None)
-            if file_id is None:
-                return None
+                f = getattr(getattr(msg, "file", None), "id", None)
+                if f is not None:
+                    file_id = f
             from pathlib import Path
 
             from app.core import frames, media_cache

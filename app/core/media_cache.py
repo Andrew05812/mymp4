@@ -124,7 +124,13 @@ async def get_or_download(client, file_id: str, cache_dir, *, key: str,
     input; the bare ``file_id`` alone silently no-ops for channel messages.
     """
     dl = getattr(client, "download_media", None)
-    if dl is None or not file_id:
+    if dl is None:
+        return None
+    # 3.15.4: a bare file_id alone is NOT enough to bail out — when the origin
+    # message can be resolved (origin_chat + origin_msg_id) the download works
+    # without any file_id (the only reliable Telethon input). The old gate
+    # rejected such calls and frames were silently skipped.
+    if not file_id and (origin_chat is None or origin_msg_id is None):
         return None
     cache_dir = Path(cache_dir)
     try:
@@ -148,6 +154,16 @@ async def get_or_download(client, file_id: str, cache_dir, *, key: str,
         # fallback / genuine Bot-API file ids).
         if origin_chat is not None and origin_msg_id is not None:
             target = await _resolve_message(client, origin_chat, origin_msg_id)
+            # 3.15.4 diagnostics: a resolved message WITHOUT media makes
+            # download_media a silent no-op (the exact «produced no file»
+            # shape in prod). Fail loudly instead, and fall back to the bare
+            # file_id when we have one.
+            if getattr(target, "media", None) is None and not file_id:
+                raise DownloadFailed(
+                    f"source message {origin_msg_id} in {origin_chat} has no "
+                    "media to download")
+            if getattr(target, "media", None) is None:
+                target = file_id
         else:
             target = file_id
         part = path.with_name(path.name + ".part")

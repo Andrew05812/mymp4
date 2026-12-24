@@ -219,12 +219,26 @@ app = build_app(database=db, auth=auth, tg_client=client,
 
 class TelegramSink:
     async def send_file(self, chat, media, *, caption, reply_to):
-        return await client.send_file(chat, media, caption=caption, reply_to=reply_to)
+        # 3.15.4: captions carry Telegram markdown-ish text (**bold**,
+        # [link](url), …). Convert to SAFE HTML (escaped first) and send with
+        # parse_mode=HTML so the published message is actually formatted.
+        # Plain captions pass through unchanged (only &<> get escaped).
+        from app.core.rich_text import to_html
+        return await client.send_file(
+            chat, media,
+            caption=to_html(caption) if caption else caption,
+            parse_mode="HTML" if caption else None,
+            reply_to=reply_to)
 
     async def send_album(self, chat, media, *, caption, reply_to):
         if not media:
             return None
-        return await client.send_file(chat, media, caption=caption, reply_to=reply_to)
+        from app.core.rich_text import to_html
+        return await client.send_file(
+            chat, media,
+            caption=to_html(caption) if caption else caption,
+            parse_mode="HTML" if caption else None,
+            reply_to=reply_to)
 
 
 _sink = TelegramSink()
