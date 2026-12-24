@@ -129,11 +129,44 @@ function parsePostDeepLink(opts) {
   return (isFinite(n) && n > 0) ? n : null;
 }
 
+// 3.15.4: external links must OPEN inside the Telegram shell. A plain
+// <a target="_blank"> does nothing in the Mini App WebView on many platforms
+// (owner: «приватные каналы и группы всё ещё не кликабельны»). Telegram.WebApp
+// .openLink is the supported way; window.open is the last-resort fallback.
+function tgvOpenLink(url) {
+  if (!url) return false;
+  try {
+    var tg = (typeof window !== 'undefined' && window.Telegram
+              && window.Telegram.WebApp) || null;
+    if (tg && typeof tg.openLink === 'function') {
+      tg.openLink(url, { try_instant_view: false });
+      return true;
+    }
+  } catch (e) { /* fall through to window.open */ }
+  try { window.open(url, '_blank', 'noopener'); return true; } catch (e2) {}
+  return false;
+}
+// Delegated: every <a data-ext href="https://t.me/..."> is opened through
+// tgvOpenLink (works for cards, preview, queue and intake rows alike).
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('click', function (ev) {
+    try {
+      var a = ev.target && ev.target.closest && ev.target.closest('a[data-ext]');
+      if (!a) return;
+      var href = a.getAttribute('href') || '';
+      if (href.indexOf('https://t.me/') !== 0 &&
+          href.indexOf('https://telegram.me/') !== 0) return;
+      ev.preventDefault();
+      tgvOpenLink(href);
+    } catch (e) { /* never break the app on a link click */ }
+  }, true);
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     defaultState, filterAndSort, sortSources, toggleSelected, selectMany, counts,
     sourceMatchesFilters, sourceMatchesQuery, splitByMode, clearSelection, filterAndSortInMode, visibleSourceIds, explainError, pruneSelection,
-    parsePostDeepLink,
+    parsePostDeepLink, tgvOpenLink,
   };
 }
 

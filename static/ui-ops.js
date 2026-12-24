@@ -308,10 +308,10 @@ function tgvQueueRow(t) {
   // опубликованное сообщение (когда доставка подтверждена).
   var srcHref = (t.src_link && t.src_link.url) || tgvMsgLink(t.source_id, t.tg_msg_id);
   var srcLink = srcHref
-    ? ' <a href="' + tgvEsc(srcHref) + '" target="_blank" rel="noopener" title="Открыть сообщение источника в Telegram">↗</a>'
+    ? ' <a data-ext href="' + tgvEsc(srcHref) + '" title="Открыть сообщение источника в Telegram">↗</a>'
     : '';
   var destLink = (t.dest_link && t.dest_link.url)
-    ? ' · <a href="' + tgvEsc(t.dest_link.url) + '" target="_blank" rel="noopener" title="Открыть опубликованное сообщение">опубликовано ↗</a>'
+    ? ' · <a data-ext href="' + tgvEsc(t.dest_link.url) + '" title="Открыть опубликованное сообщение">опубликовано ↗</a>'
     : '';
   return '<article class="qrow" data-testid="queue-row">' +
     '<div class="qtop">' +
@@ -451,7 +451,7 @@ function tgvIntakeRow(e) {
       // супергруппы — t.me/c/ для участников).
       (function () {
         var href = tgvMsgLink(e.source_id, e.tg_msg_id);
-        return href ? ' <a href="' + tgvEsc(href) + '" target="_blank" rel="noopener" title="Открыть сообщение в Telegram">↗</a>' : '';
+        return href ? ' <a data-ext href="' + tgvEsc(href) + '" title="Открыть сообщение в Telegram">↗</a>' : '';
       })()
     : 'приём';
   var occ = Number(e.occurrences || 1) > 1

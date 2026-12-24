@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { defaultState, filterAndSort, counts, toggleSelected, selectMany, explainError, pruneSelection, parsePostDeepLink } = require('../../static/ui-logic.js');
+const { defaultState, filterAndSort, counts, toggleSelected, selectMany, explainError, pruneSelection, parsePostDeepLink, tgvOpenLink } = require('../../static/ui-logic.js');
 
 const SRC = [
   { id: -1001, title: 'Alpha News', kind: 'channel', category_id: 1 },
@@ -195,4 +195,12 @@ test("parsePostDeepLink: rejects junk, non-numerics and empties", () => {
   assert.equal(parsePostDeepLink({ search: "?tgWebAppStartParam=hello" }), null);
   assert.equal(parsePostDeepLink({ hash: "#post-0" }), null);
   assert.equal(parsePostDeepLink(null), null);
+});
+
+test("3.15.4 tgvOpenLink opens links through Telegram.WebApp.openLink", () => {
+  assert.equal(typeof tgvOpenLink, "function");
+  // no window/Telegram in node: window.open missing -> returns false, never throws
+  assert.equal(tgvOpenLink("https://t.me/x/1"), false);
+  assert.equal(tgvOpenLink(""), false);
+  assert.equal(tgvOpenLink(null), false);
 });

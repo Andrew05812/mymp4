@@ -130,3 +130,20 @@ test('3.15.3 posts have the published-only filter (default ON) and links', async
   // card clicks on the ↗ link must NOT open the preview
   assert.match(src, /e\.target\.closest\('a'\)/);
 });
+
+test('3.15.4 preview: rich HTML caption, source jump, delivered-first route', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  // formatted caption from the server-safe HTML field
+  assert.match(src, /d\.rendered_caption\.html/, 'preview uses rendered_caption.html');
+  // jump to BOTH the source message and the published message
+  assert.match(src, /Исходник ↗/);
+  assert.match(src, /data-ext/);
+  // a DELIVERED post leads with the delivery fact; the plan is collapsed
+  assert.match(src, /loadRoutePlan\(sheet, d\.id, d\.published\)/);
+  assert.match(src, /route-delivered/, 'delivered fact renders first');
+  assert.match(src, /<details/, 'the hypothetical plan collapses for delivered posts');
+  // editor tells the owner the formatting is supported
+  assert.match(src, /Форматирование Telegram поддерживается/);
+  assert.match(src, /rr\.html/, 'editor live preview renders server HTML');
+});

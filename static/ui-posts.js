@@ -502,7 +502,7 @@
     // заходят участники) и бейдж «опубликован» (вердиккт самой очереди).
     var links = '';
     if (p.src_link && p.src_link.url) {
-      links += '<a href="' + esc(p.src_link.url) + '" target="_blank" rel="noopener" ' +
+      links += '<a data-ext href="' + esc(p.src_link.url) + '" ' +
         'title="Открыть оригинал в Telegram">↗</a> ';
     }
     if (p.published) {
@@ -749,7 +749,7 @@
           if (d.item_links && d.item_links[it.pos - 1]) {
             var il = d.item_links[it.pos - 1];
             linkHtml = il.url
-              ? ' <a class="alitem-link" href="' + esc(il.url) + '" target="_blank" rel="noopener" title="Открыть оригинал">↗</a>'
+              ? ' <a class="alitem-link" data-ext href="' + esc(il.url) + '" title="Открыть оригинал">↗</a>'
               : (il.reason ? ' <span class="alitem-nolink" title="' + esc(il.reason) + '">✉</span>' : '');
           }
           return '<div class="acell">' + inner + linkHtml + '</div>';
@@ -770,16 +770,20 @@
       } else {
         media = '<div class="ph" style="height:120px">' + ki.icon + '</div>';
       }
-      var cap = esc(d.rendered_caption.text) || '<span style="color:var(--hint)">— (без текста) —</span>';
+      // 3.15.4: серверный safe-HTML (**жирный**, ссылки, …) вместо литерального
+      // маркдауна; при отсутствии поля — прежний esc(text).
+      var cap = (d.rendered_caption && d.rendered_caption.html)
+        || esc(d.rendered_caption.text)
+        || '<span style="color:var(--hint)">— (без текста) —</span>';
       var links = '';
-      if (d.link && d.link.url) links += '<a href="' + esc(d.link.url) + '" target="_blank" rel="noopener">Открыть оригинал</a>';
+      if (d.link && d.link.url) links += '<a data-ext href="' + esc(d.link.url) + '" title="Открыть исходный пост в Telegram">Исходник ↗</a> ';
       if (d.link && !d.link.url) links += '<span>Оригинал: приватный — только в приложении</span>';
       // 3.15.3: переход к ОПУБЛИКОВАННОМУ сообщению (вердиккт очереди +
       // delivered_msg_id). Без подтверждённого id ссылка честно не рисуется.
       if (d.published && d.dest_link && d.dest_link.url) {
-        links += '<a href="' + esc(d.dest_link.url) + '" target="_blank" rel="noopener" title="Открыть опубликованное сообщение">Опубликовано ↗</a>';
+        links += '<a data-ext href="' + esc(d.dest_link.url) + '" title="Открыть опубликованное сообщение">Опубликовано ↗</a> ';
       } else if (d.published) {
-        links += '<span title="Доставлено (id сообщения не подтверждён)">Опубликовано ✓</span>';
+        links += '<span title="Доставлено (id сообщения не подтверждён)">Опубликовано ✓</span> ';
       }
       var sheet = byId('previewSheet');
       sheet.innerHTML =
@@ -802,7 +806,7 @@
       // route from the REAL backend routing engine (route_topics/rules.evaluate
       // — the same logic the auto-send uses), kept strictly separate from the
       // actual delivery history below it.
-      loadRoutePlan(sheet, d.id);
+      loadRoutePlan(sheet, d.id, d.published);
       // 3.13.0 T8.3: manual-forward delivery history (who/when, with an
       // honest note for unknown deliveries) — same ledger the forward dialog
       // pre-checks, so the operator sees the full picture in the preview.
@@ -840,9 +844,16 @@
   // preview. Uses ONLY the server's routing verdict (POST
   // /api/topics/route-preview — route_topics + rules.evaluate, the same
   // engine as the send path); the client never re-derives a route.
-  function loadRoutePlan(sheet, postId) {
+  function loadRoutePlan(sheet, postId, published) {
     var el = sheet.querySelector('.proute');
     if (!el) return;
+    // 3.15.4 owner batch: a DELIVERED post must never lead with a hypothetical
+    // «не подходит под фильтры» plan (owner: «висит галочка что опубликовано,
+    // но написано что не подходит под фильтр»). The FACT of delivery goes
+    // first; the plan becomes a collapsed supplementary details block.
+    var deliveredLine = published
+      ? '<div style="font-size:13px" data-testid="route-delivered">✓ Уже опубликовано — фактическая доставка подтверждена</div>'
+      : '';
     api('/api/topics/route-preview', 'POST', { post_id: postId }).then(function (r) {
       if (!sheet.querySelector('.proute')) return;
       var html = '<b style="font-size:13px">Предполагаемое назначение</b>';
@@ -921,7 +932,14 @@
         }
       }
       html += '<div class="hint" style="font-size:11px;margin-top:4px">Планируемый маршрут; фактические доставки — ниже. Найденный маршрут НЕ означает успешную доставку.</div>';
-      el.innerHTML = html;
+      if (published) {
+        el.innerHTML = deliveredLine
+          + '<details style="margin-top:4px"><summary class="hint" ' +
+          'style="font-size:11px;cursor:pointer">Предполагаемый маршрут (справочно)</summary>'
+          + html + '</details>';
+      } else {
+        el.innerHTML = html;
+      }
     }).catch(function (e) {
       if (!sheet.querySelector('.proute')) return;
       el.innerHTML = '<b style="font-size:13px">Предполагаемое назначение</b>' +
@@ -966,6 +984,9 @@
         'Переменные: {source_title} {source_username} {date} {time} {category} {original_caption} {source_link}. Рендерится тем же механизмом, что и отправка.</p>' +
         '<div class="wlimit" id="edLimit"></div>' +
         '<div class="previewbox"><span>Предпросмотр (будет отправлено):</span><div class="pv" id="edPreview"></div></div>' +
+        '<p style="font-size:11px;color:var(--hint);margin:4px 0 0">Форматирование Telegram поддерживается: <b>жирный</b>, ' +
+        '<i>курсив</i>, <u>подчёркнутый</u>, ~~зачёркнутый~~, `код`, <a data-ext href="https://t.me/">ссылка</a> — ' +
+        'пишите **жирный**, *курсив*, [текст](https://ссылка). В опубликованном посте это отформатируется.</p>' +
         '<div class="pactions" style="margin-top:14px">' +
         '  <button type="button" class="btn" id="edSave">Сохранить</button>' +
         '  <button type="button" class="btn plain" id="edCancel">Отмена</button>' +
@@ -996,7 +1017,8 @@
       function compute() {
         // instant client paint (advisory), server paint replaces it on arrival
         var rendered = applyTemplate(textarea.value, d);
-        byId('edPreview').textContent = _srvPreview.text != null ? _srvPreview.text : (rendered || '—');
+        var pvNow = byId('edPreview');
+        if (pvNow) pvNow.textContent = _srvPreview.text != null ? _srvPreview.text : (rendered || '—');
         var len = Array.from(rendered).length;
         var over = paintLimit(len, _srvPreview.limit);
         if (_srvPreview.text != null) {
@@ -1013,7 +1035,11 @@
               var rr = r.rendered || {};
               _srvPreview.text = rr.text != null ? rr.text : null;
               _srvPreview.limit = rr.limit || null;
-              byId('edPreview').textContent = _srvPreview.text || '—';
+              // 3.15.4: серверный safe-HTML — предпросмотр показывает
+              // реальное форматирование, а не литеральный маркдаун.
+              var pv = byId('edPreview');
+              if (rr.html != null && pv) pv.innerHTML = rr.html;
+              else if (pv) pv.textContent = _srvPreview.text || '—';
               paintLimit(Array.from(_srvPreview.text || '').length, _srvPreview.limit);
             })
             .catch(function () { /* offline / older server: client fallback stands */ });
@@ -1221,7 +1247,7 @@
             mediaImg(p, pos, ki.icon, mtype, true) + lab + doc + '</div>';
         }).join('');
         var linkLine = (p.link && p.link.url)
-          ? '<a href="' + esc(p.link.url) + '" target="_blank" rel="noopener" style="font-size:12px">Открыть в Telegram</a>'
+          ? '<a data-ext href="' + esc(p.link.url) + '" style="font-size:12px">Открыть в Telegram</a>'
           : '';
         return '<div class="statrow" style="font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)" data-fwd-entry="' + e.id + '" data-fwd-post="' + esc(String(p.id != null ? p.id : e.id)) + '">' +
           '<b>#' + p.id + '</b> · ' + esc(kind) +

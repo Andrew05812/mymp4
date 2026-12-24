@@ -266,10 +266,10 @@ def main() -> int:
             api_link = detail.get("link") or {}
             api_item_links = detail.get("item_links") or []
             n_origin_links = page.locator(
-                "#previewModal.open a", has_text="Открыть оригинал").count()
+                "#previewModal.open a", has_text="Исходник").count()
             if api_link.get("url"):
                 href = page.locator(
-                    "#previewModal.open a", has_text="Открыть оригинал").first.get_attribute("href") or ""
+                    "#previewModal.open a", has_text="Исходник").first.get_attribute("href") or ""
                 checks["origin_link_matches_api"] = (href == api_link["url"])
                 verdict["origin_href"] = href
             else:

@@ -529,3 +529,11 @@ test('intake error rows get the same Telegram hyperlink fallback', () => {
     assert.match(html, /href="https:\/\/t\.me\/c\/222\/9"/);
   } finally { delete globalThis.window; }
 });
+
+test('3.15.4 queue/intake links open via the Mini App shell (data-ext)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-ops.js', 'utf8');
+  assert.match(src, /data-ext/, 'anchors carry data-ext for tgvOpenLink delegation');
+  assert.doesNotMatch(src, /target="_blank" rel="noopener" title="Открыть сообщение источника/,
+    'plain target=_blank anchors are gone (they do not open in the WebView)');
+});
