@@ -188,6 +188,56 @@ class Queue:
             (json.dumps([str(d) for d in dests]), task_id))
         self.conn.commit()
 
+    def set_delivered_msg_ids(self, task_id: int, ids: list) -> None:
+        """3.15.5: record the delivered message id(s) so the UI can link to
+        the published message AND the operator's later caption edits can be
+        propagated to Telegram via edit_message. Additive: a failure here
+        must never break the delivery bookkeeping."""
+        try:
+            clean = [int(i) for i in (ids or []) if i]
+        except (TypeError, ValueError):
+            return  # garbage input: skip silently, delivery stands
+        if not clean:
+            return
+        self.conn.execute(
+            "UPDATE queue SET delivered_msg_ids=? WHERE id=?",
+            (json.dumps(clean), task_id))
+        self.conn.commit()
+
+    def get_delivered_msg_ids(self, task_id: int) -> list:
+        row = self.conn.execute(
+            "SELECT delivered_msg_ids FROM queue WHERE id=?", (task_id,)).fetchone()
+        if not row or row["delivered_msg_ids"] in (None, ""):
+            return []
+        try:
+            v = json.loads(row["delivered_msg_ids"])
+            return [int(i) for i in v] if isinstance(v, list) else []
+        except (ValueError, TypeError):
+            return []
+
+    def repoint_delivery(self, source_id: int, tg_msg_id: int, *,
+                         destination: int | None = None,
+                         delivered_msg_id: int | None = None,
+                         msg_ids: list | None = None) -> bool:
+        """3.15.5: point the LATEST succeeded row at a re-published message
+        (frame replacement re-sends the album, so the delivered ids change).
+        Returns True when a row was updated."""
+        row = self.conn.execute(
+            "SELECT id FROM queue WHERE source_id=? AND tg_msg_id=? "
+            "AND status='succeeded' ORDER BY id DESC LIMIT 1",
+            (int(source_id), int(tg_msg_id))).fetchone()
+        if row is None:
+            return False
+        cur = self.conn.execute(
+            "UPDATE queue SET destination=COALESCE(?, destination), "
+            "delivered_msg_id=COALESCE(?, delivered_msg_id), "
+            "delivered_msg_ids=COALESCE(?, delivered_msg_ids) WHERE id=?",
+            (destination, delivered_msg_id,
+             json.dumps([int(i) for i in msg_ids]) if msg_ids else None,
+             row["id"]))
+        self.conn.commit()
+        return cur.rowcount > 0
+
     def complete(self, task_id: int, *, destination: int | None = None,
                  delivered_msg_id: int | None = None,
                  topic_id: int | None = None) -> bool:
@@ -514,11 +564,22 @@ class Queue:
         delivered_msg_id) so the UI can filter and link to the published
         message honestly."""
         row = self.conn.execute(
-            "SELECT status, destination, delivered_msg_id FROM queue "
+            "SELECT status, destination, delivered_msg_id, delivered_msg_ids "
+            "FROM queue "
             "WHERE source_id=? AND tg_msg_id=? AND status='succeeded' "
             "ORDER BY id DESC LIMIT 1",
             (int(source_id), int(tg_msg_id))).fetchone()
-        return dict(row) if row is not None else None
+        d = dict(row) if row is not None else None
+        if d is not None and not d.get("delivered_msg_id"):
+            # 3.15.5: historical topic-path rows stored no delivered_msg_id;
+            # fall back to the first recorded group id when present.
+            try:
+                ids = json.loads(d.get("delivered_msg_ids") or "")
+                if isinstance(ids, list) and ids:
+                    d["delivered_msg_id"] = int(ids[0])
+            except (ValueError, TypeError):
+                pass
+        return d
 
     def prune(self, keep: int = 5000) -> int:
         """Delete oldest terminal rows beyond `keep` per status."""

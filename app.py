@@ -240,6 +240,17 @@ class TelegramSink:
             parse_mode="HTML" if caption else None,
             reply_to=reply_to)
 
+    async def edit_caption(self, chat, msg_id, caption) -> bool:
+        """3.15.5: propagate an operator caption edit to an ALREADY published
+        message (owner: «при изменении поста в мини аппке — менялось и там,
+        где опубликовано»). Returns True on a confirmed Telegram ack; raises
+        on failure so the caller can report an honest partial state."""
+        from app.core.rich_text import to_html
+        await client.edit_message(
+            chat, msg_id,
+            text=to_html(caption) if caption else "",
+            parse_mode="HTML" if caption else None)
+
 
 _sink = TelegramSink()
 

@@ -43,6 +43,21 @@ def _ambiguous_send_error(exc: BaseException) -> bool:
     # -> RPCError), and the Timeout/Connection guard above is unchanged.
     return isinstance(exc, ServerError)
 
+
+def _sent_msg_ids(res) -> list:
+    """3.15.5: extract the delivered message id(s) from a Telethon send_file
+    result. Telethon returns a single Message for one file and a LIST of
+    Messages for an album (one per group element)."""
+    if res is None:
+        return []
+    items = res if isinstance(res, list) else [res]
+    ids = []
+    for m in items:
+        mid = getattr(m, "id", None)
+        if mid:
+            ids.append(int(mid))
+    return ids
+
 ALBUM_SETTLE = 1.5      # seconds to wait for album siblings to arrive
 ALBUM_WINDOW = 60       # message-id window used to collect an album
 
@@ -561,6 +576,7 @@ class VideoProcessor:
                                                        category_id, ctx)
 
         already = set(queue.get_delivered_dests(tid))
+        _last_delivered_id = None  # 3.15.5: id of the LAST delivered message
         to_send = [d for d in dests
                    if queue._dest_key(d["chat_id"], d["topic_forum_id"]) not in already]
         if not to_send:
@@ -600,24 +616,25 @@ class VideoProcessor:
                             _cap_limit, task.get("tg_msg_id"))
                 caption = caption[-_cap_limit:]
             try:
+                _res = None
                 if album:
                     # FR-03: the album was validated above (complete group,
                     # <=10 items, every item has media) — no filtering or
                     # truncation here; media is sent exactly as captured.
                     media = [m.media for m in album]
-                    await self.sink.send_album(chat, media, caption=caption,
-                                               reply_to=reply_to)
+                    _res = await self.sink.send_album(chat, media, caption=caption,
+                                              reply_to=reply_to)
                 else:
                     media = msg.media
                     if frame_path is not None:
                         media = [frame_path, msg.media]
                     if isinstance(media, list):
-                        await self.sink.send_album(chat, media,
+                        _res = await self.sink.send_album(chat, media,
                                                    caption=caption,
                                                    reply_to=reply_to)
                     else:
-                        await self.sink.send_file(chat, media, caption=caption,
-                                                  reply_to=reply_to)
+                        _res = await self.sink.send_file(chat, media, caption=caption,
+                                                   reply_to=reply_to)
             except FloodWaitError as exc:
                 queue.fail(tid, error=f"FloodWait {exc.seconds}",
                            dest_topic_id=d["topic_id"])
@@ -637,6 +654,14 @@ class VideoProcessor:
                 return "retry_wait"
             already.add(queue._dest_key(d["chat_id"], d["topic_forum_id"]))
             queue.set_delivered_dests(tid, already)
+            # 3.15.5: record the delivered message id(s) — without them the UI
+            # has no «Опубликовано ↗» jump and caption edits cannot reach the
+            # published message (owner: post #5009 had no link despite a
+            # succeeded task).
+            _ids = _sent_msg_ids(_res)
+            if _ids:
+                queue.set_delivered_msg_ids(tid, _ids)
+                _last_delivered_id = _ids[0]
             # 3.13.0 T9.3: remember the LAST destination's forum topic so the
             # queue UI can name the Topic and click through to it.
             if d["topic_forum_id"] is not None:
@@ -652,7 +677,8 @@ class VideoProcessor:
                 dest_topic_id=d["topic_id"], status="delivered")
 
         self.mark_sent(source_id, int(task["tg_msg_id"]))
-        queue.complete(tid, destination=(dests[0]["chat_id"] or self.target_chat))
+        queue.complete(tid, destination=(dests[0]["chat_id"] or self.target_chat),
+                       delivered_msg_id=_last_delivered_id)
         self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,
                    tg_msg_id=int(task["tg_msg_id"]),
                    source_title=self._title(source_id), queue_task_id=tid,
@@ -758,6 +784,9 @@ class VideoProcessor:
         self.mark_sent(source_id, int(task["tg_msg_id"]))
         queue.complete(tid, destination=self.target_chat,
                        delivered_msg_id=delivered_id)
+        _legacy_ids = _sent_msg_ids(res)
+        if _legacy_ids:
+            queue.set_delivered_msg_ids(tid, _legacy_ids)
         self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,
                    tg_msg_id=int(task["tg_msg_id"]),
                    source_title=self._title(source_id), queue_task_id=tid,

@@ -125,7 +125,8 @@ def _make_env(tmp_path, *, ticket_key=TICKET_KEY, auth_required=False,
                     frame_dir=frames_dir, auth_required=auth_required,
                     media_ticket_key=ticket_key)
     return {"conn": conn, "db": db, "posts": posts, "access": access,
-            "tg": tg, "client": TestClient(app), "tmp": tmp_path}
+            "tg": tg, "client": TestClient(app), "app": app,
+                      "tmp": tmp_path}
 
 
 @pytest.fixture
@@ -397,8 +398,20 @@ def test_regenerate_frame_real_path(env, monkeypatch):
         return _FrameRes(out, 1.5)
 
     monkeypatch.setattr(framesmod, "regenerate_frame", fake_regen)
-    r = env["client"].post(f"/api/posts/{p.id}/regenerate-frame", headers=H())
-    assert r.status_code == 200 and r.json()["ok"] is True
+    # 3.15.5: regeneration is async — a context-managed client keeps the
+    # event loop alive so the background task can finish, then poll.
+    from fastapi.testclient import TestClient
+    with TestClient(env["app"]) as c:
+        r = c.post(f"/api/posts/{p.id}/regenerate-frame", headers=H())
+        assert r.status_code == 200 and r.json()["ok"] is True
+        st = {"state": "idle"}
+        for _ in range(400):
+            st = c.get(
+                f"/api/posts/{p.id}/frame-status", headers=H()).json()
+            if st.get("state") in ("done", "error"):
+                break
+            time.sleep(0.05)
+        assert st["state"] == "done", st
     assert posts.get(p.id).frame_path is not None
     assert env["tg"].downloads == 1  # the video was downloaded first
 
@@ -412,9 +425,19 @@ def test_regenerate_frame_deleted_source(env, monkeypatch):
         raise AssertionError("ffmpeg must not run for a deleted source")
 
     monkeypatch.setattr(framesmod, "regenerate_frame", boom)
-    r = env["client"].post(f"/api/posts/{p.id}/regenerate-frame", headers=H())
-    assert r.status_code == 502
-    assert "deleted" in r.json()["detail"]
+    # 3.15.5: async — the honest 502 detail now lands in /frame-status.
+    from fastapi.testclient import TestClient
+    with TestClient(env["app"]) as c:
+        r = c.post(f"/api/posts/{p.id}/regenerate-frame", headers=H())
+        st = {"state": "idle"}
+        for _ in range(400):
+            st = c.get(
+                f"/api/posts/{p.id}/frame-status", headers=H()).json()
+            if st.get("state") in ("done", "error"):
+                break
+            time.sleep(0.05)
+    assert st["state"] == "error", st
+    assert "deleted" in (st.get("detail") or "")
 
 
 def test_background_frame_after_first_video(env, monkeypatch):

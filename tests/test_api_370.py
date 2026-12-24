@@ -823,20 +823,32 @@ def test_regen_frame_parallel_guard(env, monkeypatch):
     monkeypatch.setattr(framesmod, "regenerate_frame", slow_regen)
 
     env["app"].user_middleware  # noqa - just to prove the app is there
-    c = env["client"]
-    cb = TestClient(env["app"])
     url = f"/api/posts/{p.id}/regenerate-frame"
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-        f = ex.submit(c.post, url, headers=H())
-        assert started.wait(5), "the first regeneration never started"
-        second = cb.post(url, headers=H())
-        assert second.status_code == 409
-        release.set()
-        first = f.result(20)
-    assert first.status_code == 200
-    # after completion a fresh regeneration is allowed again
-    third = c.post(url, headers=H())
-    assert third.status_code == 200
+    # 3.15.5: regeneration runs as a background task; a context-managed
+    # TestClient keeps ONE event loop alive across requests (a bare
+    # TestClient kills the task when the request's portal shuts down).
+    with TestClient(env["app"]) as c:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            f = ex.submit(c.post, url, headers=H())
+            assert started.wait(5), "the first regeneration never started"
+            second = c.post(url, headers=H())
+            assert second.status_code == 409
+            release.set()
+            first = f.result(20)
+        # the endpoint is async — it returns 200 {started: true} at once;
+        # completion is observed through /frame-status.
+        assert first.status_code == 200
+        assert first.json().get("started") is True
+        st = {"state": "idle"}
+        for _ in range(400):
+            st = c.get(f"/api/posts/{p.id}/frame-status", headers=H()).json()
+            if st.get("state") in ("done", "error"):
+                break
+            time.sleep(0.05)
+        assert st["state"] == "done", st
+        # after completion a fresh regeneration is allowed again
+        third = c.post(url, headers=H())
+        assert third.status_code == 200
 
 
 # ---------------------------------------------------------------------------

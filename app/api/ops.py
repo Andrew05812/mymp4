@@ -809,7 +809,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             time=p.time or _time.strftime("%H:%M", _now),
             original_caption=p.original,
             category=p.category, source_link="https://t.me/" + p.source_username)
-        return {"preview": rulesmod.preview_caption(cfg, p.original, vars_)}
+        preview_text = rulesmod.preview_caption(cfg, p.original, vars_)
+        # 3.15.5: the rules caption is delivered to Telegram with the SAME
+        # safe-HTML converter as the post editor — the preview must show the
+        # same rendering («форматирование плохо сделано» fix, part 2).
+        from app.core.rich_text import to_html as _rt_html
+        html = _rt_html(preview_text) or ""
+        return {"preview": preview_text,
+                "html": '<div class="edprev">' + html + '</div>'}
 
     # -- topics (3.10.0 / FR-08) ------------------------------------------
     # First-class routing destinations. ADDITIVE: the `routing_mode` setting
@@ -1066,9 +1073,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             t, text or "", source_title=source_title, source_username=source_username,
             category=category, date=p.date, time=p.time)
         is_album = media_type == "album" or items_count > 1
+        # 3.15.5: render the delivered caption through the SAME safe-HTML
+        # converter (preview == what Telegram receives).
+        from app.core.rich_text import to_html as _rt_html
         return {"topic_id": t.id, "topic_name": t.name, "enabled": t.enabled,
                 "media_type": media_type, "compatible": compatible, "reason": reason,
-                "types": types, "caption": caption, "items_count": items_count,
+                "types": types, "caption": caption,
+                "caption_html": (_rt_html(caption) if caption else ""),
+                "items_count": items_count,
                 "album_note": ("Альбом будет отправлен целиком в одну точку (не по файлам)."
                                 if is_album else None)}
 
@@ -1890,7 +1902,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             allow_duplicate: bool = False
 
         @app.put("/api/posts/{post_id}/caption", dependencies=[Depends(auth_dep)])
-        def put_caption(post_id: int, r: CaptionIn):
+        async def put_caption(post_id: int, r: CaptionIn):
             if r.reset_to_rules:
                 p = post_store.set_caption(post_id, caption=r.caption,
                                            mode="keep", template=None,
@@ -1900,7 +1912,46 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                            mode=r.mode, template=r.template)
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
-            return p.to_dict()
+            out = p.to_dict()
+            # 3.15.5 owner batch: a caption edit must reach the ALREADY
+            # published Telegram message («при изменении поста — менялось и
+            # там, где опубликовано»). Best-effort with an honest report:
+            # the local save always wins; a failed edit is surfaced, never
+            # silently swallowed.
+            out["published_updated"] = False
+            out["publish_note"] = None
+            try:
+                pub = queue.publication_for(p.source_id, p.origin_msg_id) \
+                    if queue is not None else None
+            except Exception:
+                pub = None
+            if pub and pub.get("delivered_msg_id"):
+                try:
+                    cl = None
+                    if account_manager is not None:
+                        cl = account_manager.client_for(None)
+                    if cl is None:
+                        cl = tg_client
+                    if cl is None:
+                        out["publish_note"] = (
+                            "клиент доставки недоступен — публикация не обновлена")
+                    else:
+                        dest = pub.get("destination") or target_chat
+                        # The caption is delivered as safe HTML — the SAME
+                        # converter the send path uses (превью == отправка).
+                        from app.core.rich_text import to_html as _rt_html
+                        await cl.edit_message(
+                            dest, int(pub["delivered_msg_id"]),
+                            text=_rt_html(p.caption) if p.caption else "",
+                            parse_mode="HTML" if p.caption else None)
+                        out["published_updated"] = True
+                except Exception as exc:
+                    log.warning("caption propagation to published msg failed "
+                                "post=%s: %s", post_id, exc)
+                    out["publish_note"] = (
+                        "сохранено локально, но опубликованное сообщение не "
+                        f"обновилось: {str(exc)[:120]}")
+            return out
 
         @app.get("/api/posts/{post_id}/forwarded", dependencies=[Depends(auth_dep)])
         def get_forwarded(post_id: int):
@@ -1995,6 +2046,18 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         # separate path with its own _frame_tasks guard). A 10-minute TTL
         # ensures a crashed task can never wedge the button forever.
         _regen_inflight: dict[int, float] = {}
+        # 3.15.5: regeneration runs in the BACKGROUND. A large video on a slow
+        # MTProxy line takes minutes to download; the synchronous endpoint hit
+        # the edge/WebView timeout and the owner saw «вылазит ошибка» even
+        # though the server finished successfully. POST now returns 202 at
+        # once; the UI polls /frame-status.
+        _regen_state: dict[int, dict] = {}
+        _regen_tasks: set = set()  # strong refs to background tasks (RUF006)
+
+        @app.get("/api/posts/{post_id}/frame-status", dependencies=[Depends(auth_dep)])
+        def frame_status(post_id: int):
+            st = _regen_state.get(post_id)
+            return st or {"state": "idle"}
 
         @app.post("/api/posts/{post_id}/regenerate-frame", dependencies=[Depends(auth_dep)])
         async def regen_frame(post_id: int):
@@ -2012,10 +2075,26 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     status_code=409,
                     detail="frame regeneration already in progress")
             _regen_inflight[post_id] = now
-            try:
-                return await _regen_frame_body(post_id, p)
-            finally:
-                _regen_inflight.pop(post_id, None)
+            _regen_state[post_id] = {"state": "generating", "started_at": now}
+
+            async def _run():
+                try:
+                    out = await _regen_frame_body(post_id, p)
+                    _regen_state[post_id] = {"state": "done", **out}
+                except HTTPException as e:
+                    _regen_state[post_id] = {
+                        "state": "error", "detail": str(e.detail)}
+                except Exception as e:  # pragma: no cover - honest catch-all
+                    log.warning("regen-frame task crashed post=%s: %s", post_id, e)
+                    _regen_state[post_id] = {"state": "error",
+                                             "detail": str(e)[:200]}
+                finally:
+                    _regen_inflight.pop(post_id, None)
+
+            _regen_task = asyncio.create_task(_run())
+            _regen_tasks.add(_regen_task)  # keep a reference (RUF006)
+            _regen_task.add_done_callback(_regen_tasks.discard)
+            return {"ok": True, "started": True}
 
         async def _regen_frame_body(post_id: int, p):
             from app.core import frames
@@ -2070,8 +2149,91 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                                   out_dir=str(frame_dir),
                                                   post_id=p.id)
                 post_store.set_frame(post_id, str(res.path), source="manual")
-                return {"ok": True, "frame": str(res.path),
-                        "at_seconds": res.at_seconds}
+                out = {"ok": True, "frame": str(res.path),
+                       "at_seconds": res.at_seconds}
+                # 3.15.5 owner batch: a regenerated frame must reach the
+                # PUBLISHED post («в том числе и при пересоздании нового
+                # кадра»). Telegram cannot swap a video's thumbnail in place,
+                # so the delivered album is RE-PUBLISHED (send new -> delete
+                # old -> repoint the queue row). A failure NEVER breaks the
+                # local frame; the honest state is reported instead.
+                out["published_updated"] = False
+                out["publish_note"] = None
+                try:
+                    pub = (queue.publication_for(p.source_id, p.origin_msg_id)
+                           if queue is not None else None)
+                except Exception:
+                    pub = None
+                if pub and pub.get("delivered_msg_id"):
+                    try:
+                        cl = (account_manager.client_for(None)
+                              if account_manager is not None else None)
+                        if cl is None:
+                            cl = tg_client
+                        if cl is None:
+                            out["publish_note"] = (
+                                "клиент доставки недоступен — опубликованный "
+                                "пост не обновлён")
+                        else:
+                            dest = pub.get("destination") or target_chat
+                            src_msg = None
+                            try:
+                                msgs = await cl.get_messages(
+                                    p.origin_chat, ids=p.origin_msg_id)
+                                src_msg = msgs[0] if msgs else None
+                            except Exception:
+                                src_msg = None
+                            media_src = getattr(src_msg, "media", None)
+                            if media_src is None:
+                                out["publish_note"] = (
+                                    "исходное видео недоступно в Telegram — "
+                                    "опубликованный пост не обновлён")
+                            else:
+                                from app.core.processor import _sent_msg_ids
+                                from app.core.rich_text import to_html as _rt
+                                cap = p.caption
+                                new_msgs = await cl.send_file(
+                                    dest, [str(res.path), media_src],
+                                    caption=_rt(cap) if cap else cap,
+                                    parse_mode="HTML" if cap else None)
+                                new_ids = _sent_msg_ids(new_msgs)
+                                # Delete the old published message(s), best
+                                # effort — a leftover old copy is cosmetic and
+                                # reported, never fatal.
+                                import json as _json_old
+                                try:
+                                    old_ids = _json_old.loads(
+                                        pub.get("delivered_msg_ids") or "[]")
+                                    if not isinstance(old_ids, list) or not old_ids:
+                                        old_ids = [pub["delivered_msg_id"]]
+                                except (ValueError, TypeError):
+                                    old_ids = [pub["delivered_msg_id"]]
+                                deleted = 0
+                                for oid in old_ids:
+                                    try:
+                                        await cl.delete_messages(dest, int(oid))
+                                        deleted += 1
+                                    except Exception:
+                                        pass
+                                if queue is not None and new_ids:
+                                    queue.repoint_delivery(
+                                        p.source_id, p.origin_msg_id,
+                                        destination=dest,
+                                        delivered_msg_id=new_ids[0],
+                                        msg_ids=new_ids)
+                                out["published_updated"] = True
+                                if deleted < len(old_ids):
+                                    out["publish_note"] = (
+                                        "кадр обновлён; старая копия удалена не "
+                                        "полностью — удалите её вручную")
+                    except Exception as exc:
+                        log.warning("frame re-publish failed post=%s: %s",
+                                    post_id, exc)
+                        out["published_updated"] = False
+                        out["publish_note"] = (
+                            "кадр обновлён локально, опубликованный пост не "
+                            f"обновился: {str(exc)[:120]}")
+                return out
             except frames.FrameError as e:
                 # Previous frame (if any) is preserved; report a clear error.
                 raise HTTPException(status_code=502, detail=f"frame: {e}") from None

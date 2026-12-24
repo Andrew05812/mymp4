@@ -461,6 +461,13 @@ class Database:
                 # JSON list of "chat:forum" already delivered, so a retry never
                 # re-sends to a destination that already got the post.
                 self._ensure_column("queue", "delivered_dests", "TEXT")
+                # 3.15.5: the ids of the delivered message(s) PER destination.
+                # The topic routing path used to discard send_file()'s return
+                # value entirely, so delivered_msg_id stayed NULL and the UI
+                # could not offer the «Опубликовано ↗» jump (owner: post #5009).
+                # JSON list of message ids (albums deliver one message per
+                # element). ADDITIVE — old rows simply have no ids.
+                self._ensure_column("queue", "delivered_msg_ids", "TEXT")
                 # NOTE: no `settings` row is inserted. `get_routing_mode()`
                 # defaults to "legacy" when the row is absent, so the migration
                 # never touches the settings table (keeps backup/snapshot row
