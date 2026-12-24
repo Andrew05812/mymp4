@@ -22,6 +22,12 @@ STATUS_FAILED = "failed"
 STATUS_UNKNOWN = "delivery_unknown"
 STATUS_DEAD_LETTER = "dead_letter"
 STATUS_CANCELLED = "cancelled"
+# 3.15.6: a task rejected by the rules filter is NOT a delivery. It used to
+# be closed as `succeeded`, which made publication_for() (and therefore the
+# «только опубликованные» catalog filter and the «Опубликовано» badge) claim
+# a delivery that never happened (owner: post 14995). Terminal, prunable and
+# delete-safe like the other done states — but honestly distinct.
+STATUS_FILTERED = "filtered"
 
 # Statuses that count as "still live" (a new event must not duplicate them).
 _ACTIVE = {STATUS_PENDING, STATUS_PROCESSING, STATUS_SENDING, STATUS_RETRY}
@@ -250,6 +256,26 @@ class Queue:
         self.conn.commit()
         return self._complete_emit(task_id, cur)
 
+    def filtered(self, task_id: int, *, reason: str | None = None) -> bool:
+        """3.15.6: terminal «rejected by the rules filter» state. Distinct
+        from `succeeded` so the publication verdicts stay honest."""
+        now = self._now_ts()
+        cur = self.conn.execute(
+            "UPDATE queue SET status=?, completed_at=?, last_error=?, "
+            "lease_until=NULL, lease_owner=NULL WHERE id=? "
+            "AND status IN (?,?,?)",
+            (STATUS_FILTERED, now, (reason or "")[:300] or None, task_id,
+             STATUS_PROCESSING, STATUS_SENDING, STATUS_PENDING))
+        self.conn.commit()
+        ok = cur.rowcount > 0
+        if ok:
+            row = self.get(task_id)
+            self._emit(Ev.VIDEO_PROCESSED, source_id=row.get("source_id"),
+                       tg_msg_id=row.get("tg_msg_id"),
+                       queue_task_id=task_id, status=STATUS_FILTERED,
+                       detail=reason)
+        return ok
+
     def set_topic(self, task_id: int, forum_topic_id: int | None) -> None:
         """3.13.0 T9.3: remember which FORUM topic a row was delivered to
         (routing_mode=topics). The queue UI uses it to name the destination
@@ -355,7 +381,8 @@ class Queue:
 
     # Statuses that are safe to delete immediately (not mid-irreversible send).
     DELETE_SAFE = (STATUS_PENDING, STATUS_RETRY, STATUS_FAILED,
-                   STATUS_DEAD_LETTER, STATUS_CANCELLED, STATUS_SUCCEEDED)
+                   STATUS_DEAD_LETTER, STATUS_CANCELLED, STATUS_SUCCEEDED,
+                   STATUS_FILTERED)
     # Statuses where deletion is unsafe without an explicit, synchronized force
     # (the task may be actively being delivered right now).
     DELETE_RISKY = (STATUS_PROCESSING, STATUS_SENDING, STATUS_UNKNOWN)
@@ -500,7 +527,8 @@ class Queue:
             "GROUP BY status").fetchall()
         out = {STATUS_PENDING: 0, STATUS_PROCESSING: 0, STATUS_SENDING: 0,
                STATUS_SUCCEEDED: 0, STATUS_RETRY: 0, STATUS_FAILED: 0,
-               STATUS_UNKNOWN: 0, STATUS_DEAD_LETTER: 0, STATUS_CANCELLED: 0}
+               STATUS_UNKNOWN: 0, STATUS_DEAD_LETTER: 0, STATUS_CANCELLED: 0,
+               STATUS_FILTERED: 0}
         for r in rows:
             out[r["status"]] = int(r["n"])
         return out
@@ -585,7 +613,7 @@ class Queue:
         """Delete oldest terminal rows beyond `keep` per status."""
         total = 0
         for status in (STATUS_SUCCEEDED, STATUS_FAILED, STATUS_DEAD_LETTER,
-                       STATUS_CANCELLED):
+                       STATUS_CANCELLED, STATUS_FILTERED):
             cur = self.conn.execute(
                 "DELETE FROM queue WHERE status=? AND id NOT IN ("
                 "SELECT id FROM queue WHERE status=? ORDER BY id DESC LIMIT ?)",

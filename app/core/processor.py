@@ -406,7 +406,7 @@ class VideoProcessor:
         allowed, reason = self.resolver.evaluate_message(
             msg, source_id=source_id, category_id=category_id)
         if not allowed:
-            queue.complete(int(task["id"]))
+            queue.filtered(int(task["id"]), reason=reason)
             self._emit(Ev.VIDEO_FILTERED, source_id=source_id, tg_msg_id=msg_id,
                        source_title=self._title(source_id), queue_task_id=int(task["id"]),
                        status="filtered", detail=reason)
@@ -518,7 +518,7 @@ class VideoProcessor:
         if not dests:
             rejected = sorted({r["reason"] for r in route if r.get("reason")})
             reason = "; ".join(rejected)[:300] if rejected else "нет сопоставленного топика"
-            queue.complete(tid)
+            queue.filtered(tid, reason=reason)
             self._emit(Ev.VIDEO_FILTERED, source_id=source_id,
                        tg_msg_id=int(task["tg_msg_id"]),
                        source_title=self._title(source_id), queue_task_id=tid,
@@ -831,11 +831,15 @@ class VideoProcessor:
         media = [m.media for m in album]
         queue.start_delivery(tid)
         try:
-            await self.sink.send_album(self.target_chat, media,
-                                       caption=caption, reply_to=topic_id)
+            _res = await self.sink.send_album(self.target_chat, media,
+                                              caption=caption, reply_to=topic_id)
             for m in album:
                 self.mark_sent(source_id, int(m.id))
-            queue.complete(tid, destination=self.target_chat)
+            _al_ids = _sent_msg_ids(_res)
+            queue.complete(tid, destination=self.target_chat,
+                           delivered_msg_id=_al_ids[-1] if _al_ids else None)
+            if _al_ids:
+                queue.set_delivered_msg_ids(tid, _al_ids)
             self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,
                        tg_msg_id=int(task["tg_msg_id"]), queue_task_id=tid,
                        dest_chat=self.target_chat, status="delivered",

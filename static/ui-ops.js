@@ -12,7 +12,9 @@ var TGV_QUEUE_LABEL = {
   dead_letter: 'Не доставлено',
   succeeded: 'Отправлено',
   cancelled: 'Отменено',
-  failed: 'Ошибка'
+  failed: 'Ошибка',
+  // 3.15.6: a rules-filtered task is NOT a delivery — distinct terminal state.
+  filtered: 'Отфильтровано'
 };
 
 var TGV_QUEUE_TONE = {
@@ -26,7 +28,8 @@ var TGV_QUEUE_TONE = {
   dead_letter: 'bad',
   failed: 'bad',
   succeeded: 'ok',
-  cancelled: 'muted'
+  cancelled: 'muted',
+  filtered: 'muted'
 };
 
 var TGV_EVENT_LABEL = {
@@ -250,7 +253,8 @@ function tgvQueueSummary(c, total) {
   var inWork = (Number(c.pending) || 0) + (Number(c.processing) || 0) +
     (Number(c.sending) || 0) + (Number(c.retry_wait) || 0);
   var problems = (Number(c.delivery_unknown) || 0) + (Number(c.dead_letter) || 0);
-  var done = (Number(c.succeeded) || 0) + (Number(c.cancelled) || 0);
+  var done = (Number(c.succeeded) || 0) + (Number(c.cancelled) || 0) +
+    (Number(c.filtered) || 0);
   function chip(v, label, cls, hint) {
     return '<div class="qchip ' + (cls || '') + '" title="' + tgvEsc(hint || '') +
       '"><span class="qn">' + tgvEsc(v == null ? 0 : v) +
@@ -270,7 +274,8 @@ function tgvQueueSummary(c, total) {
 function tgvQueueRow(t) {
   var status = String(t.status || '');
   var retryable = status !== 'succeeded' && status !== 'cancelled' &&
-    status !== 'processing' && status !== 'sending' && status !== 'delivery_unknown';
+    status !== 'filtered' && status !== 'processing' &&
+    status !== 'sending' && status !== 'delivery_unknown';
   var cancellable = status === 'pending' || status === 'retry_wait';
   // 3.7.0: a task can be removed from the queue in any state except an active
   // send. The risky ones (processing/sending/delivery_unknown) need force.
@@ -363,7 +368,7 @@ function tgvRenderQueue(d) {
   var items = TGV_QUEUE.items;
   var total = 0;
   ['pending', 'processing', 'sending', 'retry_wait', 'delivery_unknown',
-    'succeeded', 'dead_letter', 'cancelled'].forEach(function (k) {
+    'succeeded', 'dead_letter', 'cancelled', 'filtered'].forEach(function (k) {
     total += Number(c[k] || 0);
   });
   var stats = tgvQueueSummary(c, total);
@@ -383,7 +388,7 @@ function tgvRenderQueue(d) {
     fopt('', 'Все задачи') +
     fopt('pending,processing,sending,retry_wait', 'В работе') +
     fopt('dead_letter,failed,delivery_unknown', 'Только ошибки') +
-    fopt('succeeded,cancelled', 'Завершённые') +
+    fopt('succeeded,cancelled,filtered', 'Завершённые') +
     '</select>';
   var older = items.length < total
     ? '<button type="button" class="ghost" data-qmore>Показать раньше (ещё ' +
