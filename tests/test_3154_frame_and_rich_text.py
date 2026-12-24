@@ -28,8 +28,8 @@ from app.core.rich_text import to_html
 def test_bold_link_and_autolink():
     out = to_html("**жирный** и [текст](https://t.me/x) + https://a.example/p")
     assert "<b>жирный</b>" in out
-    assert '<a href="https://t.me/x">текст</a>' in out
-    assert '<a href="https://a.example/p">https://a.example/p</a>' in out
+    assert '<a data-ext="1" href="https://t.me/x">текст</a>' in out
+    assert '<a data-ext="1" href="https://a.example/p">https://a.example/p</a>' in out
 
 
 def test_italic_underline_strike_code():
@@ -252,7 +252,7 @@ def test_detail_endpoint_has_src_link_and_html_caption(db):
     assert d["link"]["url"] == "https://t.me/c/1234567890/4321"  # stripped 100
     html_cap = (d.get("rendered_caption") or {}).get("html") or ""
     assert "<b>bold</b>" in html_cap
-    assert '<a href="https://t.me/y">x</a>' in html_cap
+    assert '<a data-ext="1" href="https://t.me/y">x</a>' in html_cap
 
 
 # ---------------- startup race: None client must NOT dead-letter ------------
@@ -287,3 +287,22 @@ def test_none_client_fails_retryably_not_dead_letter(db):
         (task["id"],)).fetchone()
     assert row2["status"] == "retry_wait"  # STATUS_RETRY = backoff wait
     assert row2["next_attempt_at"] is not None
+
+
+# ------------------------- 3.15.5: nesting + bare t.me links ---------------
+def test_owner_nested_bold_inside_link_label():
+    src = '**Скинь кенту➡️ [**Щавель**](https://t.me/+lTnxTiYDH1plODk6)'
+    out = to_html(src)
+    assert '<a data-ext="1" href="https://t.me/+lTnxTiYDH1plODk6"><b>Щавель</b></a>' in out
+
+
+def test_bare_tme_links_autolink_with_scheme():
+    out = to_html("канал t.me/+abcDEF и telegram.me/chan")
+    assert '<a data-ext="1" href="https://t.me/+abcDEF">t.me/+abcDEF</a>' in out
+    assert '<a data-ext="1" href="https://telegram.me/chan">telegram.me/chan</a>' in out
+
+
+def test_bare_tme_inside_existing_anchor_is_not_doubled():
+    out = to_html("[текст](https://t.me/x) и t.me/y")
+    assert out.count("<a") == 2
+    assert "href=\"https://t.me/y\"" in out

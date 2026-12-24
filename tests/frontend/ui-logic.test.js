@@ -204,3 +204,12 @@ test("3.15.4 tgvOpenLink opens links through Telegram.WebApp.openLink", () => {
   assert.equal(tgvOpenLink(""), false);
   assert.equal(tgvOpenLink(null), false);
 });
+
+test('3.15.5 the delegated handler also catches plain t.me anchors (no data-ext)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-logic.js', 'utf8');
+  assert.match(
+    src,
+    /a\[data-ext\], a\[href\^="https:\/\/t\.me\/"\], a\[href\^="https:\/\/telegram\.me\/"\]/,
+    'selector covers caption anchors rendered without data-ext');
+});

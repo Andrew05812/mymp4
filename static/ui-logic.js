@@ -146,12 +146,15 @@ function tgvOpenLink(url) {
   try { window.open(url, '_blank', 'noopener'); return true; } catch (e2) {}
   return false;
 }
-// Delegated: every <a data-ext href="https://t.me/..."> is opened through
-// tgvOpenLink (works for cards, preview, queue and intake rows alike).
+// Delegated: every external t.me anchor is opened through tgvOpenLink
+// (works for cards, preview, queue and intake rows alike). 3.15.5: the
+// selector ALSO matches plain t.me anchors without data-ext (defense in
+// depth — a caption rendered by an older code path must stay clickable).
 if (typeof document !== 'undefined' && document.addEventListener) {
   document.addEventListener('click', function (ev) {
     try {
-      var a = ev.target && ev.target.closest && ev.target.closest('a[data-ext]');
+      var a = ev.target && ev.target.closest && ev.target.closest(
+        'a[data-ext], a[href^="https://t.me/"], a[href^="https://telegram.me/"]');
       if (!a) return;
       var href = a.getAttribute('href') || '';
       if (href.indexOf('https://t.me/') !== 0 &&

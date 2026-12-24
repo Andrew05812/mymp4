@@ -31,6 +31,23 @@ _UNDER_RE = re.compile(r"__(?!\s)(.+?)(?<!\s)__", re.DOTALL)
 _STRIKE_RE = re.compile(r"~~(?!\s)(.+?)(?<!\s)~~", re.DOTALL)
 _ITAL_RE = re.compile(
     r"(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])")
+# 3.15.5: bare Telegram links WITHOUT a scheme («t.me/+abc», «@channel»-free
+# form) — the owner's captions carry them constantly and they stayed plain
+# text (no hypertransition). t.me/telegram.me only; @-mentions are NOT
+# autolinked (their URL shape depends on the account context — honest links).
+_BARE_TG_RE = re.compile(
+    r"(?<![\w/@.])(?:t\.me|telegram\.me)/[^\s<>\"')\]]+", re.IGNORECASE)
+
+
+def _emph(escaped: str) -> str:
+    """Emphasis passes over ALREADY-ESCAPED text (3.15.5: also applied to
+    link labels so «[**Щавель**](url)» renders a BOLD label, not literal
+    asterisks inside the anchor)."""
+    out = _BOLD_RE.sub(r"<b>\1</b>", escaped)
+    out = _UNDER_RE.sub(r"<u>\1</u>", out)
+    out = _STRIKE_RE.sub(r"<s>\1</s>", out)
+    out = _ITAL_RE.sub(r"<i>\1</i>", out)
+    return out
 
 
 def to_html(text: str | None) -> str | None:
@@ -61,19 +78,22 @@ def to_html(text: str | None) -> str | None:
     out = _MD_LINK_RE.sub(_stash_link, out)
     # Escape EVERYTHING that remains — incl. any unpaired markup chars.
     out = html.escape(out, quote=False)
-    out = _BOLD_RE.sub(r"<b>\1</b>", out)
-    out = _UNDER_RE.sub(r"<u>\1</u>", out)
-    out = _STRIKE_RE.sub(r"<s>\1</s>", out)
-    out = _ITAL_RE.sub(r"<i>\1</i>", out)
+    out = _emph(out)
 
     def _unmask(m: re.Match) -> str:
         kind, idx = m.group(1), int(m.group(2))
         if kind == "C":
             return "<code>" + html.escape(codes[idx], quote=False) + "</code>"
         label, url = links[idx]
-        safe_label = html.escape(label, quote=False)
+        # the label was stashed RAW — escape then apply the same emphasis
+        # passes so nested **bold**/*italic* inside a link work
+        safe_label = _emph(html.escape(label, quote=False))
         safe_url = html.escape(url, quote=True)
-        return f'<a href="{safe_url}">{safe_label}</a>'
+        # data-ext: the Mini App WebView ignores target=_blank; the delegated
+        # click handler in ui-logic.js opens data-ext anchors through
+        # Telegram.WebApp.openLink (3.15.4 mechanism, 3.15.5: caption links
+        # were the LAST anchors missing the attribute — owner defect #2).
+        return f'<a data-ext="1" href="{safe_url}">{safe_label}</a>'
 
     out = re.sub("\x00([CL])(\\d+)\x00", _unmask, out)
     # Auto-link bare URLs that are not already inside an <a href="...">.
@@ -81,11 +101,24 @@ def to_html(text: str | None) -> str | None:
         # The text is already HTML-escaped, so & may appear as &amp; —
         # unescape once, then escape exactly once for the href AND the label.
         url = html.unescape(m.group(0))
-        return (f'<a href="{html.escape(url, quote=True)}">'
+        return (f'<a data-ext="1" href="{html.escape(url, quote=True)}">'
                 f'{html.escape(url, quote=False)}</a>')
 
-    # Skip URLs already embedded in an href attribute.
-    parts = re.split(r'(<a href="[^"]+">.*?</a>)', out, flags=re.DOTALL)
+    # Skip URLs already embedded in an href attribute. NOTE (3.15.5): the
+    # pattern must tolerate attributes BETWEEN <a and href (our anchors carry
+    # data-ext="1") — a strict '<a href="' prefix let the autolinker rewrite
+    # the URL INSIDE the href and corrupt every link.
+    parts = re.split(r'(<a\b[^>]*>.*?</a>)', out, flags=re.DOTALL)
+
+    def _autolink_tg(m: re.Match) -> str:
+        tok = html.unescape(m.group(0))
+        url = "https://" + tok
+        return (f'<a data-ext="1" href="{html.escape(url, quote=True)}">'
+                f'{html.escape(tok, quote=False)}</a>')
+
     for i in range(0, len(parts), 2):
         parts[i] = _URL_RE.sub(_autolink, parts[i])
+        # bare t.me/telegram.me links (never inside an existing anchor —
+        # the split guarantees this segment has no <a>…</a> pairs)
+        parts[i] = _BARE_TG_RE.sub(_autolink_tg, parts[i])
     return "".join(parts)
