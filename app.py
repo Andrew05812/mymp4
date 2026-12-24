@@ -429,6 +429,19 @@ async def queue_worker() -> None:
                         return
                 else:
                     c = client
+                if c is None:
+                    # 3.15.4 BUGFIX: at startup the worker can claim tasks
+                    # BEFORE the primary client exists (client_for returns
+                    # _primary_client which is None until connected). The old
+                    # path passed None into process(), _fetch failed and the
+                    # task was dead-lettered with the WRONG reason
+                    # ("message not found") — a startup race that permanently
+                    # lost real videos. A not-ready client is TRANSIENT: fail
+                    # retryably so the task survives until the next poll.
+                    work_queue.fail(t["id"], error="client not ready yet",
+                                    permanent=False)
+                    log.warning("task %s deferred: client not ready", t.get("id"))
+                    return
                 await _tg_processor.process(c, work_queue, t)
 
             await asyncio.gather(*[_proc(t) for t in tasks])

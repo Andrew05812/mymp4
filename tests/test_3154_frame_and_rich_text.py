@@ -253,3 +253,37 @@ def test_detail_endpoint_has_src_link_and_html_caption(db):
     html_cap = (d.get("rendered_caption") or {}).get("html") or ""
     assert "<b>bold</b>" in html_cap
     assert '<a href="https://t.me/y">x</a>' in html_cap
+
+
+# ---------------- startup race: None client must NOT dead-letter ------------
+def test_none_client_fails_retryably_not_dead_letter(db):
+    """Prod 24.12: at restart the worker claimed tasks before the primary
+    client connected; process(None, ...) dead-lettered real videos with the
+    WRONG reason «message not found». A None client is transient."""
+    import asyncio
+
+    from app.core.processor import VideoProcessor
+    from app.core.queue import Queue
+
+    q = Queue(db.conn)
+    q.enqueue(-1005550001, 911, media_type="video")
+    task = q.claim(limit=1)[0]
+
+    p = VideoProcessor(
+        resolver=None, is_sent=lambda *a, **k: False, mark_sent=lambda *a, **k: None,
+        events=None, target_chat=-1000000000001, category_of=lambda s: None,
+        category_topic=lambda c: None, category_name=lambda c: "",
+        source_info=lambda s: ("Chan", None), sink=None, post_store=None,
+        frame_dir=None)
+    out = asyncio.run(p.process(None, q, task))
+    assert out == "retry"
+    row = db.conn.execute(
+        "SELECT status, last_error FROM queue WHERE id=?", (task["id"],)).fetchone()
+    assert row["status"] != "dead_letter"
+    assert "client not ready" in (row["last_error"] or "")
+    # retryable: scheduled for a later attempt with backoff (never dead)
+    row2 = db.conn.execute(
+        "SELECT status, next_attempt_at FROM queue WHERE id=?",
+        (task["id"],)).fetchone()
+    assert row2["status"] == "retry_wait"  # STATUS_RETRY = backoff wait
+    assert row2["next_attempt_at"] is not None

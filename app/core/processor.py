@@ -358,6 +358,14 @@ class VideoProcessor:
         msg_id = int(task["tg_msg_id"])
         category_id = self.category_of(source_id)
 
+        if client is None:
+            # 3.15.4 defensive: a missing client is NOT "message not found".
+            # Failing permanently here would dead-letter live tasks during the
+            # startup race (owner prod 24.12: tasks 1343/1344 lost that way).
+            queue.fail(int(task["id"]), error="client not ready yet",
+                       permanent=False)
+            return "retry"
+
         msg = await self._fetch(client, source_id, msg_id)
         if msg is None:
             # queue.fail(permanent) is the single source of the lifecycle event
