@@ -1784,7 +1784,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                                     q=q, published_only=pub)}
 
         @app.get("/api/posts/{post_id}", dependencies=[Depends(auth_dep)])
-        def get_post(post_id: int):
+        def get_post(post_id: int, include: str | None = None):
             p = post_store.get(post_id)
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
@@ -1832,6 +1832,32 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 d["dest_link"] = tglinks.message_link(
                     chat_id=publication["destination"] or target_chat,
                     msg_id=publication["delivered_msg_id"]).to_dict()
+            # 3.15.7 (owner: «просмотр поста грузится долго»): the preview used
+            # to make THREE sequential Worker->Funnel round-trips (detail,
+            # route plan, forward history) plus a frame-status probe. The
+            # optional include=route,forwarded folds the SAME server answers
+            # into this one response; the standalone endpoints stay unchanged
+            # for compatibility. Absent include = the old lean payload.
+            want = {x.strip() for x in (include or "").split(",") if x.strip()}
+            if "route" in want:
+                try:
+                    d["route_plan"] = route_preview(
+                        TopicRoutePreviewIn(post_id=post_id))
+                except Exception as exc:
+                    log.warning("detail route_plan failed post=%s: %s", post_id, exc)
+                    d["route_plan"] = None
+            if "forwarded" in want:
+                try:
+                    d["forwarded"] = {
+                        "items": database.list_forwarded(p.source_id,
+                                                         p.origin_msg_id)}
+                except Exception as exc:
+                    log.warning("detail forwarded failed post=%s: %s", post_id, exc)
+                    d["forwarded"] = {"items": []}
+            # The in-memory frame-regeneration state (idle/generating/done/
+            # error). Always present and free — the UI no longer needs a
+            # separate /frame-status round-trip on every preview open.
+            d["frame_state"] = dict(_regen_state.get(post_id) or {"state": "idle"})
             return d
 
         class CaptionIn(BaseModel):
@@ -1939,12 +1965,22 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                         dest = pub.get("destination") or target_chat
                         # The caption is delivered as safe HTML — the SAME
                         # converter the send path uses (превью == отправка).
+                        # 3.15.7: the text is the RENDERED caption (rules for
+                        # auto posts, post_render mode/template for edited
+                        # ones) — the old p.caption ignored the operator's
+                        # mode/template (e.g. the prepend mode lost its prefix on
+                        # the published copy).
                         from app.core.rich_text import to_html as _rt_html
+                        cap_text = _delivered_caption_text(
+                            p, database, source_cache, rule_resolver)
                         await cl.edit_message(
                             dest, int(pub["delivered_msg_id"]),
-                            text=_rt_html(p.caption) if p.caption else "",
-                            parse_mode="HTML" if p.caption else None)
+                            text=_rt_html(cap_text) if cap_text else "",
+                            parse_mode="HTML" if cap_text else None)
                         out["published_updated"] = True
+                        log.info("caption edit propagated to published msg "
+                                 "post=%s msg=%s", post_id,
+                                 pub["delivered_msg_id"])
                 except Exception as exc:
                     log.warning("caption propagation to published msg failed "
                                 "post=%s: %s", post_id, exc)
@@ -2084,14 +2120,28 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             _regen_inflight[post_id] = now
             _regen_state[post_id] = {"state": "generating", "started_at": now}
             _at = (body.at_seconds if body is not None else None)
+            # 3.15.7 (owner: «Новый кадр — постоянно какая-то ошибка»): a
+            # manual regeneration left NO trace in the journal (only the
+            # background generator logged), so a failing attempt was
+            # undiagnosable. Log every start and outcome with its duration.
+            log.info("manual frame regen start post=%s at=%s", post_id, _at)
 
             async def _run():
+                _t0 = time.monotonic()
                 try:
                     out = await _regen_frame_body(post_id, p, at_seconds=_at)
                     _regen_state[post_id] = {"state": "done", **out}
+                    log.info("manual frame regen done post=%s in %.1fs at=%.2fs "
+                             "published_updated=%s%s", post_id,
+                             time.monotonic() - _t0, out.get("at_seconds") or 0.0,
+                             out.get("published_updated"),
+                             (" note=" + str(out.get("publish_note")))
+                             if out.get("publish_note") else "")
                 except HTTPException as e:
                     _regen_state[post_id] = {
                         "state": "error", "detail": str(e.detail)}
+                    log.warning("manual frame regen failed post=%s in %.1fs: %s",
+                                post_id, time.monotonic() - _t0, e.detail)
                 except Exception as e:  # pragma: no cover - honest catch-all
                     log.warning("regen-frame task crashed post=%s: %s", post_id, e)
                     _regen_state[post_id] = {"state": "error",
@@ -2138,18 +2188,34 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                         raise frames.FrameError(
                             f"video not resolvable via any account ({reasons})")
                     cache_dir = Path(frame_dir).parent / "media-cache"
-                    try:
-                        vpath = await media_cache.get_or_download(
-                            _client, item["file_id"], cache_dir,
-                            key=f"{post_id}-1", media_type=item["media_type"],
-                            origin_chat=p.origin_chat,
-                            origin_msg_id=item.get("origin_msg_id") or p.origin_msg_id)
-                    except media_cache.SourceGone:
-                        raise frames.FrameError(
-                            "source video was deleted in Telegram") from None
-                    except media_cache.DownloadFailed as e:
-                        raise frames.FrameError(
-                            f"video download failed: {e}") from None
+                    # 3.15.7 (owner: «Новый кадр — постоянно какая-то ошибка»):
+                    # the byte transfer goes through MTProxy and a single
+                    # transient failure used to fail the WHOLE generation.
+                    # A download is a read-only, idempotent operation -> one
+                    # retry on DownloadFailed (never on SourceGone, which is
+                    # permanent). Each attempt still leaves no .part behind.
+                    vpath = None
+                    for _attempt in (1, 2):
+                        try:
+                            vpath = await media_cache.get_or_download(
+                                _client, item["file_id"], cache_dir,
+                                key=f"{post_id}-1", media_type=item["media_type"],
+                                origin_chat=p.origin_chat,
+                                origin_msg_id=(item.get("origin_msg_id")
+                                               or p.origin_msg_id))
+                            break
+                        except media_cache.SourceGone:
+                            raise frames.FrameError(
+                                "source video was deleted in Telegram") from None
+                        except media_cache.DownloadFailed as e:
+                            if _attempt == 1:
+                                log.warning("frame regen download attempt 1 "
+                                            "failed post=%s: %s — retrying",
+                                            post_id, e)
+                                await asyncio.sleep(2)
+                                continue
+                            raise frames.FrameError(
+                                f"video download failed: {e}") from None
                     if vpath is None:
                         raise frames.FrameError(
                             "video file not available in this context")
@@ -2193,10 +2259,23 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                             dest = pub.get("destination") or target_chat
                             src_msg = None
                             try:
+                                # 3.15.7 (owner: редактирование и новый кадр
+                                # не доходят до опубликованного поста):
+                                # Telethon returns a SINGLE Message for
+                                # ids=<int>; the old code indexed it as
+                                # msgs[0] -> TypeError (swallowed) ->
+                                # «исходное видео недоступно» on EVERY
+                                # re-publish. Ask for a list and tolerate
+                                # both shapes.
                                 msgs = await cl.get_messages(
-                                    p.origin_chat, ids=p.origin_msg_id)
-                                src_msg = msgs[0] if msgs else None
-                            except Exception:
+                                    p.origin_chat, ids=[p.origin_msg_id])
+                                if isinstance(msgs, (list, tuple)):
+                                    src_msg = msgs[0] if msgs else None
+                                else:
+                                    src_msg = msgs
+                            except Exception as exc:
+                                log.warning("frame re-publish source fetch "
+                                            "failed post=%s: %s", post_id, exc)
                                 src_msg = None
                             media_src = getattr(src_msg, "media", None)
                             if media_src is None:
@@ -2206,7 +2285,15 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                             else:
                                 from app.core.processor import _sent_msg_ids
                                 from app.core.rich_text import to_html as _rt
-                                cap = p.caption
+                                # 3.15.7: re-publish with the CURRENT caption,
+                                # rendered exactly like the preview/send path
+                                # (rules or the operator's mode/template) —
+                                # an edit made while the frame was generating
+                                # must land, and a template must never be
+                                # lost on the re-published copy.
+                                p_now = post_store.get(post_id) or p
+                                cap = _delivered_caption_text(
+                                    p_now, database, source_cache, rule_resolver)
                                 new_msgs = await cl.send_file(
                                     dest, [str(res.path), media_src],
                                     caption=_rt(cap) if cap else cap,
@@ -3356,6 +3443,27 @@ def _post_rendered_caption(post, src: dict, database=None, rule_resolver=None):
         text=rulesmod.apply_caption(eff, base, _caption_vars(post, src)),
         truncated=False, original_length=len(base),
         limit=post_render.TG_TEXT_LIMIT)
+
+
+def _delivered_caption_text(post, database=None, source_cache=None,
+                            rule_resolver=None) -> str:
+    """3.15.7: the EXACT caption text the send path delivers for this post.
+
+    One renderer for every consumer: the in-app preview
+    (`_post_rendered_caption` — rules for auto posts, post_render for the
+    operator's edited caption), the caption propagation to an already
+    published message (PUT /caption) and the re-publish after «Новый кадр».
+    The old code read `post.caption` raw there, so a mode/template edit
+    (e.g. prepend mode) silently lost its template on the published copy.
+    Falls back to the raw caption when the rule context is unavailable (a
+    stub/test app) — never raises, never invents text.
+    """
+    try:
+        src = (_source_meta(database, post.source_id, source_cache)
+               if database is not None else {})
+        return _post_rendered_caption(post, src, database, rule_resolver).text or ""
+    except Exception:
+        return getattr(post, "caption", "") or ""
 
 
 def _caption_vars(post, src: dict) -> dict:

@@ -218,14 +218,60 @@
       _thumbCache.delete(key);
     }
   }
+  // 3.15.7 (owner: «список постов грузится долго»): a 100-card list used to
+  // fire 100 parallel /thumb requests through the Worker at once. Only the
+  // cards near the viewport are fetched now; the rest wait for the scroll
+  // (IntersectionObserver, 250px margin). No IO support -> the old eager
+  // behaviour (never a blank card).
+  var _thumbObserver = null;
+  var _thumbWait = new Map();   // observed target element -> [imgEl, post, pos]…
+  function _observeThumb(el, post, pos) {
+    if (typeof IntersectionObserver === 'undefined') { loadThumb(post, pos, el); return; }
+    // The <img> itself starts display:none (no layout box -> never
+    // intersects!) — watch its visible wrapper instead: .mwrap, or the
+    // parent element. (Browser QA caught the deadlock: 4 thumbs never loaded.)
+    var target = el.closest ? (el.closest('.mwrap') || el.parentElement || el) : el;
+    if (!_thumbObserver) {
+      _thumbObserver = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          if (!en.isIntersecting) return;
+          var t = en.target;
+          _thumbObserver.unobserve(t);
+          var waiters = _thumbWait.get(t) || [];
+          _thumbWait.delete(t);
+          waiters.forEach(function (w) {
+            if (!w.el.isConnected) return;
+            w.el.removeAttribute('data-thumb-wait');
+            loadThumb(w.post, w.pos, w.el);
+          });
+        });
+      }, { root: null, rootMargin: '250px 0px' });
+    }
+    var list = _thumbWait.get(target) || [];
+    list.push({ el: el, post: post, pos: pos });
+    _thumbWait.set(target, list);
+    el.setAttribute('data-thumb-wait', '1');
+    if (list.length === 1) _thumbObserver.observe(target);
+  }
+  function _pruneThumbWait() {
+    if (_thumbWait.size <= 300) return;
+    _thumbWait.forEach(function (ws, target) {
+      if (!target.isConnected) {
+        try { _thumbObserver.unobserve(target); } catch (x) { /* noop */ }
+        _thumbWait.delete(target);
+      }
+    });
+  }
   // Call after setting innerHTML that contains .mreal[data-post] media elements.
-  // data-thumb="1" -> compact thumbnail endpoint; otherwise -> full media.
+  // data-thumb="1" -> compact thumbnail endpoint (lazy, viewport-driven);
+  // otherwise -> full media.
   function hydrateMedia(container) {
     if (!container) return;
+    _pruneThumbWait();
     container.querySelectorAll('.mreal[data-post]').forEach(function (el) {
       var post = Number(el.getAttribute('data-post'));
       var pos = Number(el.getAttribute('data-pos') || 1);
-      if (el.getAttribute('data-thumb') === '1') loadThumb(post, pos, el);
+      if (el.getAttribute('data-thumb') === '1') _observeThumb(el, post, pos);
       else loadMedia(post, pos, el);
     });
   }
@@ -717,8 +763,25 @@
 
   // -- preview ---------------------------------------------------------------
   function openPreview(postId) {
-    var p = state.posts.find(function (x) { return x.id === postId; }) || null;
-    api('/api/posts/' + postId).then(function (d) {
+    // 3.15.7 (owner: «переход к просмотру поста долгий»): open the preview
+    // INSTANTLY from the list entry already in memory — the list payload
+    // carries the same fields minus capture meta — then refine when the
+    // detail round-trip lands. One slow Worker→Funnel RTT no longer gates
+    // the whole screen.
+    var cached = state.posts.find(function (x) { return x.id === postId; })
+      || (state.allPosts || []).find(function (x) { return x.id === postId; })
+      || null;
+    if (cached) paintPreview(cached, false);
+    // 3.15.7: ONE refine round-trip carries everything the preview shows
+    // (detail + route plan + forward history + frame state) — previously
+    // three sequential Worker→Funnel calls after this one.
+    api('/api/posts/' + postId + '?include=route,forwarded').then(function (d) {
+      paintPreview(d, true);
+    }).catch(function (e) {
+      if (!cached) toast('Ошибка: ' + e.message, 'error');
+    });
+  }
+  function paintPreview(d, refine) {
       state.previewPost = d;
       var ki = kindInfo(d.kind);
       var media;
@@ -761,9 +824,11 @@
         media = '<div class="ph" style="height:120px">' + ki.icon + '</div>';
       }
       // 3.15.4: серверный safe-HTML (**жирный**, ссылки, …) вместо литерального
-      // маркдауна; при отсутствии поля — прежний esc(text).
-      var cap = (d.rendered_caption && d.rendered_caption.html)
-        || esc(d.rendered_caption.text)
+      // маркдауна; при отсутствии поля — прежний esc(text). 3.15.7: обе ветки
+      // под защитой — кеш-отрисовка может встретить запись без rendered_caption
+      // (браузерный прогон поймал TypeError здесь).
+      var rc = d.rendered_caption || null;
+      var cap = (rc && rc.html) || (rc && esc(rc.text)) || esc(d.caption)
         || '<span style="color:var(--hint)">— (без текста) —</span>';
       var links = '';
       if (d.link && d.link.url) links += '<a data-ext href="' + esc(d.link.url) + '" title="Открыть исходный пост в Telegram">Исходник ↗</a> ';
@@ -797,12 +862,23 @@
       // FR-06 (product-completion): «Предполагаемое назначение» — the PLANNED
       // route from the REAL backend routing engine (route_topics/rules.evaluate
       // — the same logic the auto-send uses), kept strictly separate from the
-      // actual delivery history below it.
-      loadRoutePlan(sheet, d.id, d.published);
+      // actual delivery history below it. Only on the refine paint — the
+      // instant cached paint must not fire extra round-trips (that is the
+      // latency we are removing).
+      if (refine) loadRoutePlan(sheet, d.id, d.published, d.route_plan);
       // 3.13.0 T8.3: manual-forward delivery history (who/when, with an
       // honest note for unknown deliveries) — same ledger the forward dialog
       // pre-checks, so the operator sees the full picture in the preview.
-      api('/api/posts/' + d.id + '/forwarded', 'GET').then(function (f) {
+      // 3.15.7: the detail response already carries the ledger when asked
+      // with include=forwarded — no second round-trip; an older server
+      // (absent key) still falls back to the standalone GET.
+      var _fwdP = Promise.resolve(null);
+      if (refine) {
+        _fwdP = (d.forwarded !== undefined)
+          ? Promise.resolve(d.forwarded)
+          : api('/api/posts/' + d.id + '/forwarded', 'GET');
+      }
+      _fwdP.then(function (f) {
         var el = sheet.querySelector('.pfwd');
         if (!el) return;
         var items = (f && f.items) || [];
@@ -827,13 +903,62 @@
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };
       var back = sheet.querySelector('[data-act="back"]'); if (back) back.onclick = function () { closePreview(); navigateToSource(d.source && d.source.channel_id); };
-      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) fr.onclick = function () {
-        var atEl = sheet.querySelector('#frameAtInput');
-        var at = atEl && atEl.value !== '' ? +atEl.value : null;
-        tgvRegenFrame(d.id, fr, at);
-      };
-    }).catch(function (e) { toast('Ошибка: ' + e.message, 'error'); });
+      var fr = sheet.querySelector('[data-act="frame"]'); if (fr) {
+        fr.onclick = function () {
+          var atEl = sheet.querySelector('#frameAtInput');
+          var at = atEl && atEl.value !== '' ? +atEl.value : null;
+          tgvRegenFrame(d.id, fr, at);
+        };
+        // 3.15.7: adopt an already-running generation instead of offering a
+        // doomed retry that would 409. The detail response carries the
+        // in-memory frame state — no extra /frame-status round-trip; only
+        // an older server (absent key) is probed, and only on the refine
+        // paint (the instant cached paint must stay network-free).
+        if (refine) {
+          if (d.frame_state !== undefined) {
+            if (d.frame_state && d.frame_state.state === 'generating') {
+              fr.disabled = true; fr.textContent = 'Генерация…';
+              tgvRegenFrameResume(d.id, fr);
+            }
+          } else {
+            resumeFramePollIfGenerating(d.id, fr);
+          }
+        }
+      }
   }
+  function tgvRegenFrameResume(postId, fr) {
+    function done(msg, isError) {
+      toast(msg, isError ? 'error' : 'success');
+      fr.disabled = false; fr.textContent = 'Новый кадр';
+      invalidateThumb(postId, 1);
+      rehydratePostThumbs(postId);
+      openPreview(postId); refreshPostCatalogs();
+    }
+    function pollLeft(n) {
+      api('/api/posts/' + postId + '/frame-status').then(function (st) {
+        if (st.state === 'done') {
+          var note = st.publish_note ? ' · ' + st.publish_note : '';
+          done('Кадр обновлён' + note, !!st.publish_note);
+        } else if (st.state === 'error') {
+          done('Кадр: ' + (st.detail || 'ошибка'), true);
+        } else if (st.state === 'generating') {
+          if (n <= 0) {
+            done('Кадр ещё генерируется — откройте пост чуть позже', true);
+          } else {
+            setTimeout(function () { pollLeft(n - 1); }, 1500);
+          }
+        } else {
+          // 3.15.7: the task vanished (restart) — never poll forever, never
+          // claim a success that did not happen.
+          done('Генерация прервана (сервер перезапускался) — запустите «Новый кадр» ещё раз', true);
+        }
+      }).catch(function () {
+        done('Кадр: ошибка связи со статусом', true);
+      });
+    }
+    pollLeft(400);
+  }
+
   // 3.15.5 owner batch: regeneration is a LONG operation (download + ffmpeg).
   // The endpoint returns 202 {started:true} at once; we poll /frame-status so
   // the owner never sees a scary timeout error while the server works. When
@@ -850,6 +975,12 @@
       if (menu) refreshCatalog();
       else { openPreview(postId); refreshPostCatalogs(); }
     }
+    // 3.15.7 (owner: «постоянно какая-то ошибка»): big videos download
+    // through MTProxy for MINUTES — the old 3-minute give-up turned a slow
+    //-but-working generation into a scary error, and the retry then hit the
+    // server-side 409 «уже генерируется». Now: poll up to ~10 minutes with
+    // an honest progress message, and a 409 RESUMES the poll instead of
+    // reporting failure.
     function pollLeft(n) {
       api('/api/posts/' + postId + '/frame-status').then(function (st) {
         if (st.state === 'done') {
@@ -857,10 +988,18 @@
           done('Кадр обновлён' + note, !!st.publish_note);
         } else if (st.state === 'error') {
           done('Кадр: ' + (st.detail || 'ошибка'), true);
-        } else if (n <= 0) {
-          done('Генерация ещё идёт — обновите карточку позже', true);
+        } else if (st.state === 'generating') {
+          if (n === 240) { fr.textContent = 'Скачивание видео…'; }
+          if (n <= 0) {
+            done('Кадр ещё генерируется — откройте пост чуть позже', true);
+          } else {
+            setTimeout(function () { pollLeft(n - 1); }, 1500);
+          }
         } else {
-          setTimeout(function () { pollLeft(n - 1); }, 1500);
+          // 3.15.7: the server no longer knows this task (e.g. the service
+          // restarted while generating). Never claim the frame was updated —
+          // the refreshed card shows the real state; offer the retry instead.
+          done('Генерация прервана (сервер перезапускался) — запустите «Новый кадр» ещё раз', true);
         }
       }).catch(function () {
         done('Кадр: ошибка связи со статусом', true);
@@ -870,8 +1009,29 @@
     // empty -> the server picks a random moment (guaranteed different).
     var body = (atSeconds != null && !isNaN(atSeconds)) ? { at_seconds: atSeconds } : {};
     api('/api/posts/' + postId + '/regenerate-frame', 'POST', body)
-      .then(function () { pollLeft(120); })  // up to ~3 minutes
-      .catch(function (e) { done(e.message, true); });
+      .then(function () { pollLeft(400); })  // up to ~10 minutes
+      .catch(function (e) {
+        // 409 = already generating (an earlier attempt is still running):
+        // resume polling instead of reporting an error the owner cannot act on.
+        api('/api/posts/' + postId + '/frame-status').then(function (st) {
+          if (st && st.state === 'generating') pollLeft(400);
+          else if (st && st.state === 'done') {
+            var note = st.publish_note ? ' · ' + st.publish_note : '';
+            done('Кадр обновлён' + note, !!st.publish_note);
+          } else done(e.message, true);
+        }).catch(function () { done(e.message, true); });
+      });
+  }
+  // 3.15.7: when the preview opens while a generation is already running
+  // (previous attempt, another tab…), adopt its state so the button does
+  // not offer a doomed retry.
+  function resumeFramePollIfGenerating(postId, fr) {
+    api('/api/posts/' + postId + '/frame-status').then(function (st) {
+      if (st && st.state === 'generating' && fr && fr.isConnected) {
+        fr.disabled = true; fr.textContent = 'Генерация…';
+        tgvRegenFrameResume(postId, fr);
+      }
+    }).catch(function () { /* silent: the button simply stays usable */ });
   }
 
   function kindIcon(k) { return KIND_ICON[k] || '▪️'; }
@@ -880,7 +1040,7 @@
   // preview. Uses ONLY the server's routing verdict (POST
   // /api/topics/route-preview — route_topics + rules.evaluate, the same
   // engine as the send path); the client never re-derives a route.
-  function loadRoutePlan(sheet, postId, published) {
+  function loadRoutePlan(sheet, postId, published, prefetched) {
     var el = sheet.querySelector('.proute');
     if (!el) return;
     // 3.15.4 owner batch: a DELIVERED post must never lead with a hypothetical
@@ -890,7 +1050,7 @@
     var deliveredLine = published
       ? '<div style="font-size:13px" data-testid="route-delivered">✓ Уже опубликовано — фактическая доставка подтверждена</div>'
       : '';
-    api('/api/topics/route-preview', 'POST', { post_id: postId }).then(function (r) {
+    function applyRoute(r) {
       if (!sheet.querySelector('.proute')) return;
       var html = '<b style="font-size:13px">Предполагаемое назначение</b>';
       // FR-06 (data-integrity pass): honest reporting — an album element
@@ -976,11 +1136,23 @@
       } else {
         el.innerHTML = html;
       }
-    }).catch(function (e) {
+    }
+    function failRoute(e) {
       if (!sheet.querySelector('.proute')) return;
       el.innerHTML = '<b style="font-size:13px">Предполагаемое назначение</b>' +
         '<div class="hint" style="font-size:12px">Маршрут не определён: не удалось получить данные (' + esc(e.message) + ')</div>';
-    });
+    }
+    // 3.15.7 (owner: «просмотр поста грузится долго»): the preview detail may
+    // ALREADY carry the route plan (?include=route) — use it without a second
+    // Worker→Funnel round-trip. Only an ABSENT key (older server / plain
+    // detail call) falls back to the standalone endpoint.
+    if (prefetched !== undefined) {
+      if (prefetched) applyRoute(prefetched);
+      else failRoute({ message: 'сервер не вернул маршрут' });
+      return;
+    }
+    api('/api/topics/route-preview', 'POST', { post_id: postId })
+      .then(applyRoute).catch(failRoute);
   }
   function fmtBytes(n) { if (!n) return ''; if (n < 1024) return n + ' Б';
     if (n < 1048576) return (n / 1024).toFixed(1) + ' КБ';

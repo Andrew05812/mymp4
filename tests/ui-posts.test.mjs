@@ -135,12 +135,17 @@ test('3.15.4 preview: rich HTML caption, source jump, delivered-first route', as
   const { readFileSync } = await import('node:fs');
   const src = readFileSync('static/ui-posts.js', 'utf8');
   // formatted caption from the server-safe HTML field
-  assert.match(src, /d\.rendered_caption\.html/, 'preview uses rendered_caption.html');
+  assert.match(src, /\(rc && rc\.html\)/, 'preview uses rendered_caption.html');
+  // 3.15.7: the instant cached paint may see a list row WITHOUT
+  // rendered_caption — the access must stay null-guarded (the browser QA
+  // stand caught the unguarded TypeError this guard now prevents).
+  assert.match(src, /var rc = d\.rendered_caption \|\| null/, 'cached paint guards rendered_caption');
+  assert.doesNotMatch(src, /esc\(d\.rendered_caption\.text\)/, 'no unguarded rendered_caption access');
   // jump to BOTH the source message and the published message
   assert.match(src, /Исходник ↗/);
   assert.match(src, /data-ext/);
   // a DELIVERED post leads with the delivery fact; the plan is collapsed
-  assert.match(src, /loadRoutePlan\(sheet, d\.id, d\.published\)/);
+  assert.match(src, /loadRoutePlan\(sheet, d\.id, d\.published, d\.route_plan\)/);
   assert.match(src, /route-delivered/, 'delivered fact renders first');
   assert.match(src, /<details/, 'the hypothetical plan collapses for delivered posts');
   // editor tells the owner the formatting is supported
@@ -157,4 +162,42 @@ test('3.15.5 regen frame polls frame-status; caption edit reports propagation', 
   assert.match(src, /publish_note/, 'honest re-publish outcome is surfaced');
   // caption PUT response drives the toast (published_updated / publish_note)
   assert.match(src, /published_updated/, 'caption save reports publication update');
+});
+
+// -- 3.15.7 owner batch: preview latency + frame error honesty -----------------
+test('3.15.7 preview is instant and the refine is ONE round-trip', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  // the detail call folds route plan + forward history + frame state
+  assert.match(src, /'\/api\/posts\/' \+ postId \+ '\?include=route,forwarded'/,
+    'preview detail asks for the bundled payload');
+  // cached list row paints immediately, before the network answers
+  assert.match(src, /if \(cached\) paintPreview\(cached, false\);/, 'instant cached paint');
+  // the route plan uses the prefetched payload when present
+  assert.match(src, /if \(prefetched !== undefined\)/, 'route plan skips the extra call');
+  assert.match(src, /d\.forwarded !== undefined/, 'forward history skips the extra call');
+  assert.match(src, /d\.frame_state !== undefined/, 'frame state skips the extra call');
+  // the frame-state probe must NOT fire on the network-free instant paint
+  assert.match(src, /if \(refine\) \{\s*\n\s*if \(d\.frame_state !== undefined\)/,
+    'frame probe only on the refine pass');
+});
+
+test('3.15.7 list thumbnails are lazy (viewport-driven)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /new IntersectionObserver/, 'viewport observer exists');
+  assert.match(src, /rootMargin: '250px 0px'/, 'cards near the viewport preload');
+  assert.match(src, /_observeThumb\(el, post, pos\)/, 'list thumbs go through the observer');
+  // legacy browsers without IO fall back to the eager path
+  assert.match(src, /typeof IntersectionObserver === 'undefined'/, 'no-IO fallback');
+});
+
+test('3.15.7 frame errors are honest: 10-min poll, 409 resumes, no fake success', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /pollLeft\(400\)/, 'polls ~10 minutes for big videos');
+  assert.match(src, /st\.state === 'generating'/, 'explicit generating state');
+  assert.match(src, /Генерация прервана/, 'vanished task never claims success');
+  assert.doesNotMatch(src, /Кадр уже обновлён — обновляю карточку/,
+    'the dishonest idle message is gone');
 });

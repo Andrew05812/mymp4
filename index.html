@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-title" content="mymp4">
 <title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=3.15.6"></script>
+<script src="/static/ui-logic.js?v=3.15.7"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.15.6">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.15.7">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -129,7 +129,7 @@ button.on{background:color-mix(in srgb,var(--btn) 22%,transparent);color:var(--b
 .empty{text-align:center;color:var(--hint);padding:28px 0;font-size:14px}
 </style>
 <style>
-.toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 84px);transform:translateX(-50%) translateY(20px);background:var(--txt);color:var(--bg);padding:11px 18px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;z-index:99;max-width:90vw;text-align:center;pointer-events:none;visibility:hidden}
+.toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 84px);transform:translateX(-50%) translateY(20px);background:var(--txt);color:var(--bg);padding:11px 18px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;z-index:400;max-width:90vw;text-align:center;pointer-events:none;visibility:hidden}
 .toast.show{opacity:1;visibility:visible;transform:translateX(-50%) translateY(0)}
 .bulkbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 74px);width:calc(100% - 28px);max-width:530px;background:var(--sec);color:var(--txt);border:1px solid color-mix(in srgb,var(--hint) 30%,transparent);border-radius:14px;padding:8px 10px;display:none;gap:6px;flex-wrap:wrap;box-shadow:0 4px 16px rgba(0,0,0,.22);z-index:50;align-items:center;backdrop-filter:blur(6px)}
 /* 3.6.0 P1-3: reserve space above the tab bar so the bulk sheet never overlaps
@@ -1521,7 +1521,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.15.6"></script>
+<script src="/static/ui-ops.js?v=3.15.7"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1569,6 +1569,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.15.6"></script>
+<script src="/static/ui-posts.js?v=3.15.7"></script>
 </body>
 </html>
