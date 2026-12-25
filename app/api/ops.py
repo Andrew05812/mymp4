@@ -1778,6 +1778,20 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     d["dest_link"] = tglinks.message_link(
                         chat_id=publication["destination"] or target_chat,
                         msg_id=publication["delivered_msg_id"]).to_dict()
+                # 3.15.7: the preview paints INSTANTLY from this list row —
+                # give it the source (header title + the back-to-source
+                # button) and the
+                # per-item album links so the first paint is already complete
+                # (src is cached per source; message_link is pure).
+                d["source"] = src
+                d["item_links"] = [
+                    tglinks.message_link(
+                        chat_id=p.origin_chat,
+                        msg_id=it.get("origin_msg_id") or p.origin_msg_id,
+                        username=src.get("username"),
+                        source_id=p.source_id).to_dict()
+                    for it in p.items
+                ]
                 out.append(d)
             return {"posts": out,
                     "count": post_store.count_posts(source_id=source_id, kind=kind,

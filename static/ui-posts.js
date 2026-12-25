@@ -782,6 +782,28 @@
     });
   }
   function paintPreview(d, refine) {
+      var sheet = byId('previewSheet');
+      // 3.15.7 (browser E2E caught a race): the refine response for the sheet
+      // that is ALREADY painted for this post must NOT rebuild the DOM — the
+      // user may have already tapped ▶ (the native <video> got its ticket
+      // and is streaming); a whole-sheet innerHTML replace would destroy the
+      // live player. Patch the text blocks in place instead.
+      if (refine && sheet && state.previewPost && state.previewPost.id === d.id
+          && sheet.getAttribute('data-painted') === String(d.id)) {
+        state.previewPost = d;
+        var capEl0 = sheet.querySelector('.pcaption');
+        if (capEl0) capEl0.innerHTML = _previewCaptionHtml(d);
+        var rowEl0 = sheet.querySelector('.prow');
+        if (rowEl0) rowEl0.innerHTML = _previewRowHtml(d);
+        var h3 = sheet.querySelector('.theader h3');
+        if (h3) h3.textContent = kindInfo(d.kind).label + ' · ' + ((d.source && d.source.title) || '');
+        var backEl = sheet.querySelector('[data-act="back"]');
+        if (backEl) backEl.onclick = function () { closePreview(); navigateToSource(d.source && d.source.channel_id); };
+        loadRoutePlan(sheet, d.id, d.published, d.route_plan);
+        _paintForwarded(sheet, d);
+        _applyFrameState(sheet, d, true);
+        return;
+      }
       state.previewPost = d;
       var ki = kindInfo(d.kind);
       var media;
@@ -827,20 +849,8 @@
       // маркдауна; при отсутствии поля — прежний esc(text). 3.15.7: обе ветки
       // под защитой — кеш-отрисовка может встретить запись без rendered_caption
       // (браузерный прогон поймал TypeError здесь).
-      var rc = d.rendered_caption || null;
-      var cap = (rc && rc.html) || (rc && esc(rc.text)) || esc(d.caption)
-        || '<span style="color:var(--hint)">— (без текста) —</span>';
-      var links = '';
-      if (d.link && d.link.url) links += '<a data-ext href="' + esc(d.link.url) + '" title="Открыть исходный пост в Telegram">Исходник ↗</a> ';
-      if (d.link && !d.link.url) links += '<span>Оригинал: приватный — только в приложении</span>';
-      // 3.15.3: переход к ОПУБЛИКОВАННОМУ сообщению (вердиккт очереди +
-      // delivered_msg_id). Без подтверждённого id ссылка честно не рисуется.
-      if (d.published && d.dest_link && d.dest_link.url) {
-        links += '<a data-ext href="' + esc(d.dest_link.url) + '" title="Открыть опубликованное сообщение">Опубликовано ↗</a> ';
-      } else if (d.published) {
-        links += '<span title="Доставлено (id сообщения не подтверждён)">Опубликовано ✓</span> ';
-      }
-      var sheet = byId('previewSheet');
+      var cap = _previewCaptionHtml(d);
+      var links = _previewLinksHtml(d);
       sheet.innerHTML =
         '<div class="theader"><h3>' + esc(ki.label) + ' · ' + esc(d.source && d.source.title || '') + '</h3><button type="button" class="x" data-close aria-label="Закрыть">✕</button></div>' +
         '<div class="pmedia">' + media + '</div>' +
@@ -856,6 +866,7 @@
             + '  <button type="button" class="btn plain" data-act="frame">Новый кадр</button>' : '') +
         '  <button type="button" class="btn plain" data-act="back">К источнику</button>' +
         '</div>';
+      sheet.setAttribute('data-painted', String(d.id));
       byId('previewModal').classList.add('open');
       hydrateMedia(sheet);
       mountVideoPlayers(sheet);
@@ -872,33 +883,7 @@
       // 3.15.7: the detail response already carries the ledger when asked
       // with include=forwarded — no second round-trip; an older server
       // (absent key) still falls back to the standalone GET.
-      var _fwdP = Promise.resolve(null);
-      if (refine) {
-        _fwdP = (d.forwarded !== undefined)
-          ? Promise.resolve(d.forwarded)
-          : api('/api/posts/' + d.id + '/forwarded', 'GET');
-      }
-      _fwdP.then(function (f) {
-        var el = sheet.querySelector('.pfwd');
-        if (!el) return;
-        var items = (f && f.items) || [];
-        if (!items.length) { el.innerHTML = ''; return; }
-        var destTitle = function (x) {
-          if (x.dest_topic) return 'Топик #' + x.dest_topic + ' (чат ' + x.dest_chat + ')';
-          return 'Канал ' + x.dest_chat;
-        };
-        el.innerHTML = '<span class="hint">История ручных отправок:</span> ' +
-          items.map(function (x) {
-            var when = new Date(Number(x.ts) * 1000).toLocaleString();
-            var state = x.delivered_msg_id
-              ? 'msg ' + x.delivered_msg_id
-              : '<span class="hint">(доставка не подтверждена — проверьте в Telegram)</span>';
-            return '<div>· ' + esc(destTitle(x)) + ' — ' + esc(when) + ', ' + state + '</div>';
-          }).join('');
-      }).catch(function () {
-        var el = sheet.querySelector('.pfwd');
-        if (el) el.innerHTML = '';
-      });
+      if (refine) _paintForwarded(sheet, d);
       sheet.querySelector('[data-close]').onclick = closePreview;
       sheet.querySelector('[data-act="edit"]').onclick = function () { closePreview(); openEditor(d.id); };
       sheet.querySelector('[data-act="send"]').onclick = function () { closePreview(); state.selected = new Set([d.id]); openForward(); };
@@ -909,22 +894,75 @@
           var at = atEl && atEl.value !== '' ? +atEl.value : null;
           tgvRegenFrame(d.id, fr, at);
         };
-        // 3.15.7: adopt an already-running generation instead of offering a
-        // doomed retry that would 409. The detail response carries the
-        // in-memory frame state — no extra /frame-status round-trip; only
-        // an older server (absent key) is probed, and only on the refine
-        // paint (the instant cached paint must stay network-free).
-        if (refine) {
-          if (d.frame_state !== undefined) {
-            if (d.frame_state && d.frame_state.state === 'generating') {
-              fr.disabled = true; fr.textContent = 'Генерация…';
-              tgvRegenFrameResume(d.id, fr);
-            }
-          } else {
-            resumeFramePollIfGenerating(d.id, fr);
-          }
-        }
+        _applyFrameState(sheet, d, refine);
       }
+  }
+  function _previewCaptionHtml(d) {
+    var rc = d.rendered_caption || null;
+    return (rc && rc.html) || (rc && esc(rc.text)) || esc(d.caption)
+      || '<span style="color:var(--hint)">— (без текста) —</span>';
+  }
+  function _previewLinksHtml(d) {
+    var links = '';
+    // 3.15.7: the list row calls the source link «src_link», the detail «link»
+    // — the instant paint (cached row) must show the same link.
+    var lnk = d.link || d.src_link || null;
+    if (lnk && lnk.url) links += '<a data-ext href="' + esc(lnk.url) + '" title="Открыть исходный пост в Telegram">Исходник ↗</a> ';
+    if (lnk && !lnk.url) links += '<span>Оригинал: приватный — только в приложении</span>';
+    // 3.15.3: переход к ОПУБЛИКОВАННОМУ сообщению (вердикт очереди +
+    // delivered_msg_id). Без подтверждённого id ссылка честно не рисуется.
+    if (d.published && d.dest_link && d.dest_link.url) {
+      links += '<a data-ext href="' + esc(d.dest_link.url) + '" title="Открыть опубликованное сообщение">Опубликовано ↗</a> ';
+    } else if (d.published) {
+      links += '<span title="Доставлено (id сообщения не подтверждён)">Опубликовано ✓</span> ';
+    }
+    return links;
+  }
+  function _previewRowHtml(d) {
+    return '<span>' + esc(fmtDate(d.ts)) + '</span><span>№' + d.origin_msg_id + '</span>' + _previewLinksHtml(d);
+  }
+  function _paintForwarded(sheet, d) {
+    var _fwdP = (d.forwarded !== undefined)
+      ? Promise.resolve(d.forwarded)
+      : api('/api/posts/' + d.id + '/forwarded', 'GET');
+    _fwdP.then(function (f) {
+      var el = sheet.querySelector('.pfwd');
+      if (!el) return;
+      var items = (f && f.items) || [];
+      if (!items.length) { el.innerHTML = ''; return; }
+      var destTitle = function (x) {
+        if (x.dest_topic) return 'Топик #' + x.dest_topic + ' (чат ' + x.dest_chat + ')';
+        return 'Канал ' + x.dest_chat;
+      };
+      el.innerHTML = '<span class="hint">История ручных отправок:</span> ' +
+        items.map(function (x) {
+          var when = new Date(Number(x.ts) * 1000).toLocaleString();
+          var state = x.delivered_msg_id
+            ? 'msg ' + x.delivered_msg_id
+            : '<span class="hint">(доставка не подтверждена — проверьте в Telegram)</span>';
+          return '<div>· ' + esc(destTitle(x)) + ' — ' + esc(when) + ', ' + state + '</div>';
+        }).join('');
+    }).catch(function () {
+      var el = sheet.querySelector('.pfwd');
+      if (el) el.innerHTML = '';
+    });
+  }
+  // 3.15.7: adopt an already-running frame generation instead of offering a
+  // doomed retry that would 409. The detail response carries the in-memory
+  // frame state — no extra /frame-status round-trip; only an older server
+  // (absent key) is probed, and only on the refine paint.
+  function _applyFrameState(sheet, d, refine) {
+    var fr = sheet.querySelector('[data-act="frame"]');
+    if (!fr || !refine || fr.dataset.frameAdopted === '1') return;
+    if (d.frame_state !== undefined) {
+      if (d.frame_state && d.frame_state.state === 'generating') {
+        fr.dataset.frameAdopted = '1';
+        fr.disabled = true; fr.textContent = 'Генерация…';
+        tgvRegenFrameResume(d.id, fr);
+      }
+    } else {
+      resumeFramePollIfGenerating(d.id, fr);
+    }
   }
   function tgvRegenFrameResume(postId, fr) {
     function done(msg, isError) {
@@ -1165,6 +1203,10 @@
       byId('previewModal').querySelectorAll('video.vplayer').forEach(function (v) { v.pause(); });
     } catch (e) { /* noop */ }
     byId('previewModal').classList.remove('open');
+    // 3.15.7: the next open must repaint from scratch (the refine pass only
+    // patches a sheet this session painted for the same post).
+    var sh = byId('previewSheet');
+    if (sh) sh.removeAttribute('data-painted');
   }
 
   // -- editor ----------------------------------------------------------------
@@ -2197,6 +2239,7 @@
         if (e.target !== m) return;
         if (id === 'previewModal') {
           try { m.querySelectorAll('video.vplayer').forEach(function (v) { v.pause(); }); } catch (x) { /* noop */ }
+          var sh = byId('previewSheet'); if (sh) sh.removeAttribute('data-painted');
         }
         m.classList.remove('open');
       });

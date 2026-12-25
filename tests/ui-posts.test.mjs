@@ -178,8 +178,25 @@ test('3.15.7 preview is instant and the refine is ONE round-trip', async () => {
   assert.match(src, /d\.forwarded !== undefined/, 'forward history skips the extra call');
   assert.match(src, /d\.frame_state !== undefined/, 'frame state skips the extra call');
   // the frame-state probe must NOT fire on the network-free instant paint
-  assert.match(src, /if \(refine\) \{\s*\n\s*if \(d\.frame_state !== undefined\)/,
+  // (only _applyFrameState(refine) adopts/patches a running generation)
+  assert.match(src, /function _applyFrameState\(sheet, d, refine\) \{\s*\n\s*var fr = sheet\.querySelector\(\x27\[data-act="frame"\]\x27\);\s*\n\s*if \(!fr \|\| !refine/,
     'frame probe only on the refine pass');
+});
+
+test('3.15.7 refine patches the already-painted preview instead of rebuilding it', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  // browser E2E caught a race: the refine innerHTML replace destroyed a
+  // native <video> that had already got its ticket (streaming) — patch mode.
+  assert.match(src, /sheet\.getAttribute\(\x27data-painted\x27\) === String\(d\.id\)/,
+    'refine detects the sheet already painted for this post');
+  assert.match(src, /sheet\.setAttribute\(\x27data-painted\x27, String\(d\.id\)\)/,
+    'full paint marks the sheet');
+  assert.match(src, /function _previewCaptionHtml\(d\)/, 'caption editor shared by paint + patch');
+  assert.match(src, /function _previewRowHtml\(d\)/, 'links row shared by paint + patch');
+  assert.match(src, /function _paintForwarded\(sheet, d\)/, 'forward ledger shared');
+  assert.match(src, /if \(sh\) sh\.removeAttribute\(\x27data-painted\x27\)/,
+    'closing the preview resets the marker');
 });
 
 test('3.15.7 list thumbnails are lazy (viewport-driven)', async () => {
