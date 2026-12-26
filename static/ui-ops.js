@@ -723,6 +723,8 @@ function tgvRenderBackup(d) {
     '<div class="toolbar">' +
     '<button type="button" class="ghost" data-storageclean="preview">Проверить</button>' +
     '<button type="button" class="ghost" data-storageclean="run">Очистить</button>' +
+    '<button type="button" class="ghost" data-storagepurge="frames" title="Удалить ВСЕ сгенерированные кадры (будут пересозданы при просмотре/генерации)">Очистить кадры</button>' +
+    '<button type="button" class="ghost" data-storagepurge="media" title="Удалить ВЕСЬ media-кэш (видео будут докачаны заново при необходимости)">Очистить media-кэш</button>' +
     '</div></div>' +
     '<div class="card" style="margin:8px 0"><b>Куда сохраняются</b>' +
     '<div class="mstats">' + tgvEsc(d.backup_dir) + '</div>' + disk + '</div>';
@@ -905,6 +907,26 @@ function tgvStorageClean(mode) {
     }).catch(function (e) {
       tgvToast('Ошибка: ' + e.message, 'error');
     });
+}
+
+// 3.15.9 (owner: «кадры можно убирать в кэш, который потом при необходимости
+// я смогу очистить»): full purge of one cache target. Both are pure caches —
+// frames re-generate, media re-downloads; no user data is touched.
+function tgvStoragePurge(which) {
+  var isFrames = which === 'frames';
+  var label = isFrames ? 'ВСЕ кадры' : 'ВЕСЬ media-кэш';
+  var sub = isFrames
+    ? 'Кадры будут пересозданы при просмотре и генерации.'
+    : 'Видео будут скачаны заново при первом просмотре/генерации.';
+  if (!window.confirm('Удалить ' + label + '? ' + sub)) return;
+  var body = isFrames ? { frames: true } : { media_cache: true };
+  api('/api/storage/purge', 'POST', body).then(function (r) {
+    var freed = (r.freed_total || 0);
+    tgvToast('Очищено: ' + (r.removed_count || 0) + ' файл(ов) · ' + tgvSize(freed));
+    tgvLoadStorage();
+  }).catch(function (e) {
+    tgvToast('Ошибка: ' + e.message, 'error');
+  });
 }
 
 // -- rules editor ----------------------------------------------------------
@@ -1857,6 +1879,9 @@ document.addEventListener('click', function (ev) {
 
   var stg = ev.target.closest('[data-storageclean]');
   if (stg) { tgvStorageClean(stg.dataset.storageclean); return; }
+
+  var purge = ev.target.closest('[data-storagepurge]');
+  if (purge) { tgvStoragePurge(purge.dataset.storagepurge); return; }
 
   var restore = ev.target.closest('[data-restore]');
   if (restore) { tgvRestore(restore.dataset.restore); return; }

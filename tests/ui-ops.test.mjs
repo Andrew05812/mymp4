@@ -551,3 +551,30 @@ test('3.15.5 rules preview renders the server HTML (форматирование
   // topic caption preview also paints caption_html
   assert.match(src, /r\.caption_html/, 'topic preview uses caption_html');
 });
+
+test('3.15.9 owner can purge the frames/media caches himself', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-ops.js', 'utf8');
+  assert.match(src, /data-storagepurge="frames"/, 'purge-frames button exists');
+  assert.match(src, /data-storagepurge="media"/, 'purge-media button exists');
+  assert.match(src, /function tgvStoragePurge\(which\)/, 'purge handler exists');
+  assert.match(src, /api\('\/api\/storage\/purge', 'POST', body\)/,
+    'purge calls the owner-only endpoint');
+  assert.match(src, /window\.confirm\(/, 'purge confirms before deleting');
+});
+
+test('3.15.9 every source name opens (private via t.me/c/)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('index.html', 'utf8');
+  // the old code left private rows link-less (owner: «в сам источник не
+  // переходит»); now every row carries a server-built open_link.
+  assert.match(src, /s\.open_link/, 'source card consumes open_link');
+  assert.match(src, /data-openurl/, 'private sources get an openable link');
+  assert.match(src, /closest\('\[data-openurl\]'\)/, 'click handler opens it');
+  assert.match(src, /Telegram\.WebApp\.openTelegramLink\(u\)/,
+    't.me links open inside the Telegram app (member-only t.me/c/ form)');
+  assert.match(src, /window\.tgvOpenLink\(u\)/,
+    'non-t.me fallback goes through the SDK-aware helper');
+  assert.doesNotMatch(src, /прямой ссылки на сам канал Telegram не даёт/,
+    'the «no link for private» stance is gone');
+});

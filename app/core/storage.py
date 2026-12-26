@@ -195,6 +195,51 @@ def prune_restore_safety(data_dir, keep: int = _KEEP_RESTORE_DEFAULT) -> list[st
     return removed
 
 
+def purge_caches(conn, data_dir, *, frames: bool = False,
+                 media_cache: bool = False, dry_run: bool = False) -> dict:
+    """3.15.9 (owner: «кадры можно убирать в кэш, который потом при
+    необходимости я смогу очистить»): wipe the WHOLE frames dir and/or the
+    whole media cache — not just orphans.
+
+    Safety: both dirs are pure caches — frames are re-derivable from the
+    source video, media-cache files are re-downloadable; the database,
+    session and user data are never touched. Path-escape safe (only the two
+    known subdirectories are ever walked).
+    """
+    data_dir = Path(data_dir)
+    out: dict = {"dry_run": dry_run, "removed": {}, "freed_bytes": {}}
+    targets = []
+    if frames:
+        targets.append(("frames", data_dir / "frames"))
+    if media_cache:
+        targets.append(("media_cache", data_dir / "media-cache"))
+    total = 0
+    for name, directory in targets:
+        removed, freed = [], 0
+        if directory.is_dir():
+            for f in sorted(directory.iterdir()):
+                if not f.is_file() or not _inside(f, directory):
+                    continue
+                sz = _size(f)
+                if not dry_run:
+                    try:
+                        f.unlink()
+                    except OSError as e:
+                        log.warning("purge_caches: could not remove %s: %s",
+                                    f.name, e)
+                        continue
+                removed.append(f.name)
+                freed += sz
+                total += sz
+        out["removed"][name] = sorted(removed)
+        out["freed_bytes"][name] = freed
+    out["removed_count"] = sum(len(v) for v in out["removed"].values())
+    out["freed_total"] = total
+    if not dry_run:
+        out["report_after"] = storage_report(conn, data_dir)
+    return out
+
+
 def clean_storage(conn, data_dir, *, keep: int = _KEEP_RESTORE_DEFAULT,
                   dry_run: bool = False) -> dict:
     """Safe, idempotent cleanup of orphans + old restore-safety snapshots.

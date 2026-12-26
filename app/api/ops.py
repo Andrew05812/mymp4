@@ -1412,6 +1412,36 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             database.audit("storage.clean", target=str(res["removed_count"]), user_id=owner)
         return res
 
+    class StoragePurgeIn(BaseModel):
+        # 3.15.9: the owner asked for a cache he can clear himself —
+        # «кадры можно убирать в кэш, который потом при необходимости я
+        # смогу очистить». Both targets are pure caches (re-derivable /
+        # re-downloadable); user data is never touched.
+        frames: bool = False
+        media_cache: bool = False
+        dry_run: bool = False
+
+    @app.post("/api/storage/purge")
+    @locked
+    def storage_purge(r: StoragePurgeIn = Body(...),
+                      x_init_data: str = Header(default="", alias="X-Init-Data")):
+        """Owner-only full purge of the frames dir and/or the media cache."""
+        from app.core import storage
+        if not (r.frames or r.media_cache):
+            raise HTTPException(status_code=400,
+                                detail="nothing to purge (frames/media_cache)")
+        owner = _require_owner(x_init_data)
+        dd = _storage_data_dir()
+        if dd is None:
+            raise HTTPException(status_code=503, detail="storage unavailable")
+        res = storage.purge_caches(database.conn, dd, frames=r.frames,
+                                   media_cache=r.media_cache, dry_run=r.dry_run)
+        if not r.dry_run:
+            database.audit("storage.purge",
+                           target=f"frames={r.frames},media={r.media_cache}",
+                           user_id=owner)
+        return res
+
     # -- audit ------------------------------------------------------------
     @app.get("/api/audit", dependencies=[Depends(auth_dep)])
     def audit_log(limit: int = Query(100, ge=1, le=500)):
