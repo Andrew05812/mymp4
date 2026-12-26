@@ -972,7 +972,8 @@
       rehydratePostThumbs(postId);
       openPreview(postId); refreshPostCatalogs();
     }
-    function pollLeft(n) {
+    function pollLeft(n, fails) {
+      fails = fails || 0;
       api('/api/posts/' + postId + '/frame-status').then(function (st) {
         if (st.state === 'done') {
           var note = st.publish_note ? ' · ' + st.publish_note : '';
@@ -980,10 +981,11 @@
         } else if (st.state === 'error') {
           done('Кадр: ' + (st.detail || 'ошибка'), true);
         } else if (st.state === 'generating') {
+          if (n === 240) { fr.textContent = 'Скачивание видео…'; }
           if (n <= 0) {
             done('Кадр ещё генерируется — откройте пост чуть позже', true);
           } else {
-            setTimeout(function () { pollLeft(n - 1); }, 1500);
+            setTimeout(function () { pollLeft(n - 1, 0); }, 1500);
           }
         } else {
           // 3.15.7: the task vanished (restart) — never poll forever, never
@@ -991,10 +993,20 @@
           done('Генерация прервана (сервер перезапускался) — запустите «Новый кадр» ещё раз', true);
         }
       }).catch(function () {
-        done('Кадр: ошибка связи со статусом', true);
+        // 3.15.8 (owner: «постоянно какая-то ошибка» при живой генерации):
+        // one flaky route hiccup (25s api timeout during a Worker/Funnel
+        // brown-out) used to toast an error instantly while the server kept
+        // generating. A status-poll failure is TRANSIENT: retry a bounded
+        // number of times before ever telling the owner it failed.
+        fails += 1;
+        if (fails <= 5 && n > 0) {
+          setTimeout(function () { pollLeft(n - 1, fails); }, 3000);
+        } else {
+          done('Кадр: ошибка связи со статусом', true);
+        }
       });
     }
-    pollLeft(400);
+    pollLeft(400, 0);
   }
 
   // 3.15.5 owner batch: regeneration is a LONG operation (download + ffmpeg).
@@ -1019,7 +1031,8 @@
     // server-side 409 «уже генерируется». Now: poll up to ~10 minutes with
     // an honest progress message, and a 409 RESUMES the poll instead of
     // reporting failure.
-    function pollLeft(n) {
+    function pollLeft(n, fails) {
+      fails = fails || 0;
       api('/api/posts/' + postId + '/frame-status').then(function (st) {
         if (st.state === 'done') {
           var note = st.publish_note ? ' · ' + st.publish_note : '';
@@ -1031,7 +1044,7 @@
           if (n <= 0) {
             done('Кадр ещё генерируется — откройте пост чуть позже', true);
           } else {
-            setTimeout(function () { pollLeft(n - 1); }, 1500);
+            setTimeout(function () { pollLeft(n - 1, 0); }, 1500);
           }
         } else {
           // 3.15.7: the server no longer knows this task (e.g. the service
@@ -1040,14 +1053,22 @@
           done('Генерация прервана (сервер перезапускался) — запустите «Новый кадр» ещё раз', true);
         }
       }).catch(function () {
-        done('Кадр: ошибка связи со статусом', true);
+        // 3.15.8: a transient route failure must NOT abort the wait while
+        // the server is still generating — bounded retries first (see
+        // tgvRegenFrameResume for the rationale).
+        fails += 1;
+        if (fails <= 5 && n > 0) {
+          setTimeout(function () { pollLeft(n - 1, fails); }, 3000);
+        } else {
+          done('Кадр: ошибка связи со статусом', true);
+        }
       });
     }
     // 3.15.6: optional exact second («цифра разброса кадра по времени»);
     // empty -> the server picks a random moment (guaranteed different).
     var body = (atSeconds != null && !isNaN(atSeconds)) ? { at_seconds: atSeconds } : {};
     api('/api/posts/' + postId + '/regenerate-frame', 'POST', body)
-      .then(function () { pollLeft(400); })  // up to ~10 minutes
+      .then(function () { pollLeft(400, 0); })  // up to ~10 minutes
       .catch(function (e) {
         // 409 = already generating (an earlier attempt is still running):
         // resume polling instead of reporting an error the owner cannot act on.

@@ -2118,6 +2118,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         # once; the UI polls /frame-status.
         _regen_state: dict[int, dict] = {}
         _regen_tasks: set = set()  # strong refs to background tasks (RUF006)
+        # 3.15.8 (owner clicked «Новый кадр» on five videos back-to-back):
+        # every generation downloads the WHOLE video through the single
+        # MTProxy channel; five concurrent downloads starved each other (and
+        # the owner's video streaming) into minutes of silence. Bounded to
+        # two: the rest wait their turn instead of failing or crawling.
+        _REGEN_CONCURRENCY = 2
+        _regen_sem = asyncio.Semaphore(_REGEN_CONCURRENCY)
 
         @app.get("/api/posts/{post_id}/frame-status", dependencies=[Depends(auth_dep)])
         def frame_status(post_id: int):
@@ -2157,26 +2164,29 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
 
             async def _run():
                 _t0 = time.monotonic()
-                try:
-                    out = await _regen_frame_body(post_id, p, at_seconds=_at)
-                    _regen_state[post_id] = {"state": "done", **out}
-                    log.info("manual frame regen done post=%s in %.1fs at=%.2fs "
-                             "published_updated=%s%s", post_id,
-                             time.monotonic() - _t0, out.get("at_seconds") or 0.0,
-                             out.get("published_updated"),
-                             (" note=" + str(out.get("publish_note")))
-                             if out.get("publish_note") else "")
-                except HTTPException as e:
-                    _regen_state[post_id] = {
-                        "state": "error", "detail": str(e.detail)}
-                    log.warning("manual frame regen failed post=%s in %.1fs: %s",
-                                post_id, time.monotonic() - _t0, e.detail)
-                except Exception as e:  # pragma: no cover - honest catch-all
-                    log.warning("regen-frame task crashed post=%s: %s", post_id, e)
-                    _regen_state[post_id] = {"state": "error",
-                                             "detail": str(e)[:200]}
-                finally:
-                    _regen_inflight.pop(post_id, None)
+                async with _regen_sem:
+                    try:
+                        _body = globals().get("_regen_body_for_test") \
+                            or _regen_frame_body
+                        out = await _body(post_id, p, at_seconds=_at)
+                        _regen_state[post_id] = {"state": "done", **out}
+                        log.info("manual frame regen done post=%s in %.1fs at=%.2fs "
+                                 "published_updated=%s%s", post_id,
+                                 time.monotonic() - _t0, out.get("at_seconds") or 0.0,
+                                 out.get("published_updated"),
+                                 (" note=" + str(out.get("publish_note")))
+                                 if out.get("publish_note") else "")
+                    except HTTPException as e:
+                        _regen_state[post_id] = {
+                            "state": "error", "detail": str(e.detail)}
+                        log.warning("manual frame regen failed post=%s in %.1fs: %s",
+                                    post_id, time.monotonic() - _t0, e.detail)
+                    except Exception as e:  # pragma: no cover - honest catch-all
+                        log.warning("regen-frame task crashed post=%s: %s", post_id, e)
+                        _regen_state[post_id] = {"state": "error",
+                                                 "detail": str(e)[:200]}
+                    finally:
+                        _regen_inflight.pop(post_id, None)
 
             _regen_task = asyncio.create_task(_run())
             _regen_tasks.add(_regen_task)  # keep a reference (RUF006)

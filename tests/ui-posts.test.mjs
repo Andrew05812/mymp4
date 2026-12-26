@@ -218,3 +218,15 @@ test('3.15.7 frame errors are honest: 10-min poll, 409 resumes, no fake success'
   assert.doesNotMatch(src, /Кадр уже обновлён — обновляю карточку/,
     'the dishonest idle message is gone');
 });
+
+test('3.15.8 frame status polls tolerate transient route failures', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  // prod finding 26.12: one 25s api() timeout during a Worker/Funnel
+  // brown-out toasted «ошибка связи» while the server kept generating.
+  const retries = src.match(/fails \+= 1;/g) || [];
+  assert.equal(retries.length, 2,
+    'both poll loops (fresh + resumed) retry transient failures');
+  assert.match(src, /fails <= 5 && n > 0/, 'retries are bounded');
+  assert.match(src, /pollLeft\(400, 0\)/, 'the fail budget resets per poll');
+});
