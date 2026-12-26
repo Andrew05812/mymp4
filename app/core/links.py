@@ -72,9 +72,23 @@ def message_link(*, chat_id: int, msg_id: int, username: str | None = None,
 
 
 def channel_link(username: str | None, chat_id: int | None = None) -> TgLink:
-    """Link to a channel/group (no specific message)."""
+    """Link to a channel/group (no specific message).
+
+    3.15.9 (owner: private sources in the sources tab do not open): a
+    private channel/group is NOT link-less — for MEMBERS the
+    `t.me/c/<internal>` form opens the chat (the same shape Telegram's own
+    «copy link» produces). The '-100' SUPERGROUP prefix is stripped by
+    shape, exactly like message_link (3.15.3/3.15.4 bugfixes).
+    """
     if username:
         user = username.lstrip("@").strip()
         if user:
             return TgLink(url=f"https://t.me/{user}")
+    if isinstance(chat_id, int) and chat_id < 0:
+        internal = str(-chat_id)
+        if internal.startswith("100") and len(internal) >= 12:
+            internal = internal[3:]
+            return TgLink(url=f"https://t.me/c/{internal}",
+                          reason="channel link; opens for members",
+                          origin_chat=chat_id)
     return TgLink(url=None, reason="no public handle", origin_chat=chat_id)

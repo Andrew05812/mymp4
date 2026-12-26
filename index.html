@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-title" content="mymp4">
 <title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=3.15.8"></script>
+<script src="/static/ui-logic.js?v=3.15.9"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.15.8">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.15.9">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -866,8 +866,12 @@ function renderSources() {
     d.className = 'src' + (s.live === false ? ' notlive' : '');
     d.dataset.testid = 'source';
     const titleText = s.title || ('Источник ' + s.id);
-    const openAttr = s.username ? ' data-open="' + esc(s.username) + '"' : '';
-    const nameClass = 'name' + (s.username ? ' link' : '');
+    // 3.15.9 (owner: private sources must open too): EVERY source name is
+    // clickable — t.me/<username> for public, the member-only t.me/c/<id>
+    // form for private channels/groups (server-provided open_link).
+    const openUrl = s.open_link || null;
+    const openAttr = openUrl ? ' data-openurl="' + esc(openUrl) + '"' : '';
+    const nameClass = 'name' + (openUrl ? ' link' : '');
     const accBadge = (s.account_id && s.account_id !== 1)
       ? '<span class="badge acc" title="Обслуживает аккаунт #' + s.account_id + '">👤 акк. #' + s.account_id + '</span>' : '';
     // FR-11 (product-completion): show EVERY reading account that can access
@@ -882,7 +886,7 @@ function renderSources() {
     // honestly instead of implying the channel is unreachable. Public
     // sources already open via the name link above (t.me/<username>).
     const privBadge = !s.username
-      ? '<span class="badge priv" title="Приватный канал: прямой ссылки на сам канал Telegram не даёт. Переходите к конкретным постам через ↗ в «Постах» и «Очереди» (ссылки работают у участников).">🔒 приватный</span>' : '';
+      ? '<span class="badge priv" title="Приватный канал: название открывает канал, если вы в нём участник. Точечные ссылки на посты — ↗ в «Постах» и «Очереди».">🔒 приватный</span>' : '';
     d.innerHTML =
       '<button type="button" class="check' + (checked ? ' on' : '') + '" ' +
         'data-sel="' + s.id + '" aria-pressed="' + (checked ? 'true' : 'false') + '" ' +
@@ -1354,6 +1358,27 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
     }
     return;
   }
+  // 3.15.9: private sources open through their member-only t.me/c/ link.
+  const openU = ev.target.closest('[data-openurl]');
+  if (openU) {
+    const u = openU.dataset.openurl;
+    if (u) {
+      try {
+        const isTme = /^https:\/\/(t|telegram)\.me\//i.test(u);
+        if (isTme && window.Telegram && Telegram.WebApp && Telegram.WebApp.openTelegramLink) {
+          // t.me links belong in the Telegram APP: openTelegramLink (the
+          // member-only t.me/c/ form only resolves inside a client that has
+          // the chat; an external browser would hit a login wall).
+          Telegram.WebApp.openTelegramLink(u);
+        } else if (window.tgvOpenLink) {
+          window.tgvOpenLink(u);
+        } else {
+          window.open(u, '_blank');
+        }
+      } catch (e) {}
+    }
+    return;
+  }
   const arch = ev.target.closest('[data-arch]');
   if (arch) { archiveSources([+arch.dataset.arch], true); return; }
   const rest = ev.target.closest('[data-restore]');
@@ -1521,7 +1546,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.15.8"></script>
+<script src="/static/ui-ops.js?v=3.15.9"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1569,6 +1594,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.15.8"></script>
+<script src="/static/ui-posts.js?v=3.15.9"></script>
 </body>
 </html>

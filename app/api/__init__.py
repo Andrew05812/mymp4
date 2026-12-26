@@ -139,12 +139,26 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                           "archived": cid in archived,
                           "account_id": meta.get("account_id"), "live": False,
                           "readable_accounts": _readers})
-        return {"categories": cats, "sources": items,
+        return {"categories": cats, "sources": _with_open_links(items),
                 "telegram": bool(_tg_conn),
                 # 3.7.5 §9: FFmpeg is a documented prerequisite for video frames.
                 # Surfaced here so the Mini App can show a visible warning when
                 # it's missing (frame thumbnails unavailable; everything else works).
                 "ffmpeg_available": _frames.find_ffmpeg() is not None}
+
+    def _with_open_links(items: list[dict]) -> list[dict]:
+        # 3.15.9 (owner: «во вкладке источники при нажатии на источник —
+        # в сам источник не переходит»): EVERY source row carries an
+        # openable link — t.me/<username> for public, the member-only
+        # t.me/c/<internal> form for private channels/groups. Older
+        # builds left private rows deliberately link-less; the owner
+        # clicks them and nothing happens.
+        from app.core import links as _links
+        for it in items:
+            if it.get("open_link") is None:
+                it["open_link"] = _links.channel_link(
+                    it.get("username"), it.get("id")).url
+        return items
 
     def _find_category_by_name(name: str, exclude_id: int | None = None) -> dict | None:
         """Case/space-insensitive lookup; duplicate names make UI selectors
