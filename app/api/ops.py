@@ -1985,10 +1985,25 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                         # mode/template (e.g. the prepend mode lost its prefix on
                         # the published copy).
                         from app.core.rich_text import to_html as _rt_html
+                        # 3.15.7 (prod audit): album deliveries (frame photo
+                        # + video share a grouped_id) carry the caption ONLY
+                        # on the FIRST album member — Telegram renders the
+                        # album caption from that item. queue.delivered_msg_id
+                        # is the LAST sent id (the video, caption_len=0), so
+                        # editing it leaves the VISIBLE copy unchanged.
+                        edit_target = int(pub["delivered_msg_id"])
+                        import json as _json_pub
+                        try:
+                            _gids = _json_pub.loads(
+                                pub.get("delivered_msg_ids") or "[]")
+                            if isinstance(_gids, list) and _gids:
+                                edit_target = int(_gids[0])
+                        except (ValueError, TypeError):
+                            pass
                         cap_text = _delivered_caption_text(
                             p, database, source_cache, rule_resolver)
                         await cl.edit_message(
-                            dest, int(pub["delivered_msg_id"]),
+                            dest, edit_target,
                             text=_rt_html(cap_text) if cap_text else "",
                             parse_mode="HTML" if cap_text else None)
                         out["published_updated"] = True

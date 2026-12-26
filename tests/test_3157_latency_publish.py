@@ -204,6 +204,33 @@ def test_caption_propagation_applies_mode_and_template(env):
     assert pm == "HTML"
 
 
+def test_caption_propagation_targets_first_album_member(env):
+    """Prod audit 26.12: album deliveries (frame photo + video, grouped_id)
+    carry the caption ONLY on the FIRST album member — Telegram shows the
+    album caption from that item. queue.delivered_msg_id is the LAST sent
+    id (the video, caption_len=0), so editing it leaves the visible copy
+    unchanged: the owner's «правка не меняет опубликованную копию». The
+    propagation must target delivered_msg_ids[0] when a group exists."""
+    p = _seed_video(env["posts"])
+    t = env["queue"].enqueue(p.source_id, p.origin_msg_id, media_type="video")
+    task = env["queue"].claim(limit=1)[0]
+    env["queue"].complete(task["id"], destination=-1004202424528,
+                          delivered_msg_id=778)
+    env["queue"].set_delivered_msg_ids(task["id"], [777, 778])
+    del t
+    with TestClient(env["app"]) as c:
+        r = c.put(f"/api/posts/{p.id}/caption", headers=H(),
+                  json={"caption": "обновление", "mode": "replace"})
+        assert r.status_code == 200, r.text
+        assert r.json()["published_updated"] is True
+    assert len(env["tg"].edits) == 1
+    ent, mid, text, pm = env["tg"].edits[0]
+    # 777 = the FIRST album member (the frame photo carrying the caption),
+    # never 778 (the video member whose caption is invisible).
+    assert mid == 777
+    assert "обновление" in text
+
+
 def test_caption_edit_replace_with_link_is_html(env):
     p = _seed_video(env["posts"])
     _publish(env["queue"], p)
