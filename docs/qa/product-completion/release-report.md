@@ -464,3 +464,20 @@ CI Browser E2E). CI run **51859620844** — 3/3 jobs зелёные.
 `systemctl restart tg-video.service` → PID 1110042, `/healthz`
 `{"status":"ok","telegram_connected":true}`, journal без warning/error,
 index отдаёт `?v=3.15.7`, `/static/*` immutable, Worker healthz ok.
+
+### 3.15.7 hotfix `805a961` — подпись альбома: целиться в ПЕРВОго участника
+
+Прода-аудит (read-only, копия сессии, 26.12): доставка — это **альбом**
+(кадр-фото + видео, общий `grouped_id`); Telegram хранит и показывает
+подпись альбома у **первого** участника (подтверждено: msg 1401 photo —
+`caption_len=156` с 3 кликабельными `MessageEntityTextUrl`; msg 1402
+video — `caption_len=0`). `queue.delivered_msg_id` — ПОСЛЕДНИЙ
+отправленный id (видео), поэтому `PUT /caption` правил невидимый
+участник: «правка не меняет опубликованную копию» выжила даже после
+рендера-фикса 3.15.7. Пропагация теперь целится в
+`delivered_msg_ids[0]` (фолбэк — `delivered_msg_id` для одиночных
+доставок). Тест `test_caption_propagation_targets_first_album_member`
+(red → green); CI run 51947347845 — 3/3 jobs зелёные; деплой:
+backup `data_pre3157b_20261226.db` (integrity ok, posts 1412, queue
+1460) → PID 1600191, healthz ok, `telegram_connected: true`, journal
+чистый, Worker ok.
