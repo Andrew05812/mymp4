@@ -1484,6 +1484,27 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     def audit_log(limit: int = Query(100, ge=1, le=500)):
         return {"items": database.recent_audit(limit)}
 
+    # 3.16.3 (источники, 7-я формулировка владельца): TAP beacon. The fresh
+    # frontend reports every source-row tap and the URL it is about to open.
+    # Server-side proof of which build the owner's client actually runs —
+    # the «stale client» theory becomes verifiable instead of arguable.
+    class SourceTapIn(BaseModel):
+        id: int
+        url: str = ""
+
+    @app.post("/api/sources/tap", dependencies=[Depends(auth_dep)])
+    def source_tap(r: SourceTapIn = Body(...),
+                   x_init_data: str = Header(default="",
+                                             alias="X-Init-Data")):
+        uid = _parse_uid(x_init_data) if x_init_data else None
+        try:
+            database.audit("source.tap", target=str(r.id), user_id=uid,
+                           detail=r.url[:120])
+        except Exception:
+            pass  # a lost beacon must never break the click
+        log.info("source tap uid=%s id=%s url=%s", uid, r.id, r.url[:80])
+        return {"ok": True}
+
     # -- password-gated access (3.7.0, security-sensitive) ---------------
     # These two endpoints are reached BEFORE access is granted, so they use the
     # WebApp initData (Telegram identity) but NOT the access-gate. The /auth
@@ -2922,8 +2943,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 from fastapi.responses import FileResponse as _FRt
                 fp = _safe_under(frame_dir, Path(p.frame_path))
                 if fp is not None:
+                    # 3.16.3 (owner: «пусть отображается нынешний кадр»):
+                    # frames CHANGE on regeneration, so a shared max-age
+                    # served the OLD frame from the WebView cache for up to
+                    # an hour after «Новый кадр». A frame JPEG is ~20 KB —
+                    # no-store is cheap and always shows the CURRENT one.
                     return _FRt(str(fp), media_type="image/jpeg",
-                                headers=_thumb_headers())
+                                headers=_media_headers())
                 raise HTTPException(status_code=404, detail="no frame available")
             mtype = item.get("media_type") or ""
             if not mtype.startswith("photo"):

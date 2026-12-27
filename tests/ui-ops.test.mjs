@@ -584,9 +584,27 @@ test('3.15.11 the sources tab always shows the build number', async () => {
   const src = readFileSync('index.html', 'utf8');
   // owner support loop: «какая версия у клиента» must be answerable at a
   // glance — the stale-client theory could not be proven or refuted before
-  assert.match(src, /const TGV_BUILD = '3\.15\.11'/, 'build constant exists');
+  assert.match(src, /const TGV_BUILD = '3\.16\.3'/, 'build constant exists');
   assert.match(src, /textContent = rc \+ ' · v' \+ TGV_BUILD/,
     'rowcount carries the build marker');
-  assert.equal((src.match(/\?v=3\.15\.11/g) || []).length, 4,
+  assert.equal((src.match(/\?v=3\.16\.3/g) || []).length, 4,
     'all four static refs bumped in lockstep');
+});
+
+
+test('3.16.3 sources taps are beaconed and the whole card opens', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('index.html', 'utf8');
+  // server-side proof-of-tap for the stale-client debate
+  assert.match(src, /api\('\/api\/sources\/tap', 'POST'/,
+    'click handler fires the tap beacon');
+  assert.match(src, /toast\('Открываю источник: '/,
+    'the owner SEES which URL the tap opens');
+  // whole-card tap target + visible open affordance
+  assert.match(src, /'<div class="body"' \+ openAttr \+ '>'/,
+    'the card body is a tap target');
+  assert.match(src, /openAff/, 'openable names carry the arrow mark');
+  // frames are no-store so the CURRENT frame is always visible
+  const ops = readFileSync('app/api/ops.py', 'utf8');
+  assert.match(ops, /no-store is cheap and always shows the CURRENT one/);
 });

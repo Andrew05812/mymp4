@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-title" content="mymp4">
 <title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=3.15.11"></script>
+<script src="/static/ui-logic.js?v=3.16.3"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.15.11">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.16.3">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -704,7 +704,7 @@ function renderStats() {
 const PREF_KEY = 'tgv3.4.prefs';
 // 3.15.11: single source of truth for the visible build marker. Keep in
 // sync with the ?v= cache-buster of every static asset.
-const TGV_BUILD = '3.15.11';
+const TGV_BUILD = '3.16.3';
 
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; }
@@ -875,8 +875,14 @@ function renderSources() {
     // clickable — t.me/<username> for public, the member-only t.me/c/<id>
     // form for private channels/groups (server-provided open_link).
     const openUrl = s.open_link || null;
+    // 3.16.3: the WHOLE card body is the tap target (owner: «при нажатии на
+    // источник не переходит») — title, badges and meta row all open it, and
+    // a visible ↗ marks every openable name.
     const openAttr = openUrl ? ' data-openurl="' + esc(openUrl) + '"' : '';
     const nameClass = 'name' + (openUrl ? ' link' : '');
+    const openAff = openUrl
+      ? ' <span aria-hidden="true" style="opacity:.55;font-size:11px">↗</span>'
+      : '';
     const accBadge = (s.account_id && s.account_id !== 1)
       ? '<span class="badge acc" title="Обслуживает аккаунт #' + s.account_id + '">👤 акк. #' + s.account_id + '</span>' : '';
     // FR-11 (product-completion): show EVERY reading account that can access
@@ -899,8 +905,8 @@ function renderSources() {
         '<span class="mk" aria-hidden="true">' + (checked ? '\u2713' : '') +
         '</span></button>' +
       '<div class="avatar" data-av="' + s.id + '"><span class="av-initial">' + esc((titleText || '?')[0].toUpperCase()) + '</span><img alt="" class="av-img" hidden></div>' +
-      '<div class="body">' +
-        '<div class="' + nameClass + '"' + openAttr + '>' + esc(titleText) + '</div>' +
+      '<div class="body"' + openAttr + '>' +
+        '<div class="' + nameClass + '"' + openAttr + '>' + esc(titleText) + openAff + '</div>' +
         '<div class="badges">' + kindBadge(s.kind) + privBadge +
           (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') +
           accBadge + readersBadge + notliveBadge +
@@ -1368,6 +1374,20 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
   if (openU) {
     const u = openU.dataset.openurl;
     if (u) {
+      // 3.16.3 (owner, sources tab, 7th filing): a VISIBLE toast — proof
+      // in the owner's own client that the fresh UI handled the tap — plus
+      // a server-side beacon (/api/sources/tap) so «which build does the
+      // owner actually run» is answerable from the server log.
+      try { toast('Открываю источник: ' + u); } catch (e) { /* noop */ }
+      try {
+        const card = openU.closest('.src');
+        const sidEl = card && card.querySelector('[data-sel]');
+        if (sidEl) {
+          api('/api/sources/tap', 'POST',
+              { id: +sidEl.dataset.sel, url: u }, 5000)
+            .catch(function () { /* beacon is best effort */ });
+        }
+      } catch (e) { /* noop */ }
       try {
         const isTme = /^https:\/\/(t|telegram)\.me\//i.test(u);
         if (isTme && window.Telegram && Telegram.WebApp && Telegram.WebApp.openTelegramLink) {
@@ -1551,7 +1571,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.15.11"></script>
+<script src="/static/ui-ops.js?v=3.16.3"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1599,6 +1619,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.15.11"></script>
+<script src="/static/ui-posts.js?v=3.16.3"></script>
 </body>
 </html>
