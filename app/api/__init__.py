@@ -192,7 +192,9 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
         through an account that can see it. Never raises."""
         import asyncio as _aio
 
-        from telethon.tl.functions.channels import ExportChatInviteRequest
+        # exportChatInvite lives under MESSAGES in Telethon (prod caught
+        # the wrong-module ImportError in the background task log).
+        from telethon.tl.functions.messages import ExportChatInviteRequest
         from telethon.tl.types import PeerChannel
         try:
             accts = database.accounts_for_channel(cid) or []
