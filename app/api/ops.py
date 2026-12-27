@@ -315,6 +315,32 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                 _c = tg_client
                         elif _cand == 1:
                             _c = tg_client
+                    # 3.16.1 (owner: «найди способ сделать кадр без загрузки
+                    # видео вообще, даже в первый раз»): Telegram's servers
+                    # attach a small preview thumbnail to video messages
+                    # (document.thumbs — a few-KB JPEG of the opening moment,
+                    # often embedded in the message object itself). Fetch it
+                    # FIRST: the first frame becomes instant with ZERO video
+                    # download. No preview -> the existing download path.
+                    try:
+                        _msgs = await _c.get_messages(
+                            p.origin_chat,
+                            ids=[it0.get("origin_msg_id") or p.origin_msg_id])
+                        _m = (_msgs[0] if _msgs else None) if isinstance(
+                            _msgs, (list, tuple)) else _msgs
+                        if _m is not None:
+                            _dest = Path(frame_dir) / f"frame-{post_id}.jpg"
+                            if await media_cache.try_preview_thumb(
+                                    _c, _m, _dest):
+                                post_store.set_frame(
+                                    post_id, str(_dest), source="auto")
+                                log.info("frame post=%s: server preview "
+                                         "thumbnail (zero video download)",
+                                         post_id)
+                                return
+                    except Exception as e:
+                        log.warning("preview thumb post=%s: %s: %s",
+                                    post_id, type(e).__name__, e)
                     path = await media_cache.get_or_download(
                         _c, it0["file_id"],
                         Path(frame_dir).parent / "media-cache",

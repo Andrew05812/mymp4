@@ -209,6 +209,55 @@ DEFAULT_MAX_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB
 _MIN_AGE_SECONDS = 600  # protect files written/served in the last 10 minutes
 
 
+async def try_preview_thumb(client, message, dest_path) -> bool:
+    """3.16.1 (owner: «сделай кадр без загрузки видео вообще, даже в первый
+    раз»): the FIRST frame without downloading the video.
+
+    Telegram's servers attach small preview thumbnails to video messages
+    (``Document.thumbs``) — a few-KB JPEG of the video's opening moment,
+    and ``PhotoCachedSize``/``PhotoStrippedSize`` variants are often EMBEDDED
+    in the message object itself (zero extra requests). This is not a
+    byte-range fetch (MTProto has none) — it is the platform's own server
+    preview, which is exactly a single frame.
+
+    Best effort by contract: any missing attribute, empty thumb list or
+    transfer failure returns False and the caller falls back to the normal
+    whole-file download path. Never raises."""
+    try:
+        from telethon import types as _t
+        doc = getattr(message, "video", None)
+        if doc is None:
+            doc = getattr(message, "document", None)
+        thumbs = list(getattr(doc, "thumbs", None) or [])
+        photos = [t for t in thumbs if isinstance(t, (
+            _t.PhotoCachedSize, _t.PhotoStrippedSize,
+            _t.PhotoSize, _t.PhotoSizeProgressive))]
+        if not photos:
+            return False
+
+        def _rank(t):
+            if isinstance(t, _t.PhotoSizeProgressive):
+                return max(t.sizes or [0])
+            if isinstance(t, _t.PhotoSize):
+                return int(getattr(t, "size", 0) or 0)
+            return len(getattr(t, "bytes", b"") or b"")
+
+        best = max(photos, key=_rank)
+        data = await client.download_media(message, file=bytes, thumb=best)
+        if not data:
+            return False
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        tmp.write_bytes(data)
+        os.replace(tmp, dest)
+        log.info("preview thumb: %s (%d bytes)", dest.name, len(data))
+        return True
+    except Exception as e:  # best effort — never break the frame flow
+        log.warning("preview thumb failed: %s: %s", type(e).__name__, e)
+        return False
+
+
 def max_bytes() -> int:
     """Cap for a single cache directory (env ``MEDIA_CACHE_MAX_MB``)."""
     raw = os.environ.get("MEDIA_CACHE_MAX_MB", "")
