@@ -151,6 +151,11 @@
   // instead. Own bounded cache; per-request timeout + abort; 410 marks the
   // source as deleted; any failure just keeps the card icon (never fatal).
   var _thumbCache = new Map();  // "post:pos" -> { url, ok, settled, gone, imgs[] }
+  // 3.16.4: video cards whose frame is still generating 404 once; the
+  // server now schedules generation from /thumb itself, so ONE delayed
+  // retry per post per page-load fills the card in without a manual
+  // refresh (owner: «всё ещё не вижу в посте просмотр кадра»).
+  var _thumbRetried = new Set();
   var _THUMB_MAX = 300;
   var _THUMB_TIMEOUT_MS = 15000;
   function thumbUrl(postId, pos) {
@@ -190,7 +195,15 @@
         })
         .catch(function (err) {
           e.settled = true;
+          var _st = err && err.status;
           e.gone = !!(err && err.status === 410);
+          if (_st === 404 && (pos || 1) === 1 && !_thumbRetried.has(key)) {
+            _thumbRetried.add(key);
+            setTimeout(function () {
+              _thumbCache.delete(key);
+              loadThumb(postId, pos, imgEl);
+            }, 8000);
+          }
           _paintThumb(e);
         });
     }

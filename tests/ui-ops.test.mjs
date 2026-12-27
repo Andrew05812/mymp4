@@ -584,10 +584,10 @@ test('3.15.11 the sources tab always shows the build number', async () => {
   const src = readFileSync('index.html', 'utf8');
   // owner support loop: «какая версия у клиента» must be answerable at a
   // glance — the stale-client theory could not be proven or refuted before
-  assert.match(src, /const TGV_BUILD = '3\.16\.3'/, 'build constant exists');
+  assert.match(src, /const TGV_BUILD = '3\.16\.4'/, 'build constant exists');
   assert.match(src, /textContent = rc \+ ' · v' \+ TGV_BUILD/,
     'rowcount carries the build marker');
-  assert.equal((src.match(/\?v=3\.16\.3/g) || []).length, 4,
+  assert.equal((src.match(/\?v=3\.16\.4/g) || []).length, 4,
     'all four static refs bumped in lockstep');
 });
 
@@ -607,4 +607,25 @@ test('3.16.3 sources taps are beaconed and the whole card opens', async () => {
   // frames are no-store so the CURRENT frame is always visible
   const ops = readFileSync('app/api/ops.py', 'utf8');
   assert.match(ops, /no-store is cheap and always shows the CURRENT one/);
+});
+
+
+test('3.16.4 in-place edit, invite links and card-list frame fill-in', async () => {
+  const { readFileSync } = await import('node:fs');
+  const ops = readFileSync('app/api/ops.py', 'utf8');
+  const api = readFileSync('app/api/__init__.py', 'utf8');
+  const posts = readFileSync('static/ui-posts.js', 'utf8');
+  // re-publish EDITS the album image message; delete+send is the fallback
+  assert.match(ops, /EDIT-IN-PLACE \(no delete/, 'edit-in-place logged');
+  assert.match(ops, /MessageNotModifiedError as _MNME/,
+    'not-modified counts as a successful edit');
+  // invite links: cached invite wins for private sources
+  assert.match(api, /invite:" \+ str\(cid\)|"invite:" \+ str\(cid\)/,
+    'invite links persisted in settings');
+  assert.match(api, /ExportChatInviteRequest/, 'invite export implemented');
+  // /thumb schedules the frame generation for frameless videos
+  assert.match(ops, /_schedule_frame_generation\(post_id\)/,
+    'thumb 404 path schedules generation');
+  // frontend retries a 404 video thumb once
+  assert.match(posts, /_thumbRetried/, 'one delayed retry per post');
 });

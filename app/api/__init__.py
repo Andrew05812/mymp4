@@ -153,12 +153,95 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
         # t.me/c/<internal> form for private channels/groups. Older
         # builds left private rows deliberately link-less; the owner
         # clicks them and nothing happens.
+        # 3.16.4 (owner: «надпись появляется, но источник не открывается»):
+        # t.me/c/<id> opens ONLY for MEMBERS — the owner is not a member,
+        # so nothing happens on his client (the backend probes could never
+        # reproduce it: the reading accounts ARE members). A reading
+        # account can EXPORT an invite link (t.me/+hash) that opens for
+        # ANYONE. Resolved once per channel via the reading accounts, the
+        # result is persisted in settings and served from cache; resolution
+        # runs in the BACKGROUND so /api/state never waits on Telegram.
         from app.core import links as _links
         for it in items:
+            cid = it.get("id")
+            private = (isinstance(cid, int) and cid < 0 and not it.get("username"))
+            if private:
+                cached = _invite_cached(cid)
+                if cached:
+                    it["open_link"] = cached
+                    it["open_link_kind"] = "invite"
+                    continue
+                _schedule_invite(cid)
             if it.get("open_link") is None:
                 it["open_link"] = _links.channel_link(
                     it.get("username"), it.get("id")).url
         return items
+
+    def _invite_cached(cid: int):
+        try:
+            v = database.get_setting("invite:" + str(cid))
+            return v or None
+        except Exception:
+            return None
+
+    _invite_bg_running: set = set()
+    _invite_bg_tasks: set = set()  # task refs kept alive (RUF006)
+
+    async def _resolve_invite(cid: int) -> None:
+        """Best effort: export the invite link of ONE private channel
+        through an account that can see it. Never raises."""
+        import asyncio as _aio
+
+        from telethon.tl.functions.channels import ExportChatInviteRequest
+        from telethon.tl.types import PeerChannel
+        try:
+            accts = database.accounts_for_channel(cid) or []
+        except Exception:
+            accts = []
+        clients = []
+        if account_manager is not None:
+            for aid in list(accts):
+                try:
+                    clients.append(account_manager.client_for(aid))
+                except Exception:
+                    continue
+        if not clients and tg_client is not None:
+            clients.append(tg_client)
+        for c in clients:
+            try:
+                ent = await _aio.wait_for(c.get_entity(PeerChannel(cid)), 10)
+                res = await _aio.wait_for(
+                    c(ExportChatInviteRequest(ent)), 10)
+                link = str(getattr(res, "link", "") or "").strip()
+                if link:
+                    if link.startswith("t.me/"):
+                        link = "https://" + link
+                    database.set_setting("invite:" + str(cid), link)
+                    return
+            except Exception:
+                continue
+
+    def _schedule_invite(cid: int) -> None:
+        if cid in _invite_bg_running:
+            return
+        _invite_bg_running.add(cid)
+
+        async def _run():
+            try:
+                await _resolve_invite(cid)
+            finally:
+                _invite_bg_running.discard(cid)
+
+        try:
+            import asyncio as _aio2
+            _aio2.get_running_loop()  # must be inside a running loop
+            t = _aio2.create_task(_run())
+            _invite_bg_tasks.add(t)
+            t.add_done_callback(_invite_bg_tasks.discard)
+        except RuntimeError:
+            _invite_bg_running.discard(cid)
+        except Exception:
+            _invite_bg_running.discard(cid)
 
     def _find_category_by_name(name: str, exclude_id: int | None = None) -> dict | None:
         """Case/space-insensitive lookup; duplicate names make UI selectors

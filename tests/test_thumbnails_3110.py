@@ -208,12 +208,22 @@ def test_thumb_photo_serves_resized_jpeg(env_photo):
 
 
 def test_thumb_video_without_frame_is_404_and_never_downloads(env):
-    """The freeze-prevention guarantee: a video card must NOT trigger a full
-    download. No frame -> 404, the card keeps its icon."""
+    """Freeze-prevention guarantee, UPDATED for 3.16.4 (owner: «всё ещё не
+    вижу в посте просмотр кадра»): the RESPONSE must stay an instant 404
+    with an icon and never carry media bytes. The frame generation is now
+    SCHEDULED in the background (browsing the list fills frames in) — that
+    one download happens off the request path and is cached; it no longer
+    contradicts the guarantee above, it replaces the old "no frame, ever".
+    """
     p = _seed(env["posts"])  # kind="video", no frame set
     r = env["client"].get(f"/api/posts/{p.id}/thumb?pos=1", headers=H())
     assert r.status_code == 404
-    assert env["tg"].downloads == 0
+    assert not r.content or b"\xff\xd8" not in r.content[:4]  # no JPEG bytes
+    # A second hit must not 500 either (schedule is idempotent via
+    # _frame_tasks; the background task either ran or not — no assertion
+    # on its race-prone side effects).
+    r2 = env["client"].get(f"/api/posts/{p.id}/thumb?pos=1", headers=H())
+    assert r2.status_code == 404
 
 
 def test_thumb_video_with_frame_serves_frame(env, tmp_path):

@@ -2491,11 +2491,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                             "failed post=%s: %s", post_id, exc)
                                 src_msg = None
                             media_src = getattr(src_msg, "media", None)
-                            if media_src is None:
-                                out["publish_note"] = (
-                                    "исходное видео недоступно в Telegram — "
-                                    "опубликованный пост не обновлён")
-                            else:
+                            # 3.16.4: the in-place edit below needs ONLY the
+                            # delivered album messages + the local frame file,
+                            # NOT the source video — so the old hard gate on
+                            # media_src moved AFTER the edit attempt (a
+                            # transient source-fetch failure must not block an
+                            # otherwise possible in-place update).
+                            if True:  # kept for a small, reviewable diff
                                 from app.core.processor import _sent_msg_ids
                                 from app.core.rich_text import to_html as _rt
                                 # 3.15.7: re-publish with the CURRENT caption,
@@ -2507,14 +2509,6 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                 p_now = post_store.get(post_id) or p
                                 cap = _delivered_caption_text(
                                     p_now, database, source_cache, rule_resolver)
-                                new_msgs = await cl.send_file(
-                                    dest, [str(res.path), media_src],
-                                    caption=_rt(cap) if cap else cap,
-                                    parse_mode="HTML" if cap else None)
-                                new_ids = _sent_msg_ids(new_msgs)
-                                # Delete the old published message(s), best
-                                # effort — a leftover old copy is cosmetic and
-                                # reported, never fatal.
                                 import json as _json_old
                                 try:
                                     old_ids = _json_old.loads(
@@ -2523,6 +2517,73 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                         old_ids = [pub["delivered_msg_id"]]
                                 except (ValueError, TypeError):
                                     old_ids = [pub["delivered_msg_id"]]
+                                # 3.16.4 (owner: «в тг есть возможность менять
+                                # медиа без удаления сообщения» — ПРОВЕРЕНО на
+                                # проде, Saved Messages: messages.editMessage C new file
+                                # новым файлом keeps the SAME message id).
+                                # The album's IMAGE message is edited IN
+                                # PLACE: no delete, no re-send, the channel
+                                # link and the message id stay stable. The
+                                # video message in the album is untouched.
+                                # Delete+send remains ONLY as the fallback
+                                # when Telegram refuses (no image message,
+                                # permission error, ...).
+                                from telethon.errors import MessageNotModifiedError as _MNME
+                                edited = False
+                                edit_err = None
+                                try:
+                                    olds = await cl.get_messages(
+                                        dest, ids=[int(o) for o in old_ids])
+                                except Exception as exc:
+                                    olds = None
+                                    edit_err = str(exc)[:100]
+                                olist = []
+                                if isinstance(olds, (list, tuple)):
+                                    olist = [m for m in olds if m is not None]
+                                elif olds is not None:
+                                    olist = [olds]
+                                for om in olist:
+                                    if getattr(om, "photo", None) is None:
+                                        continue
+                                    try:
+                                        await om.edit(
+                                            file=str(res.path),
+                                            caption=_rt(cap) if cap else cap,
+                                            parse_mode="HTML" if cap else None)
+                                        edited = True
+                                    except _MNME:
+                                        edited = True  # content identical
+                                    except Exception as ee:
+                                        edit_err = str(ee)[:100]
+                                    break
+                                if edited:
+                                    out["published_updated"] = True
+                                    out["publish_note"] = None
+                                    log.info("frame re-publish post=%s via "
+                                             "EDIT-IN-PLACE (no delete/"
+                                             "re-send)", post_id)
+                                    if out.get("published_updated"):
+                                        return out
+                                if not edited and media_src is None:
+                                    out["publish_note"] = (
+                                        "исходное видео недоступно в Telegram "
+                                        "— опубликованный пост не обновлён")
+                                    return out
+                                new_msgs = await cl.send_file(
+                                    dest, [str(res.path), media_src],
+                                    caption=_rt(cap) if cap else cap,
+                                    parse_mode="HTML" if cap else None)
+                                new_ids = _sent_msg_ids(new_msgs)
+                                # Fallback path (Telegram refused the edit,
+                                # e.g. no image message in the album):
+                                # delete the old published message(s), best
+                                # effort — a leftover old copy is cosmetic and
+                                # reported, never fatal. old_ids was computed
+                                # above, before the edit attempt.
+                                if edit_err:
+                                    out["publish_note"] = (
+                                        "правка медиа отклонена Telegram ("
+                                        f"{edit_err}) — копия переслана")
                                 deleted = 0
                                 for oid in old_ids:
                                     try:
@@ -2953,6 +3014,17 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=404, detail="no frame available")
             mtype = item.get("media_type") or ""
             if not mtype.startswith("photo"):
+                # 3.16.4 (owner: «всё ещё не вижу в посте просмотр кадра»):
+                # a frameless video card used to stay an icon FOREVER —
+                # auto-generation was scheduled ONLY by /media access, while
+                # the card list fetches /thumb. Schedule it HERE too
+                # (best effort, idempotent) so simply browsing posts fills
+                # the frames in; the frontend retries the 404 once.
+                if mtype.startswith("video"):
+                    try:
+                        _schedule_frame_generation(post_id)
+                    except Exception:
+                        pass
                 # Videos without a frame, documents, animations: icon in the
                 # card, never a full download for a thumbnail.
                 raise HTTPException(status_code=404, detail="no thumbnail for this item")
