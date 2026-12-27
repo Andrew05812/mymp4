@@ -45,6 +45,9 @@ def test_extract_pool_moments_and_sidecar(tmp_path, monkeypatch):
     from app.core import frames
 
     monkeypatch.setattr(frames, "probe_duration", lambda p: 100.0)
+    # CI runners have no ffmpeg binary; extract_frame is stubbed below, so
+    # only the presence check needs neutralising.
+    monkeypatch.setattr(frames, "find_ffmpeg", lambda *a, **k: "ffmpeg")
     calls = []
 
     def fake_extract(video_path, *, out_dir, post_id, at_seconds,
