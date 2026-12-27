@@ -88,6 +88,13 @@ def channel_link(username: str | None, chat_id: int | None = None) -> TgLink:
         internal = str(-chat_id)
         if internal.startswith("100") and len(internal) >= 12:
             internal = internal[3:]
+        # 3.15.10: real chat ids are >= 8 digits after the -100 strip;
+        # tiny ids (-1, -123) are test artifacts and stay link-less.
+        # LEGACY basic groups (short negative ids like -5368194084) use
+        # the bare number as the internal id — members get t.me/c/<id>
+        # too (3.15.9 only covered -100...; prod holds 4 such sources
+        # and their rows were STILL dead clicks).
+        if len(internal) >= 8 and internal.isdigit():
             return TgLink(url=f"https://t.me/c/{internal}",
                           reason="channel link; opens for members",
                           origin_chat=chat_id)

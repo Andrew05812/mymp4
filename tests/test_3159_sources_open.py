@@ -33,8 +33,20 @@ def test_channel_link_private_supergroup_opens_for_members():
 def test_channel_link_no_handle_no_link():
     assert channel_link(None, -1).url is None
     assert channel_link(None, None).url is None
-    # legacy basic groups (short ids) never take the t.me/c/ form
-    assert channel_link(None, -1234567890).url is None
+    assert channel_link(None, "").url is None
+    # degenerate/short test ids never produce a link
+    assert channel_link(None, -123).url is None
+
+
+def test_channel_link_legacy_basic_group_opens_for_members():
+    # 3.15.10 (owner: «именно в этой вкладке» — приватные остались):
+    # prod holds 4 LEGACY basic groups with short negative ids
+    # (-5368194084 …). Telegram's own copy-link for private chats is
+    # t.me/c/<internal id>; for basic groups the internal id is the bare
+    # number (no -100 prefix to strip), so members get a link too.
+    lk = channel_link(None, -5368194084)
+    assert lk.url == "https://t.me/c/5368194084"
+    assert "members" in (lk.reason or "")
 
 
 # ------------------------------------------------------------ API state test
