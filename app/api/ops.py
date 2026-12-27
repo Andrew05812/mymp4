@@ -2328,52 +2328,99 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     # A download is a read-only, idempotent operation -> one
                     # retry on DownloadFailed (never on SourceGone, which is
                     # permanent). Each attempt still leaves no .part behind.
-                    vpath = None
-                    for _attempt in (1, 2):
-                        try:
-                            vpath = await media_cache.get_or_download(
-                                _client, item["file_id"], cache_dir,
-                                key=f"{post_id}-1", media_type=item["media_type"],
-                                origin_chat=p.origin_chat,
-                                origin_msg_id=(item.get("origin_msg_id")
-                                               or p.origin_msg_id))
-                            break
-                        except media_cache.SourceGone:
+                    # 3.16.2 (owner: «как при перемотке — грузить только
+                    # нужный кусок»): upload.getFile(offset, limit) IS a real
+                    # MTProto range fetch (the official player seeks this
+                    # way; prod-verified: ffmpeg extracts a frame from a
+                    # prefix alone). A NEW frame at moment T needs only the
+                    # file bytes from 0 up to ~T/duration — 5-25x fewer
+                    # bytes than the whole file on large videos.
+                    try:
+                        _doc = (getattr(_m, "video", None)
+                                or getattr(_m, "document", None))
+                        if _doc is not None:
+                            _dur = None
+                            for _a in (getattr(_doc, "attributes", None) or []):
+                                _d = getattr(_a, "duration", None)
+                                if _d:
+                                    _dur = _d
+                            _plan = frames.prefix_plan(
+                                int(getattr(_doc, "size", 0) or 0),
+                                _dur, at_seconds)
+                            if _plan is not None:
+                                _want, _at = _plan
+                                _pbytes = await media_cache.fetch_prefix(
+                                    _client, _doc, _want)
+                                if _pbytes and len(_pbytes) >= (1 << 19):
+                                    _pcache = (Path(frame_dir).parent
+                                               / "media-cache")
+                                    _pcache.mkdir(parents=True, exist_ok=True)
+                                    _pv = _pcache / f"{post_id}-prefix.mp4"
+                                    _pv.write_bytes(_pbytes)
+                                    try:
+                                        res = await asyncio.to_thread(
+                                            frames.extract_frame, str(_pv),
+                                            out_dir=str(frame_dir),
+                                            post_id=p.id, at_seconds=_at)
+                                        log.info("frame regen post=%s via "
+                                                 "PREFIX %d bytes at %.1fs "
+                                                 "(no full download)",
+                                                 post_id, len(_pbytes), _at)
+                                    finally:
+                                        try:
+                                            _pv.unlink()
+                                        except OSError:
+                                            pass
+                    except Exception as e:
+                        log.warning("prefix regen post=%s: %s: %s",
+                                    post_id, type(e).__name__, e)
+                    if res is None:
+                        vpath = None
+                        for _attempt in (1, 2):
+                            try:
+                                vpath = await media_cache.get_or_download(
+                                    _client, item["file_id"], cache_dir,
+                                    key=f"{post_id}-1", media_type=item["media_type"],
+                                    origin_chat=p.origin_chat,
+                                    origin_msg_id=(item.get("origin_msg_id")
+                                                   or p.origin_msg_id))
+                                break
+                            except media_cache.SourceGone:
+                                raise frames.FrameError(
+                                    "source video was deleted in Telegram") from None
+                            except media_cache.DownloadFailed as e:
+                                if _attempt == 1:
+                                    log.warning("frame regen download attempt 1 "
+                                                "failed post=%s: %s — retrying",
+                                                post_id, e)
+                                    await asyncio.sleep(2)
+                                    continue
+                                raise frames.FrameError(
+                                    f"video download failed: {e}") from None
+                        if vpath is None:
                             raise frames.FrameError(
-                                "source video was deleted in Telegram") from None
-                        except media_cache.DownloadFailed as e:
-                            if _attempt == 1:
-                                log.warning("frame regen download attempt 1 "
-                                            "failed post=%s: %s — retrying",
+                                "video file not available in this context")
+                        # avoid re-picking nearly the same moment as the last
+                        # regeneration in this process (owner: «будто бы такой
+                        # же») — the previous at_seconds is remembered.
+                        _avoid = (_regen_state.get(post_id) or {}).get("at_seconds")                         if at_seconds is None else None
+                        res = await asyncio.to_thread(frames.regenerate_frame,
+                                                      str(vpath),
+                                                      out_dir=str(frame_dir),
+                                                      post_id=p.id,
+                                                      at_seconds=at_seconds,
+                                                      avoid_seconds=_avoid)
+                        # 3.16.0: the video is here anyway — build the pool so
+                        # the NEXT regeneration of this post is offline-instant
+                        # (posts captured before 3.16.0 have no pool yet).
+                        if at_seconds is None and frame_dir is not None:
+                            try:
+                                await asyncio.to_thread(
+                                    frames.extract_pool, str(vpath),
+                                    out_dir=str(frame_dir), post_id=post_id)
+                            except Exception as e:
+                                log.warning("frame pool (regen) post=%s: %s",
                                             post_id, e)
-                                await asyncio.sleep(2)
-                                continue
-                            raise frames.FrameError(
-                                f"video download failed: {e}") from None
-                    if vpath is None:
-                        raise frames.FrameError(
-                            "video file not available in this context")
-                    # avoid re-picking nearly the same moment as the last
-                    # regeneration in this process (owner: «будто бы такой
-                    # же») — the previous at_seconds is remembered.
-                    _avoid = (_regen_state.get(post_id) or {}).get("at_seconds")                         if at_seconds is None else None
-                    res = await asyncio.to_thread(frames.regenerate_frame,
-                                                  str(vpath),
-                                                  out_dir=str(frame_dir),
-                                                  post_id=p.id,
-                                                  at_seconds=at_seconds,
-                                                  avoid_seconds=_avoid)
-                    # 3.16.0: the video is here anyway — build the pool so
-                    # the NEXT regeneration of this post is offline-instant
-                    # (posts captured before 3.16.0 have no pool yet).
-                    if at_seconds is None and frame_dir is not None:
-                        try:
-                            await asyncio.to_thread(
-                                frames.extract_pool, str(vpath),
-                                out_dir=str(frame_dir), post_id=post_id)
-                        except Exception as e:
-                            log.warning("frame pool (regen) post=%s: %s",
-                                        post_id, e)
                 post_store.set_frame(post_id, str(res.path), source="manual")
                 out = {"ok": True, "frame": str(res.path),
                        "at_seconds": res.at_seconds}

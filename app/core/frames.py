@@ -248,3 +248,48 @@ def load_pool(frame_dir, post_id: int) -> list[dict]:
     except (OSError, ValueError, AttributeError):
         return []
 
+
+# 3.16.2: PARTIAL fetch planning (owner: «как при перемотке — грузить только
+# нужный кусок»). upload.getFile(offset, limit) IS a real MTProto range fetch
+# — the official player seeks exactly that way (prod-verified 27.12: ffmpeg
+# extracts a frame from a prefix alone). A NEW frame at moment T only needs
+# the file bytes from 0 up to ~T/duration of the file.
+PREFIX_CAP_BYTES = 12 * 1024 * 1024  # auto-moment prefix cap
+_PREFIX_MIN_BYTES = 1 << 20          # below this a whole file is cheap
+_PREFIX_MIN_FILE_BYTES = 16 * 1024 * 1024  # below this: full download wins
+
+
+def prefix_plan(size, duration, at_seconds=None, *,
+                cap: int = PREFIX_CAP_BYTES):
+    """Decide whether a partial (prefix) fetch beats a whole download.
+
+    Returns ``(want_bytes, at_seconds)`` or ``None`` when a prefix cannot
+    help (unknown/zero duration, tiny files, moments too deep into the
+    clip, or the prefix would cover ≥90% of the file anyway)."""
+    try:
+        size = int(size)
+    except (TypeError, ValueError):
+        return None
+    if size <= _PREFIX_MIN_BYTES:
+        return None
+    if size < _PREFIX_MIN_FILE_BYTES:
+        return None  # small files: the whole download is cheaper AND feeds
+        # the pool build — a 2 MB prefix would save nothing meaningful
+    try:
+        duration = float(duration)
+    except (TypeError, ValueError):
+        return None
+    if duration <= 0:
+        return None
+    if at_seconds is None:
+        import random as _rnd
+        covered = min(cap / size, 0.35)
+        at = round(duration * covered * _rnd.uniform(0.3, 0.9), 1)
+    else:
+        at = max(0.5, min(float(at_seconds), duration - 0.5))
+        covered = min((at / duration) * 1.15 + 0.02, 1.0)
+    want = min(int(size * covered) + (1 << 20), size)
+    if want >= size * 0.9 or want < _PREFIX_MIN_BYTES:
+        return None
+    return want, at
+

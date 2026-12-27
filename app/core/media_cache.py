@@ -258,6 +258,61 @@ async def try_preview_thumb(client, message, dest_path) -> bool:
         return False
 
 
+async def fetch_prefix(client, document, length: int, *,
+                       chunk: int = 1024 * 1024, workers: int = 6):
+    """3.16.2: PARTIAL fetch of a file's beginning — the MTProto range
+    request the official player uses for seeking
+    (``upload.getFile(location, offset, limit)``). Returns the assembled
+    prefix bytes, or ``None`` on ANY failure (caller falls back to the
+    whole-file download). Parallel chunk waves keep the MTProxy pipe busy.
+
+    Never raises. Offset/limit granularity: offsets must be divisible by
+    1KB (chunk default 1MB satisfies that); a short chunk = EOF."""
+    try:
+        from telethon import errors as terr
+        from telethon.tl.functions.upload import GetFileRequest
+        from telethon.tl.types import InputDocumentFileLocation
+        loc = InputDocumentFileLocation(
+            id=document.id, access_hash=document.access_hash,
+            file_reference=document.file_reference, thumb_size="")
+        sender0 = getattr(client, "_sender", None)
+        state = {"sender": sender0 if sender0 is not None else client}
+
+        async def grab(off):
+            req = GetFileRequest(loc, off, chunk)
+            try:
+                res = await client._call(state["sender"], req)
+            except terr.FileMigrateError as e:
+                state["sender"] = await client._borrow_exported_sender(e.new_dc)
+                res = await client._call(state["sender"], req)
+            return off, (res.bytes if hasattr(res, "bytes") else bytes(res))
+
+        offs = list(range(0, max(chunk, int(length)), chunk))
+        done: dict = {}
+        i = 0
+        eof = False
+        while i < len(offs) and not eof:
+            results = await asyncio.gather(
+                *(grab(o) for o in offs[i:i + workers]),
+                return_exceptions=True)
+            for res in results:
+                if isinstance(res, Exception):
+                    raise res  # caller degrades to the full download
+                off, b = res
+                done[off] = b
+                if len(b) < chunk:
+                    eof = True
+            i += workers
+        out = b"".join(done[o] for o in sorted(done))
+        if not out:
+            return None
+        log.info("fetch_prefix: %d bytes (%d chunks)", len(out), len(done))
+        return out[:max(0, min(int(length), len(out)))]
+    except Exception as e:
+        log.warning("fetch_prefix failed: %s: %s", type(e).__name__, e)
+        return None
+
+
 def max_bytes() -> int:
     """Cap for a single cache directory (env ``MEDIA_CACHE_MAX_MB``)."""
     raw = os.environ.get("MEDIA_CACHE_MAX_MB", "")
