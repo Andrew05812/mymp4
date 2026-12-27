@@ -66,3 +66,29 @@ test("forwards request body for writes", async () => {
 test("requires TARGET", async () => {
   await assert.rejects(() => worker.fetch(new Request("https://evt"), {}));
 });
+
+test("returns an honest 504 when the origin black-holes the request", async () => {
+  globalThis.fetch = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      const sig = init && init.signal;
+      if (sig) {
+        sig.addEventListener("abort", () => {
+          const e = new Error("aborted");
+          e.name = "AbortError";
+          reject(e);
+        });
+      }
+    });
+  const res = await worker.fetch(
+    new Request("https://proxy.example/healthz"),
+    { ...ENV, UPSTREAM_TIMEOUT_MS: "50" });
+  assert.equal(res.status, 504);
+  assert.match(await res.text(), /origin timeout/);
+});
+
+test("returns 502 when the origin refuses the connection", async () => {
+  globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
+  const res = await worker.fetch(
+    new Request("https://proxy.example/healthz"), ENV);
+  assert.equal(res.status, 502);
+});
