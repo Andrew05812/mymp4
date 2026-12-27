@@ -102,10 +102,13 @@ def pick_sample_time(duration: float, *, rng: random.Random | None = None) -> fl
 def extract_frame(video_path: str, *, out_dir: str | Path, post_id: int,
                   at_seconds: float, fmt: str = "jpg",
                   ffmpeg: str | None = None,
-                  rng: random.Random | None = None) -> FrameResult:
+                  rng: random.Random | None = None,
+                  final_name: str | None = None) -> FrameResult:
     """Extract one frame at `at_seconds` and return the result.
 
     Writes to a temp file first; the final file is created only on success.
+    3.16.0: `final_name` overrides the stable per-post name (used by the
+    frame POOL: distinct slot files frame-<id>-p<k>.jpg).
     Raises FrameError on any failure (tool missing, corrupt file, bad seek).
     """
     ff = ffmpeg or find_ffmpeg()
@@ -114,7 +117,7 @@ def extract_frame(video_path: str, *, out_dir: str | Path, post_id: int,
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     final = out_dir / f"frame-{post_id}-{at_seconds:.2f}.{fmt}"
-    final = final.with_name(f"frame-{post_id}.{fmt}")  # stable name per post
+    final = final.with_name(final_name or f"frame-{post_id}.{fmt}")  # stable name per post
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=f".{fmt}", dir=str(out_dir))
     os.close(tmp_fd)
     try:
@@ -187,3 +190,61 @@ def regenerate_frame(video_path: str, *, out_dir: str | Path, post_id: int,
                 tries += 1
     return extract_frame(video_path, out_dir=out_dir, post_id=post_id,
                          at_seconds=at, ffmpeg=ff, rng=rng)
+
+
+# ---------------------------------------------------------------------------
+# 3.16.0 frame POOL (owner: «перегенерация и сама генерация кадров должна
+# быть мгновенной», «не засорять сервер постоянной загрузкой всех видео»).
+# MTProto has no byte-range fetch, so a NEW video still needs one full
+# download — but that download happens at intake anyway. Extract a small
+# POOL of moments from that ONE file; manual regeneration then SWITCHES
+# between ready moments with ZERO network I/O.
+# ---------------------------------------------------------------------------
+
+import json  # noqa: E402  (pool sidecar)
+
+POOL_MOMENTS = (0.2, 0.5, 0.8)
+
+
+def pool_path(frame_dir, post_id: int) -> Path:
+    return Path(frame_dir) / f"frame-{post_id}.pool.json"
+
+
+def extract_pool(video_path: str, *, out_dir: str | Path,
+                 post_id: int, ffmpeg: str | None = None,
+                 moments: tuple = POOL_MOMENTS) -> list[FrameResult]:
+    """Extract `moments` evenly-spread frames into distinct slot files and
+    write the sidecar. Best-effort by contract: the caller wraps it in
+    try/except (a failed pool must never break the normal frame flow)."""
+    ff = ffmpeg or find_ffmpeg()
+    if not ff:
+        raise FrameError("ffmpeg not found on PATH")
+    duration = probe_duration(video_path)
+    if duration < _MIN_DURATION_FOR_FRAME:
+        raise FrameError("clip too short for a reliable frame pool")
+    out_dir = Path(out_dir)
+    results: list[FrameResult] = []
+    for k, frac in enumerate(moments):
+        at = round(min(max(duration * frac, 0.1),
+                       max(duration * SAMPLE_HI, 0.1)), 3)
+        results.append(extract_frame(
+            video_path, out_dir=out_dir, post_id=post_id, at_seconds=at,
+            ffmpeg=ff, final_name=f"frame-{post_id}-p{k}.jpg"))
+    pool_path(out_dir, post_id).write_text(
+        json.dumps({"moments": [{"path": r.path, "at_seconds": r.at_seconds}
+                                for r in results]}, ensure_ascii=False),
+        encoding="utf-8")
+    return results
+
+
+def load_pool(frame_dir, post_id: int) -> list[dict]:
+    """The pool moments (possibly empty). Never raises: a corrupt/missing
+    sidecar simply means 'no pool' and the caller falls back to download."""
+    try:
+        blob = json.loads(pool_path(frame_dir, post_id).read_text(
+            encoding="utf-8"))
+        moments = blob.get("moments") if isinstance(blob, dict) else None
+        return moments if isinstance(moments, list) else []
+    except (OSError, ValueError, AttributeError):
+        return []
+

@@ -332,6 +332,17 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 post_store.set_frame(post_id, str(res.path), source="auto")
                 log.info("frame generated for post %s at %.1fs",
                          post_id, res.at_seconds)
+                # 3.16.0: the video file is right here — extract the frame
+                # POOL from this ONE download (best effort) so every later
+                # «Новый кадр» is an offline switch, never another MTProxy
+                # download (owner: «не засорять сервер постоянной загрузкой
+                # всех видео» + «регенерация должна быть мгновенной»).
+                try:
+                    await asyncio.to_thread(
+                        frames.extract_pool, str(path),
+                        out_dir=str(frame_dir), post_id=post_id)
+                except Exception as e:
+                    log.warning("frame pool post=%s: %s", post_id, e)
             except Exception as e:
                 log.warning("frame generation failed post=%s: %s", post_id, e)
 
@@ -2233,7 +2244,35 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 # fixed) message-based cache and the frame is extracted with
                 # ffmpeg at a sampled timestamp.
                 gen = globals().get("_frame_gen_for_test")
-                if gen is not None:
+                res = None
+                # 3.16.0 (owner: «перегенерация … должна быть мгновенной»,
+                # «достаточно только одного кадра»): OFFLINE fast path —
+                # rotate through the frame pool extracted at intake (the
+                # video was downloaded ONCE for its first frame anyway).
+                # ZERO network I/O — no MTProxy download at all.
+                if gen is None and at_seconds is None and frame_dir is not None:
+                    import os as _os
+                    _moments = [m for m in frames.load_pool(frame_dir, p.id)
+                                if isinstance(m, dict) and m.get("path")
+                                and _os.path.exists(str(m.get("path")))]
+                    if _moments:
+                        # rotate by moment order (p0 -> p1 -> p2 -> p0),
+                        # never ping-pong back to the same one
+                        _ordered = sorted(
+                            _moments,
+                            key=lambda m: float(m.get("at_seconds") or 0))
+                        _cur = next(
+                            (i for i, m in enumerate(_ordered)
+                             if str(m["path"]) == str(p.frame_path)), -1)
+                        _pick = _ordered[(_cur + 1) % len(_ordered)]
+                        res = frames.FrameResult(
+                            path=str(_pick["path"]), width=0, height=0,
+                            at_seconds=float(_pick.get("at_seconds") or 0.0))
+                        log.info("frame regen fast path post=%s at=%.2fs "
+                                 "(pool, no download)", post_id, res.at_seconds)
+                if res is not None:
+                    pass
+                elif gen is not None:
                     res = gen(str(p.origin_msg_id), p.id, frame_dir or "./data/frames")
                 else:
                     if tg_client is None or frame_dir is None:
