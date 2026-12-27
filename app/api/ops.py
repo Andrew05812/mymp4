@@ -2337,6 +2337,17 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                                   post_id=p.id,
                                                   at_seconds=at_seconds,
                                                   avoid_seconds=_avoid)
+                    # 3.16.0: the video is here anyway — build the pool so
+                    # the NEXT regeneration of this post is offline-instant
+                    # (posts captured before 3.16.0 have no pool yet).
+                    if at_seconds is None and frame_dir is not None:
+                        try:
+                            await asyncio.to_thread(
+                                frames.extract_pool, str(vpath),
+                                out_dir=str(frame_dir), post_id=post_id)
+                        except Exception as e:
+                            log.warning("frame pool (regen) post=%s: %s",
+                                        post_id, e)
                 post_store.set_frame(post_id, str(res.path), source="manual")
                 out = {"ok": True, "frame": str(res.path),
                        "at_seconds": res.at_seconds}
