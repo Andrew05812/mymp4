@@ -578,3 +578,15 @@ test('3.15.9 every source name opens (private via t.me/c/)', async () => {
   assert.doesNotMatch(src, /прямой ссылки на сам канал Telegram не даёт/,
     'the «no link for private» stance is gone');
 });
+
+test('3.15.11 the sources tab always shows the build number', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('index.html', 'utf8');
+  // owner support loop: «какая версия у клиента» must be answerable at a
+  // glance — the stale-client theory could not be proven or refuted before
+  assert.match(src, /const TGV_BUILD = '3\.15\.11'/, 'build constant exists');
+  assert.match(src, /textContent = rc \+ ' · v' \+ TGV_BUILD/,
+    'rowcount carries the build marker');
+  assert.equal((src.match(/\?v=3\.15\.11/g) || []).length, 4,
+    'all four static refs bumped in lockstep');
+});

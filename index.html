@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-title" content="mymp4">
 <title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=3.15.9"></script>
+<script src="/static/ui-logic.js?v=3.15.11"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.15.9">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.15.11">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -702,6 +702,9 @@ function renderStats() {
 }
 
 const PREF_KEY = 'tgv3.4.prefs';
+// 3.15.11: single source of truth for the visible build marker. Keep in
+// sync with the ?v= cache-buster of every static asset.
+const TGV_BUILD = '3.15.11';
 
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; }
@@ -831,8 +834,7 @@ async function loadAvatar(src) {
 }
 
 function renderSources() {
-  const f = readFilters();
-  const mode = state.mode === 'archive' ? 'archive' : 'active';
+  const f = readFilters();  const mode = state.mode === 'archive' ? 'archive' : 'active';
   const list = filterAndSortInMode(S.sources, f, S.categories, mode);
   const totalInMode = splitByMode(S.sources, mode).length;
   const el = document.getElementById('sourcesList');
@@ -841,7 +843,10 @@ function renderSources() {
     ? 'В архиве: ' + totalInMode
     : 'Показано ' + list.length + ' из ' + totalInMode;
   if (mode !== 'archive' && archivedTotal) rc += ' · в архиве ' + archivedTotal;
-  document.getElementById('rowcount').textContent = rc;
+  // 3.15.11 (owner repeatedly hit the stale-client/sources-tab loop): the
+  // build number is ALWAYS visible on the sources tab so «какая версия у
+  // клиента» is answerable in one glance.
+  document.getElementById('rowcount').textContent = rc + ' · v' + TGV_BUILD;
   el.innerHTML = '';
   if (!list.length) {
     const filtered = !!(f.query || f.type !== 'all' || f.assigned !== 'all'
@@ -1546,7 +1551,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.15.9"></script>
+<script src="/static/ui-ops.js?v=3.15.11"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1594,6 +1599,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.15.9"></script>
+<script src="/static/ui-posts.js?v=3.15.11"></script>
 </body>
 </html>
