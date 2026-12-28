@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-title" content="mymp4">
 <title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=3.19.0"></script>
+<script src="/static/ui-logic.js?v=3.20.0"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.19.0">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.20.0">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -704,7 +704,7 @@ function renderStats() {
 const PREF_KEY = 'tgv3.4.prefs';
 // 3.15.11: single source of truth for the visible build marker. Keep in
 // sync with the ?v= cache-buster of every static asset.
-const TGV_BUILD = '3.19.0';
+const TGV_BUILD = '3.20.0';
 
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; }
@@ -907,15 +907,12 @@ function renderSources() {
     // honestly instead of implying the channel is unreachable. Public
     // sources already open via the name link above (t.me/<username>).
     const privBadge = !s.username
-      ? '<span class="badge priv" title="Приватный канал: название открывает канал, если вы в нём участник. Точечные ссылки на посты — ↗ в «Постах» и «Очереди».">🔒 приватный</span>' : '';
-    // 3.18.0 (owner, 8th filing): a channel whose owner FORBADE invite
-    // export can never open for a non-member — say so honestly and offer a
-    // re-check instead of a dead link.
-    const blockedBadge = (s.open_link_kind === 'blocked')
-      ? '<span class="badge notlive" title="' + esc(s.open_block_reason || 'Ссылка недоступна') + '">⛔ ссылка закрыта</span>'
-        + ' <button type="button" class="ghost" data-retry-invite="' + s.id +
-        '" style="font-size:11px;padding:2px 8px" title="Повторно запросить у канала ссылку-приглашение">🔑 проверить</button>'
-      : '';
+      ? '<span class="badge priv" title="Приватный канал: нажмите на название — его посты откроются прямо в приложении. Точечные ссылки на посты — ↗ в «Постах» и «Очереди».">🔒 приватный</span>' : '';
+    // 3.20.0 (owner: «убери эту мешающую надпись, всё должно быть
+    // кликабельно»): the blocked-invite badge is GONE — a private
+    // source is always clickable and opens its captured posts in-app. The
+    // honest blocked state stays in the /api/state payload (open_link_kind)
+    // for diagnostics, it is simply no longer shouted at the owner.
     d.innerHTML =
       '<button type="button" class="check' + (checked ? ' on' : '') + '" ' +
         'data-sel="' + s.id + '" aria-pressed="' + (checked ? 'true' : 'false') + '" ' +
@@ -925,7 +922,7 @@ function renderSources() {
       '<div class="avatar" data-av="' + s.id + '"><span class="av-initial">' + esc((titleText || '?')[0].toUpperCase()) + '</span><img alt="" class="av-img" hidden></div>' +
       '<div class="body"' + openAttr + '>' +
         '<div class="' + nameClass + '"' + openAttr + '>' + esc(titleText) + openAff + '</div>' +
-        '<div class="badges">' + kindBadge(s.kind) + privBadge + blockedBadge +
+        '<div class="badges">' + kindBadge(s.kind) + privBadge +
           (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') +
           accBadge + readersBadge + notliveBadge +
           (S.paused && S.paused[s.id] ? '<span class="badge pause" data-paused="' + s.id + '" title="Пауза: ' + esc(pauseLabel(S.paused[s.id])) + '">⏸ ' + esc(pauseLabel(S.paused[s.id])) + '</span>' : '') + '</div>' +
@@ -1445,17 +1442,6 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
   }
   const arch = ev.target.closest('[data-arch]');
   if (arch) { archiveSources([+arch.dataset.arch], true); return; }
-  // 3.18.0: re-probe a private source's invite link on owner demand.
-  const retryInv = ev.target.closest('[data-retry-invite]');
-  if (retryInv) {
-    const rid = +retryInv.dataset.retryInvite;
-    try { toast('Запрашиваю ссылку-приглашение канала…'); } catch (e) { /* noop */ }
-    api('/api/sources/' + rid + '/retry-invite', 'POST', {}).then(function () {
-      toast('Проверка запущена — если канал разрешает экспорт, ссылка появится после обновления');
-      setTimeout(function () { try { load(); } catch (e) {} }, 8000);
-    }).catch(function (e) { toast(e.message || 'Не удалось запустить проверку', 'error'); });
-    return;
-  }
   const rest = ev.target.closest('[data-restore]');
   if (rest) { archiveSources([+rest.dataset.restore], false); return; }
   const sel = ev.target.closest('[data-sel]');
@@ -1621,7 +1607,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.19.0"></script>
+<script src="/static/ui-ops.js?v=3.20.0"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1669,6 +1655,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.19.0"></script>
+<script src="/static/ui-posts.js?v=3.20.0"></script>
 </body>
 </html>

@@ -235,7 +235,7 @@ test('3.17.0 local ASR describe action exists and polls honestly', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync('static/ui-posts.js', 'utf8');
   assert.match(src, /data-act="describe"/, 'menu has the describe button');
-  assert.match(src, /Описание \(нейросеть\)/, 'button is labelled');
+  assert.match(src, /Описание видео \(нейросеть\)/, 'button is labelled');
   assert.match(src, /function tgvDescribe/, 'describe handler exists');
   assert.match(src, /describe-status/, 'status is polled, never faked');
   assert.match(src, /Речь не распознана/, 'empty transcript is honest');
@@ -247,7 +247,7 @@ test('3.18.0 frame gallery list/select/delete actions exist', async () => {
   assert.match(src, /data-act="frames"/, 'menu has the gallery button');
   assert.match(src, /function tgvFrames/, 'gallery handler exists');
   assert.match(src, /\/frames\/select/, 'select calls the API');
-  assert.match(src, /Удалить этот кадр/, 'delete confirms honestly');
+  assert.match(src, /Удалить этот вариант кадра/, 'delete confirms honestly');
 });
 
 test('3.19.0 preview exposes gallery + description + ASR actions', async () => {
@@ -256,4 +256,22 @@ test('3.19.0 preview exposes gallery + description + ASR actions', async () => {
   assert.match(src, /data-act="gallery"/, 'preview has the gallery button');
   assert.match(src, /data-act="asr"/, 'preview has the describe button');
   assert.match(src, /descBlock/, 'generated description is visible');
+});
+
+test('3.20.0 gallery thumbnails load authenticated; description is a friendly panel', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  // the bare <img src=/api/frames/...> 401'd (no X-Init-Data on <img>): the
+  // owner saw «кадры не отображаются». Thumbnails now go through the authed
+  // blob fetch, same as the post thumbs.
+  assert.match(src, /function _frameThumb/, 'authenticated frame fetch exists');
+  assert.match(src, /data-fimg/, 'thumbnails render through the fetch');
+  assert.doesNotMatch(src, /<img src="\/api\/frames/, 'no bare frame <img> left');
+  // tap-a-cell selection + per-cell delete
+  assert.match(src, /data-fcell/, 'cells select on tap');
+  assert.match(src, /✓ текущий/, 'the current frame is marked');
+  // the description panel replaces the cryptic toast
+  assert.match(src, /function _showDescriptionPanel/, 'description panel exists');
+  assert.match(src, /Повторить/, 'panel offers a retry');
+  assert.match(src, /_previewDescBlock/, 'one desc block builder for paint AND refine');
 });

@@ -717,7 +717,7 @@
       (p && p.kind === 'video'
         ? '  <button type="button" class="btn" data-act="frame" style="width:100%;margin:3px 0" title="Сгенерировать новый случайный кадр для видео">Новый кадр</button>'
           + '  <button type="button" class="btn" data-act="frames" style="width:100%;margin:3px 0" title="Все уже сгенерированные кадры поста: выбрать, удалить">🖼 Кадры поста</button>'
-          + '  <button type="button" class="btn" data-act="describe" style="width:100%;margin:3px 0" title="Локальная нейросеть расшифрует речь в видео; описание встанет первым блоком над вашими ссылками">🎙 Описание (нейросеть)</button>'
+          + '  <button type="button" class="btn" data-act="describe" style="width:100%;margin:3px 0" title="Нейросеть расшифрует речь в видео и добавит текст первым блоком в описание поста. Работает локально, без интернета">🎙 Описание видео (нейросеть)</button>'
         : '') +
       '  <button type="button" class="btn" data-act="send" style="width:100%;margin:3px 0">Переслать</button>' +
       '  <button type="button" class="btn" data-act="open" style="width:100%;margin:3px 0">Открыть в Telegram</button>' +
@@ -798,6 +798,16 @@
       if (!cached) toast('Ошибка: ' + e.message, 'error');
     });
   }
+  // 3.20.0: the 🎙 description block is built in ONE place, so the full
+  // paint AND the in-place refine patch show the same thing (the refine
+  // path used to drop the description silently).
+  function _previewDescBlock(d) {
+    return d.description
+      ? '<div style="padding:6px 8px;margin:0 0 6px;border-left:3px solid #8b5cf6;' +
+        'background:rgba(139,92,246,.08);border-radius:6px;font-size:13px">' +
+        '<b style="color:#8b5cf6">🎙 Описание (озвучка видео):</b> ' + esc(d.description) + '</div>'
+      : '';
+  }
   function paintPreview(d, refine) {
       var sheet = byId('previewSheet');
       // 3.15.7 (browser E2E caught a race): the refine response for the sheet
@@ -809,7 +819,7 @@
           && sheet.getAttribute('data-painted') === String(d.id)) {
         state.previewPost = d;
         var capEl0 = sheet.querySelector('.pcaption');
-        if (capEl0) capEl0.innerHTML = _previewCaptionHtml(d);
+        if (capEl0) capEl0.innerHTML = _previewDescBlock(d) + _previewCaptionHtml(d);
         var rowEl0 = sheet.querySelector('.prow');
         if (rowEl0) rowEl0.innerHTML = _previewRowHtml(d);
         var h3 = sheet.querySelector('.theader h3');
@@ -869,11 +879,7 @@
       var cap = _previewCaptionHtml(d);
       // 3.19.0 (owner: «не вижу сгенерированных описаний»): the locally
       // generated ASR description is VISIBLE in the preview, first block.
-      var descBlock = d.description
-        ? '<div style="padding:6px 8px;margin:0 0 6px;border-left:3px solid #8b5cf6;' +
-          'background:rgba(139,92,246,.08);border-radius:6px;font-size:13px">' +
-          '🎙 ' + esc(d.description) + '</div>'
-        : '';
+      var descBlock = _previewDescBlock(d);
       var links = _previewLinksHtml(d);
       sheet.innerHTML =
         '<div class="theader"><h3>' + esc(ki.label) + ' · ' + esc(d.source && d.source.title || '') + '</h3><button type="button" class="x" data-close aria-label="Закрыть">✕</button></div>' +
@@ -888,8 +894,8 @@
         (d.kind === 'video'
           ? '  <input type="number" id="frameAtInput" min="0" step="1" placeholder="сек (пусто=рандом)" style="width:130px;font-size:12px" title="Точный момент кадра в секундах. Пусто — случайный.">'
             + '  <button type="button" class="btn plain" data-act="frame">Новый кадр</button>'
-            + '  <button type="button" class="btn plain" data-act="gallery" title="Все сгенерированные кадры поста: выбрать или удалить">🖼 Кадры</button>'
-            + '  <button type="button" class="btn plain" data-act="asr" title="Локальная нейросеть расшифрует речь; описание встанет первым блоком над вашими ссылками">🎙 Описание</button>' : '') +
+            + '  <button type="button" class="btn plain" data-act="gallery" title="Все сгенерированные кадры поста: нажмите на кадр, чтобы сделать его основным, ✕ удаляет вариант">🖼 Кадры</button>'
+            + '  <button type="button" class="btn plain" data-act="asr" title="' + (d.description ? 'Показать сохранённое описание видео' : 'Нейросеть расшифрует речь в видео и добавит текст первым блоком в описание поста. Работает локально, без интернета') + '">' + (d.description ? '🎙 Описание ✓' : '🎙 Создать описание') + '</button>' : '') +
         '  <button type="button" class="btn plain" data-act="back">К источнику</button>' +
         '</div>';
       sheet.setAttribute('data-painted', String(d.id));
@@ -1048,57 +1054,84 @@
   // кадров и удаления»): the POOL of frames extracted at intake IS the
   // gallery. Select switches the post's current frame; delete removes the
   // slot (the current one is protected server-side).
+  // 3.20.0 (owner: «кадры не отображаются, доработай»): two real fixes.
+  // 1) The thumbnails used a bare <img> pointing straight at /api/frames/…
+  //    — that route requires the X-Init-Data header, so EVERY picture was a
+  //    broken image.
+  //    Frames now load through the authenticated blob fetch (same as the
+  //    post thumbs). 2) The list became a visual 2-column grid: tap a cell
+  //    to select that frame, ✕ deletes a non-current slot, the current one
+  //    is clearly marked.
+  function _frameThumb(name, cb) {
+    _abortableFetch('/api/frames/' + encodeURIComponent(name), _LOAD_TIMEOUT_MS)
+      .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.blob(); })
+      .then(cb)
+      .catch(function () { cb(null); });
+  }
   function tgvFrames(postId) {
     api('/api/posts/' + postId + '/frames').then(function (d) {
       var old = document.getElementById('tgvFramesSheet');
       if (old) old.remove();
       var frames = (d && d.frames) || [];
-      var rows = frames.map(function (f) {
-        return '<div style="display:flex;align-items:center;gap:8px;margin:5px 0">' +
-          '<img src="/api/frames/' + encodeURIComponent(f.name) + '" alt="кадр" ' +
-            'style="width:96px;border-radius:8px;display:block" loading="lazy">' +
-          '<div style="flex:1;font-size:12px;opacity:.85">момент ' +
-            (f.at_seconds != null ? esc(String(f.at_seconds)) + ' с' : '?') +
-            (f.current ? ' · <b>текущий</b>' : '') + '</div>' +
-          (f.current ? '' :
-            '<button type="button" class="btn" data-fsel="' + encodeURIComponent(f.name) +
-            '" style="font-size:12px;padding:4px 8px;margin:0">Выбрать</button>') +
-          '<button type="button" class="btn" data-fdel="' + encodeURIComponent(f.name) +
-            '" style="font-size:12px;padding:4px 8px;margin:0">Удалить</button></div>';
+      var cells = frames.map(function (f, i) {
+        var name = esc(f.name);
+        var lbl = f.at_seconds != null ? (Math.round(f.at_seconds) + ' с') : 'момент ' + (i + 1);
+        return '<div data-fcell="' + (f.current ? '' : name) + '" style="position:relative;' +
+          'border:2px solid ' + (f.current ? '#34c759' : 'rgba(127,127,127,.25)') + ';' +
+          'border-radius:10px;overflow:hidden;' + (f.current ? '' : 'cursor:pointer') + '">' +
+          '<img data-fimg="' + name + '" alt="' + (f.current ? 'Текущий кадр' : 'Кадр ' + lbl) + '" ' +
+            'style="width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#000">' +
+          '<div style="position:absolute;left:0;right:0;bottom:0;padding:3px 6px;' +
+            'font-size:11px;background:rgba(0,0,0,.55);color:#fff;display:flex;justify-content:space-between;align-items:center">' +
+            '<span>' + (f.current ? '✓ текущий · ' : '') + lbl + '</span>' +
+            (f.current ? '' : '<button type="button" data-fdel="' + name + '" ' +
+              'style="border:0;background:none;color:#ffb3b3;font-size:13px;padding:0 2px" ' +
+              'title="Удалить этот вариант кадра">✕</button>') +
+          '</div></div>';
       }).join('');
-      if (!rows) {
-        rows = '<div style="padding:8px;font-size:12px;opacity:.8">Кадров пока нет. ' +
-          '«Новый кадр» один раз скачает видео и сохранит до 3 моментов — они появятся здесь.</div>';
-      }
+      var rows = cells
+        ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px">' + cells + '</div>' +
+          '<div style="font-size:11px;opacity:.65;margin-top:6px">Нажмите на кадр, чтобы сделать его кадром поста. ✕ — удалить вариант.</div>'
+        : '<div style="padding:10px 8px;font-size:13px">Кадров пока нет. Нажмите «Новый кадр» ' +
+          'в просмотре поста — видео скачается один раз, и здесь появятся до 3 вариантов.</div>';
       var sheet = el(
-        '<div id="tgvFramesSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:230;width:calc(100% - 28px);max-width:340px;padding:8px">' +
-        '  <div style="font-weight:600;margin-bottom:4px">Кадры поста #' + postId + '</div>' +
+        '<div id="tgvFramesSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:230;width:calc(100% - 24px);max-width:360px;padding:10px;max-height:60vh;overflow:auto">' +
+        '  <div style="font-weight:600">🖼 Кадры поста #' + postId + (frames.length ? ' · ' + frames.length + ' шт.' : '') + '</div>' +
         rows +
-        '  <button type="button" class="btn" data-fclose style="width:100%;margin-top:6px">Закрыть</button>' +
+        '  <button type="button" class="btn" data-fclose style="width:100%;margin-top:8px">Закрыть</button>' +
         '</div>');
       document.body.appendChild(sheet);
+      // authenticated thumbnails (a bare <img> has no X-Init-Data)
+      sheet.querySelectorAll('[data-fimg]').forEach(function (img) {
+        _frameThumb(img.getAttribute('data-fimg'), function (url) {
+          if (url) { img.src = url; return; }
+          var ph = document.createElement('div');
+          ph.textContent = '🖼 нет превью';
+          ph.style.cssText = 'width:100%;aspect-ratio:16/9;display:flex;align-items:center;' +
+            'justify-content:center;background:#141414;color:#999;font-size:12px';
+          if (img.parentElement) img.parentElement.replaceChild(ph, img);
+        });
+      });
       sheet.addEventListener('click', function (e) {
-        var s = e.target.closest('[data-fsel]');
-        if (s) {
+        var del = e.target.closest('[data-fdel]');
+        if (del) {
+          e.stopPropagation();
+          if (!confirm('Удалить этот вариант кадра? Текущий кадр не изменится.')) return;
+          api('/api/posts/' + postId + '/frames/' + encodeURIComponent(del.dataset.fdel), 'DELETE')
+            .then(function () { toast('Кадр удалён'); tgvFrames(postId); })
+            .catch(function (err) { toast(err.message, 'error'); });
+          return;
+        }
+        var cell = e.target.closest('[data-fcell]');
+        if (cell && cell.dataset.fcell) {
           api('/api/posts/' + postId + '/frames/select', 'POST',
-              { name: decodeURIComponent(s.dataset.fsel) }).then(function () {
-            toast('Кадр выбран');
+              { name: cell.dataset.fcell }).then(function () {
+            toast('Этот кадр теперь основной');
             sheet.remove();
             invalidateThumb(postId, 1);
             rehydratePostThumbs(postId);
             refreshCatalog();
           }).catch(function (err) { toast(err.message, 'error'); });
-          return;
-        }
-        var del = e.target.closest('[data-fdel]');
-        if (del) {
-          if (!confirm('Удалить этот кадр? Остальные и текущий кадр не меняются.')) return;
-          api('/api/posts/' + postId + '/frames/' + encodeURIComponent(del.dataset.fdel), 'DELETE')
-            .then(function () {
-              toast('Кадр удалён');
-              sheet.remove();
-              tgvFrames(postId);
-            }).catch(function (err) { toast(err.message, 'error'); });
           return;
         }
         if (e.target.closest('[data-fclose]') || e.target === sheet) sheet.remove();
@@ -1110,41 +1143,84 @@
   // local transcription; the status endpoint reports done/error. The result
   // becomes the FIRST caption block on publish/edit (server-side).
   function tgvDescribe(postId) {
-    // 3.19.0: an existing description is shown instead of blindly re-running
-    // the transcription.
+    // 3.20.0 (owner: «с описанием не понятно ничего»): instead of a cryptic
+    // toast, an honest panel — either the stored description with actions,
+    // or a clear explanation with a retry button.
     api('/api/posts/' + postId + '/describe-status').then(function (st) {
       if (st && st.state === 'done') {
-        if (st.description) toast('Описание: ' + String(st.description).slice(0, 160));
-        else toast('Речь в этом видео не распознана');
+        _showDescriptionPanel(postId, st.description || '');
         return;
       }
       if (st && st.state === 'running') {
-        toast('Расшифровка уже идёт…');
+        toast('Расшифровка уже идёт — это займёт до пары минут…');
         pollDescribe(postId, 0);
         return;
       }
-      toast('Запущена локальная расшифровка (без интернета)…');
+      toast('Расшифровка речи запущена (локально, без интернета)…');
       api('/api/posts/' + postId + '/describe', 'POST').then(function () {
         pollDescribe(postId, 0);
       }).catch(function (e) { toast(e.message || 'Не удалось запустить', 'error'); });
     }).catch(function () { toast('Статус недоступен', 'error'); });
   }
 
+  function _showDescriptionPanel(postId, text) {
+    var old = document.getElementById('tgvDescSheet');
+    if (old) old.remove();
+    var body = text
+      ? '<div style="white-space:pre-wrap;font-size:13px;line-height:1.45;padding:8px 10px;' +
+        'background:rgba(139,92,246,.10);border-left:3px solid #8b5cf6;border-radius:6px;max-height:32vh;overflow:auto">' +
+        esc(text) + '</div>' +
+        '<div style="font-size:11px;opacity:.7;margin-top:6px">Этот текст добавляется первым блоком в описание поста при пересылке.</div>'
+      : '<div style="font-size:13px;padding:6px 2px">В этом видео речь не распознана — ' +
+        'возможно, голосовой дорожки нет или она шумная. Расшифровка идёт локально, ' +
+        'без интернета.</div>';
+    var sheet = el(
+      '<div id="tgvDescSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:230;width:calc(100% - 24px);max-width:360px;padding:12px">' +
+      '  <div style="font-weight:600;margin-bottom:6px">🎙 Описание поста #' + postId + '</div>' +
+      body +
+      '  <div style="display:flex;gap:8px;margin-top:10px">' +
+      '    <button type="button" class="btn" data-dclose style="flex:1">Закрыть</button>' +
+      '    <button type="button" class="btn plain" data-dredo style="flex:1">Повторить</button>' +
+      '  </div>' +
+      '</div>');
+    document.body.appendChild(sheet);
+    sheet.addEventListener('click', function (e) {
+      if (e.target.closest('[data-dredo]')) {
+        sheet.remove();
+        toast('Повторная расшифровка запущена…');
+        api('/api/posts/' + postId + '/describe', 'POST')
+          .then(function () { pollDescribe(postId, 0); })
+          .catch(function (err) { toast(err.message || 'Не удалось запустить', 'error'); });
+        return;
+      }
+      if (e.target.closest('[data-dclose]') || e.target === sheet) sheet.remove();
+    });
+  }
+
   function pollDescribe(postId, tries) {
     if (tries > 120) {
-      toast('Расшифровка всё ещё идёт — проверьте описание позже', 'error');
+      toast('Расшифровка всё ещё идёт — результат появится в описании поста позже', 'error');
       return;
     }
     setTimeout(function () {
       api('/api/posts/' + postId + '/describe-status', 'GET').then(function (st) {
         if (!st) return;
         if (st.state === 'done') {
+          refreshCatalog();
+          // 3.20.0: if this post is open in the preview, repaint it so the
+          // new 🎙 description block appears right away — no hunting.
+          var pv = document.getElementById('previewModal');
+          var psh = document.getElementById('previewSheet');
+          if (pv && pv.classList.contains('open') && psh &&
+              String(psh.getAttribute('data-painted') || '') === String(postId)) {
+            try { openPreview(postId); } catch (e) { /* noop */ }
+          }
           if (st.description) {
-            toast('Описание готово: ' + String(st.description).slice(0, 140));
+            toast('Описание готово — добавьте его кнопкой «Описание» или смотрите в просмотре поста');
+            _showDescriptionPanel(postId, st.description);
           } else {
             toast('Речь не распознана — возможно, в видео нет голосовой дорожки или она шумная', 'error');
           }
-          refreshCatalog();
           return;
         }
         if (st.state === 'error') {

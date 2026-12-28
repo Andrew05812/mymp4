@@ -584,10 +584,10 @@ test('3.15.11 the sources tab always shows the build number', async () => {
   const src = readFileSync('index.html', 'utf8');
   // owner support loop: «какая версия у клиента» must be answerable at a
   // glance — the stale-client theory could not be proven or refuted before
-  assert.match(src, /const TGV_BUILD = '3\.19\.0'/, 'build constant exists');
+  assert.match(src, /const TGV_BUILD = '3\.20\.0'/, 'build constant exists');
   assert.match(src, /textContent = rc \+ ' · v' \+ TGV_BUILD/,
     'rowcount carries the build marker');
-  assert.equal((src.match(/\?v=3\.19\.0/g) || []).length, 4,
+  assert.equal((src.match(/\?v=3\.20\.0/g) || []).length, 4,
     'all four static refs bumped in lockstep');
 });
 
@@ -630,12 +630,15 @@ test('3.16.4 in-place edit, invite links and card-list frame fill-in', async () 
   assert.match(posts, /_thumbRetried/, 'one delayed retry per post');
 });
 
-test('3.18.0 blocked private sources are honest with a retry action', async () => {
+test('3.20.0 the blocked-sources badge is GONE — every private source is clickable', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync('index.html', 'utf8');
-  assert.match(src, /data-retry-invite/, 'retry button on blocked sources');
-  assert.match(src, /retry-invite/, 'retry hits the API');
-  assert.match(src, /⛔ ссылка закрыта/, 'blocked badge is visible');
+  // owner (3.20.0): «убери эту мешающую надпись, всё должно быть кликабельно»
+  assert.doesNotMatch(src, /⛔ ссылка закрыта/, 'no blocked badge in the UI');
+  assert.doesNotMatch(src, /blockedBadge/, 'blocked badge code removed');
+  assert.match(src, /data-openposts/, 'private sources open in-app instead');
+  // the honest state stays in the payload for diagnostics
+  assert.match(src, /open_link_kind/, 'payload state still read');
 });
 
 test('3.19.0 private sources open in-app posts; preview shows description', async () => {
