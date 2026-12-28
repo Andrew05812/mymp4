@@ -189,6 +189,16 @@ def test_regen_uses_prefix_without_full_download(tmp_path, monkeypatch):
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["ok"] is True
+        # 3.19.0: regeneration is a BACKGROUND task (3.15.5 contract) — the
+        # old instant assertions raced it (the two CI flakes on «prefix file
+        # was not cleaned»). Wait for the honest terminal state first.
+        st = {"state": "idle"}
+        for _ in range(200):
+            st = c.get(f"/api/posts/{p.id}/frame-status", headers=H()).json()
+            if st.get("state") in ("done", "error"):
+                break
+            time.sleep(0.05)
+        assert st.get("state") == "done", st
         assert extracted, "prefix extraction never ran"
         # the temp prefix file is removed after extraction
         leftovers = [pth for pth in downloads]  # downloads must stay empty
