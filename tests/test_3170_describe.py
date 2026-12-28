@@ -229,3 +229,38 @@ def test_3220_full_describe_mode_is_default(env, monkeypatch):
         assert st["state"] == "done", st
         assert st["mode"] == "full"
         assert st["description"] == "полный текст"
+
+
+def test_3220_video_without_audio_is_honest_empty(env, monkeypatch):
+    """Prod probe (post 2225): some clips have NO audio track — ffmpeg
+    fails with «does not contain any stream». That must be an honest EMPTY
+    description (state=done, text=''), never a scary pipeline error."""
+    import app.api.ops as ops_mod
+    from app.core import frames as fr_mod
+    from app.core import media_cache as mc_mod
+
+    posts = env["posts"]
+    p = _seed_video(posts, msg_id=77105)
+
+    async def _fake_prefix(client, document, length, **kw):
+        return b"\x00" * (1 << 20)
+
+    monkeypatch.setattr(mc_mod, "fetch_prefix", _fake_prefix)
+    monkeypatch.setattr(fr_mod, "find_ffmpeg", lambda *a, **k: "ffmpeg")
+    # the seam mirrors the new stderr classification: extract returns b""
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_extract_pcm_for_test",
+                        lambda path: b"")
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_asr_for_test", None)
+    from app.core import asr as asr_mod
+    monkeypatch.setattr(asr_mod, "available", lambda: True)
+    monkeypatch.setattr(asr_mod, "transcribe",
+                        lambda pcm, lang="ru", title=None: "НЕ ДОЛЖНО")
+
+    with TestClient(env["app"]) as c:
+        r = c.post(f"/api/posts/{p.id}/describe", headers=H(),
+                   json={"mode": "fast"})
+        assert r.status_code == 200, r.text
+        st = _wait_describe(c, p.id)
+        assert st["state"] == "done", st
+        assert st["description"] == ""
+        assert st["mode"] == "fast"

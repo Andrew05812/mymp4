@@ -324,4 +324,6 @@ test('3.22.0 fast description = audio of the first minutes only', async () => {
   assert.match(ops, /descmode:/, 'the mode of a saved description is persisted');
   assert.match(ops, /"mode": st\.get\("mode"\)/,
     'describe-status reports the mode');
+  assert.match(ops, /does not contain any stream/,
+    'no-audio clips are an honest EMPTY result, not an error');
 });

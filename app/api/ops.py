@@ -2765,10 +2765,21 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             def _extract() -> bytes:
                 if ext_fake is not None:
                     return ext_fake(str(vpath))
-                return subprocess.run(
+                r = subprocess.run(
                     [ff, "-v", "error", "-i", str(vpath),
                      "-vn", "-ar", "16000", "-ac", "1", "-f", "f32le", "-"],
-                    capture_output=True, check=True).stdout
+                    capture_output=True)
+                if r.returncode != 0:
+                    err = (r.stderr or b"").decode("utf-8", "replace").strip()
+                    # 3.22.0 (prod probe, post 2225): some clips have NO
+                    # audio track at all — that is an honest EMPTY result,
+                    # not a pipeline failure.
+                    if ("does not contain any stream" in err
+                            or "Output file #0" in err):
+                        return b""
+                    raise RuntimeError(
+                        ("ffmpeg audio extraction failed: " + err[-160:]).strip())
+                return r.stdout
 
             try:
                 pcm = await asyncio.to_thread(_extract)
@@ -2779,6 +2790,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                         tmp_fast.unlink()
                     except OSError:
                         pass
+            if len(pcm) < 16000:
+                # no (usable) audio track — an honest empty description
+                return ""
             _describe_state[post_id]["stage"] = "transcribing"
             title = (getattr(p, "caption", "") or "")[:200]
             text = await asyncio.to_thread(
@@ -2805,7 +2819,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 "available": bool(_asr.available()),
                 "stage": st.get("stage") or "",
                 # 3.22.0: which mode produced the current/last description
-                "mode": st.get("mode") or (saved_mode if saved else ""),
+                # (an EMPTY honest description is still a description — the
+                # mode fallback must not be gated on its truthiness)
+                "mode": st.get("mode") or saved_mode,
             }
 
         @app.post("/api/posts/{post_id}/describe", dependencies=[Depends(auth_dep)])
