@@ -716,6 +716,7 @@
       '  <button type="button" class="btn" data-act="edit" style="width:100%;margin:3px 0">Редактировать описание</button>' +
       (p && p.kind === 'video'
         ? '  <button type="button" class="btn" data-act="frame" style="width:100%;margin:3px 0" title="Сгенерировать новый случайный кадр для видео">Новый кадр</button>'
+          + '  <button type="button" class="btn" data-act="describe" style="width:100%;margin:3px 0" title="Локальная нейросеть расшифрует речь в видео; описание встанет первым блоком над вашими ссылками">🎙 Описание (нейросеть)</button>'
         : '') +
       '  <button type="button" class="btn" data-act="send" style="width:100%;margin:3px 0">Переслать</button>' +
       '  <button type="button" class="btn" data-act="open" style="width:100%;margin:3px 0">Открыть в Telegram</button>' +
@@ -738,6 +739,7 @@
         tgvRegenFrame(postId, b, null, { menu: true });
         return;
       }
+      else if (act === 'describe') { tgvDescribe(postId); return; }
       else if (act === 'send') { state.selected = new Set([postId]); openForward(); }
       else if (act === 'open') { api('/api/posts/' + postId).then(function (d) { if (d.link && d.link.url) { var ol = window.tgvOpenLink || (window.TGV_LOGIC && window.TGV_LOGIC.tgvOpenLink); (ol ? ol(d.link.url) : window.open(d.link.url, '_blank')); } else toast('Ссылка недоступна', 'error'); }); }
       else if (act === 'delete') {
@@ -1027,6 +1029,43 @@
   // the owner never sees a scary timeout error while the server works. When
   // the post is already published, the server re-publishes the album with the
   // new frame and reports the honest outcome in publish_note.
+  // 3.17.0: fully-local ASR description (TinyASR). The button starts the
+  // local transcription; the status endpoint reports done/error. The result
+  // becomes the FIRST caption block on publish/edit (server-side).
+  function tgvDescribe(postId) {
+    toast('Запущена локальная расшифровка (без интернета)…');
+    api('/api/posts/' + postId + '/describe', 'POST').then(function (r) {
+      if (r && r.state === 'running') pollDescribe(postId, 0);
+      else pollDescribe(postId, 0);
+    }).catch(function (e) { toast(e.message || 'Не удалось запустить', 'error'); });
+  }
+
+  function pollDescribe(postId, tries) {
+    if (tries > 120) {
+      toast('Расшифровка всё ещё идёт — проверьте описание позже', 'error');
+      return;
+    }
+    setTimeout(function () {
+      api('/api/posts/' + postId + '/describe-status', 'GET').then(function (st) {
+        if (!st) return;
+        if (st.state === 'done') {
+          if (st.description) {
+            toast('Описание готово: ' + String(st.description).slice(0, 140));
+          } else {
+            toast('Речь не распознана — возможно, в видео нет голосовой дорожки или она шумная', 'error');
+          }
+          refreshCatalog();
+          return;
+        }
+        if (st.state === 'error') {
+          toast(st.error || 'Не удалось расшифровать', 'error');
+          return;
+        }
+        pollDescribe(postId, tries + 1);
+      }).catch(function () { pollDescribe(postId, tries + 1); });
+    }, 4000);
+  }
+
   function tgvRegenFrame(postId, fr, atSeconds, opts) {
     var menu = !!(opts && opts.menu);
     fr.disabled = true; fr.textContent = 'Генерация…';

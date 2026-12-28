@@ -2618,6 +2618,120 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 # Previous frame (if any) is preserved; report a clear error.
                 raise HTTPException(status_code=502, detail=f"frame: {e}") from None
 
+        # ---- 3.17.0: fully-local ASR description (TinyASR) ----------------
+        # Owner (28.12): «генерация краткого описания/названия должна
+        # происходить полностью локально». SPEECH-TO-TEXT ONLY — the model
+        # hears the audio track, it does not look at the picture (honest by
+        # design). The result is stored in settings as `desc:<post_id>` and
+        # prepended as the FIRST caption block on publish/edit renders.
+        _describe_state: dict[int, dict] = {}
+        _describe_tasks: set = set()
+
+        def _desc_text(post_id: int) -> str:
+            try:
+                return (database.get_setting("desc:" + str(post_id))
+                        or "").strip()
+            except Exception:
+                return ""
+
+        async def _describe_body(post_id: int, p) -> str:
+            """Download the video (once, via the media cache), extract 16 kHz
+            mono PCM with ffmpeg and transcribe it locally. Blocking parts run
+            in threads. Raises RuntimeError with an honest reason."""
+            import subprocess
+
+            from app.core import asr as _asr
+            from app.core import frames as _frames
+            from app.core import media_cache as _mc_d
+            # test seam (same pattern as _frame_gen_for_test)
+            fake = globals().get("_describe_asr_for_test")
+            if fake is not None:
+                out = fake(p)
+                return str(out) if out is not None else ""
+            if not _asr.available():
+                raise _asr.AsrUnavailable(
+                    "tinyasr lib/models not installed on this host")
+            item = next((it for it in p.items if it["pos"] == 1), None)
+            if item is None or not item.get("file_id"):
+                raise RuntimeError("для описания нужно видео")
+            if tg_client is None or frame_dir is None:
+                raise RuntimeError("медиа-конвейер недоступен")
+            client, _m, _tried = await _resolve_media(
+                p, item.get("origin_msg_id") or p.origin_msg_id)
+            if client is None:
+                raise RuntimeError("видео недоступно ни через один аккаунт")
+            cache_dir = Path(frame_dir).parent / "media-cache"
+            vpath = await _mc_d.get_or_download(
+                client, item["file_id"], cache_dir,
+                key=f"{post_id}-1", media_type=item["media_type"],
+                origin_chat=p.origin_chat,
+                origin_msg_id=(item.get("origin_msg_id") or p.origin_msg_id))
+            ff = _frames.find_ffmpeg()
+            if not ff:
+                raise RuntimeError("ffmpeg не найден на сервере")
+
+            def _extract() -> bytes:
+                return subprocess.run(
+                    [ff, "-v", "error", "-i", str(vpath),
+                     "-vn", "-ar", "16000", "-ac", "1", "-f", "f32le", "-"],
+                    capture_output=True, check=True).stdout
+
+            pcm = await asyncio.to_thread(_extract)
+            title = (getattr(p, "caption", "") or "")[:200]
+            text = await asyncio.to_thread(
+                _asr.transcribe, pcm, lang="ru", title=title or None)
+            # '' is an honest outcome: no speech recognised (music/noise).
+            return text or ""
+
+        @app.get("/api/posts/{post_id}/describe-status",
+                 dependencies=[Depends(auth_dep)])
+        def describe_status(post_id: int):
+            from app.core import asr as _asr
+            st = _describe_state.get(post_id) or {}
+            saved = _desc_text(post_id)
+            return {
+                "ok": True,
+                "state": st.get("state") or ("done" if saved else "none"),
+                "description": st.get("description") or saved,
+                "error": st.get("error"),
+                "available": bool(_asr.available()),
+            }
+
+        @app.post("/api/posts/{post_id}/describe", dependencies=[Depends(auth_dep)])
+        async def describe_post(post_id: int):
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            st = _describe_state.get(post_id) or {}
+            if st.get("state") == "running":
+                return {"ok": True, "state": "running"}
+            _describe_state[post_id] = {"state": "running"}
+
+            async def _run():
+                try:
+                    desc = await _describe_body(post_id, p)
+                    try:
+                        database.set_setting("desc:" + str(post_id), desc)
+                    except Exception:
+                        pass
+                    _describe_state[post_id] = {"state": "done",
+                                                "description": desc}
+                    log.info("asr describe done post=%s len=%d", post_id,
+                             len(desc))
+                except Exception as e:
+                    from app.core import asr as _asr_e
+                    msg = (f"локальная нейросеть недоступна: {e}"
+                           if isinstance(e, _asr_e.AsrUnavailable)
+                           else str(e))
+                    log.warning("asr describe failed post=%s: %s", post_id, e)
+                    _describe_state[post_id] = {"state": "error",
+                                                "error": msg[:200]}
+
+            t = asyncio.create_task(_run())
+            _describe_tasks.add(t)
+            t.add_done_callback(_describe_tasks.discard)
+            return {"ok": True, "state": "running"}
+
         # 3.7.5: frames are private media -- same access gate as the data API
         # (valid initData + allow-list + grant when the gate is on).
         @app.get("/api/frames/{name}", dependencies=[Depends(auth_dep)])
@@ -3714,7 +3828,33 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
             "caption_truncated": False, "topic_id": reply_to}
 
 
+def _description_prefix(post, database) -> str:
+    """3.17.0: the locally generated ASR description (settings `desc:<id>`),
+    prepended as the FIRST caption block before the owner's own links/grid.
+    Empty when nothing was generated — never invents text."""
+    if database is None:
+        return ""
+    try:
+        return (database.get_setting("desc:" + str(post.id)) or "").strip()
+    except Exception:
+        return ""
+
+
 def _post_rendered_caption(post, src: dict, database=None, rule_resolver=None):
+    """3.17.0 wrapper: the generated description goes FIRST, then whatever the
+    owner's rules/template produce. Preview == send for both."""
+    rc = _post_rendered_caption_base(post, src, database, rule_resolver)
+    desc = _description_prefix(post, database)
+    if desc and rc is not None:
+        from app.core import post_render
+        rc.text = desc + "\n\n" + (rc.text or "")
+        rc.truncated = len(rc.text) > post_render.TG_TEXT_LIMIT
+        rc.original_length += len(desc) + 2
+    return rc
+
+
+def _post_rendered_caption_base(post, src: dict, database=None,
+                                rule_resolver=None):
     """3.13.0 T1.1 (FR-06): the caption preview for a post — preview == send.
 
     * caption_explicit=1 (operator edited the description): rendered with the

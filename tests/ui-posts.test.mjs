@@ -230,3 +230,13 @@ test('3.15.8 frame status polls tolerate transient route failures', async () => 
   assert.match(src, /fails <= 5 && n > 0/, 'retries are bounded');
   assert.match(src, /pollLeft\(400, 0\)/, 'the fail budget resets per poll');
 });
+
+test('3.17.0 local ASR describe action exists and polls honestly', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /data-act="describe"/, 'menu has the describe button');
+  assert.match(src, /Описание \(нейросеть\)/, 'button is labelled');
+  assert.match(src, /function tgvDescribe/, 'describe handler exists');
+  assert.match(src, /describe-status/, 'status is polled, never faked');
+  assert.match(src, /Речь не распознана/, 'empty transcript is honest');
+});
