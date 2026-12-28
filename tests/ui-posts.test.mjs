@@ -298,3 +298,30 @@ test('3.21.0 frame viewer + live transcription stages', async () => {
   assert.match(framesMod, /_MIN_POOL_COVER_S/,
     'meaningless tiny pools are skipped');
 });
+
+test('3.22.0 fast description = audio of the first minutes only', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  const ops = readFileSync('app/api/ops.py', 'utf8');
+  // UI: mode picker with an HONEST fast/full choice
+  assert.match(src, /_descChoicePanel/, 'mode picker exists');
+  assert.match(src, /data-dmode="fast"/);
+  assert.match(src, /data-dmode="full"/);
+  assert.match(src, /_startDescribe\(postId, b\.getAttribute\('data-dmode'\)\)/,
+    'picker launches the chosen mode');
+  assert.match(src, /\{ mode: mode \}/,
+    'the POST carries the chosen mode');
+  assert.match(src, /prefix: '/, 'a distinct fast stage text exists');
+  assert.match(src, /_showDescriptionPanel\(postId, st\.description \|\| '', st\.mode/,
+    'result panel knows how the description was produced');
+  assert.match(src, /data-dfull/, 'fast result offers the full upgrade');
+  // backend: fast mode really fetches a PREFIX instead of the whole file
+  assert.match(ops, /fast: bool = False/, 'describe accepts fast mode');
+  assert.match(ops, /fetch_prefix\(\s*client, _dv, _frames\.PREFIX_CAP_BYTES\)/,
+    'fast mode uses the range fetch, not the whole download');
+  assert.match(ops, /tmp_fast\.unlink\(\)/,
+    'the scratch prefix file is always cleaned up');
+  assert.match(ops, /descmode:/, 'the mode of a saved description is persisted');
+  assert.match(ops, /"mode": st\.get\("mode"\)/,
+    'describe-status reports the mode');
+});

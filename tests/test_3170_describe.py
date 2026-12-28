@@ -124,3 +124,103 @@ def test_asr_json_parsing():
     assert _text_from_json(js) == "Привет, мир"
     assert _text_from_json("not json") == ""
     assert _text_from_json(json.dumps({"text": "x"})) == "x"
+
+def test_3220_fast_describe_uses_prefix_not_full_download(env, monkeypatch):
+    """3.22.0 (owner: «не грузить всё видео, а только звук»): MTProto has no
+    audio-only API, so fast mode transcribes the SAME range fetch the player
+    seeks with — a few-MB prefix of the file, never the whole download. The
+    scratch prefix file must not linger, and the mode must be persisted."""
+    import app.api.ops as ops_mod
+    from app.core import media_cache as mc_mod
+
+    posts, database = env["posts"], env["db"]
+    p = _seed_video(posts, msg_id=77103)
+
+    calls = {"prefix": 0, "full": 0}
+
+    async def _fake_prefix(client, document, length, **kw):
+        calls["prefix"] += 1
+        assert length > 0
+        return b"\x00" * (1 << 20)   # 1 MiB prefix — plausible for the test
+
+    async def _fake_full(*a, **kw):
+        calls["full"] += 1
+        raise AssertionError("fast mode must NOT download the whole file")
+
+    monkeypatch.setattr(mc_mod, "fetch_prefix", _fake_prefix)
+    monkeypatch.setattr(mc_mod, "get_or_download", _fake_full)
+    # the shared FakeTelegram._Msg carries no media attrs — attach a video
+    # document so the fast branch has something to range-fetch (prod-realistic)
+    from types import SimpleNamespace
+    _tg = env["tg"]
+    _orig_gm = _tg.get_messages
+
+    async def _gm(chat, ids=None, limit=None):
+        m = await _orig_gm(chat, ids=ids, limit=limit)
+        _doc = SimpleNamespace(id=4242, size=400 * (1 << 20),
+                               access_hash=1, file_reference=b"\x01",
+                               attributes=[])
+        if isinstance(m, list):
+            for x in m:
+                x.video = _doc
+        elif m is not None:
+            m.video = _doc
+        return m
+
+    monkeypatch.setattr(_tg, "get_messages", _gm)
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_extract_pcm_for_test",
+                        lambda path: b"\x00" * 32000)
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_asr_for_test", None)
+    from app.core import asr as asr_mod
+    monkeypatch.setattr(asr_mod, "available", lambda: True)
+    monkeypatch.setattr(asr_mod, "transcribe",
+                        lambda pcm, lang="ru", title=None: "Ой, американцы!")
+
+    with TestClient(env["app"]) as c:
+        r = c.post(f"/api/posts/{p.id}/describe", headers=H(),
+                   json={"mode": "fast"})
+        assert r.status_code == 200, r.text
+        st = _wait_describe(c, p.id)
+        assert st["state"] == "done", st
+        assert st["description"] == "Ой, американцы!"
+        assert st["mode"] == "fast"
+        assert calls["prefix"] == 1
+        assert calls["full"] == 0
+        assert database.get_setting("desc:" + str(p.id)) == "Ой, американцы!"
+        assert database.get_setting("descmode:" + str(p.id)) == "fast"
+        # scratch prefix cleaned up
+        fast_files = list((env["frames_dir"].parent / "media-cache").glob("*-fast.mp4"))
+        assert fast_files == []
+
+
+def test_3220_full_describe_mode_is_default(env, monkeypatch):
+    """No body / mode=full → the whole-file media cache path (unchanged)."""
+    import app.api.ops as ops_mod
+    from app.core import media_cache as mc_mod
+
+    posts = env["posts"]
+    p = _seed_video(posts, msg_id=77104)
+
+    async def _fake_full(client, file_id, cache_dir, **kw):
+        vp = cache_dir / f"{p.id}-full.mp4"
+        vp.write_bytes(b"\x00" * 1024)
+        return vp
+
+    monkeypatch.setattr(mc_mod, "get_or_download", _fake_full)
+    monkeypatch.setattr(mc_mod, "fetch_prefix",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("default mode must not fetch a prefix")))
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_extract_pcm_for_test",
+                        lambda path: b"\x00" * 32000)
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_asr_for_test", None)
+    from app.core import asr as asr_mod
+    monkeypatch.setattr(asr_mod, "available", lambda: True)
+    monkeypatch.setattr(asr_mod, "transcribe", lambda pcm, lang="ru", title=None: "полный текст")
+
+    with TestClient(env["app"]) as c:
+        r = c.post(f"/api/posts/{p.id}/describe", headers=H())
+        assert r.status_code == 200, r.text
+        st = _wait_describe(c, p.id)
+        assert st["state"] == "done", st
+        assert st["mode"] == "full"
+        assert st["description"] == "полный текст"

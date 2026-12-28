@@ -1188,24 +1188,50 @@
   // звука → расшифровка) and turns into the result panel when done — no more
   // a long silent wait and cryptic toasts.
   var _DESC_STAGES = {
+    prefix: '⚡ Берю только начало видео (несколько МБ вместо всего файла)…',
     downloading: '⬇ Загружаю видео с Telegram… (только при первом запуске — дальше кеш)',
     extracting: '🎞 Извлекаю звуковую дорожку…',
     transcribing: '🧠 Расшифровываю речь локальной нейросетью… (без интернета)'
   };
-  function tgvDescribe(postId) {
+  function tgvDescribe(postId, mode) {
     api('/api/posts/' + postId + '/describe-status').then(function (st) {
       if (st && st.state === 'done') {
-        _showDescriptionPanel(postId, st.description || '');
+        _showDescriptionPanel(postId, st.description || '', st.mode || '');
         return;
       }
       if (st && st.state === 'running') {
-        _liveDescribePanel(postId, st.stage);
+        _liveDescribePanel(postId, st.stage || '', st.mode || '');
         return;
       }
-      api('/api/posts/' + postId + '/describe', 'POST').then(function () {
-        _liveDescribePanel(postId, '');
-      }).catch(function (e) { toast(e.message || 'Не удалось запустить', 'error'); });
+      // 3.22.0 (owner: «не грузить всё видео, а только звук»): pick the
+      // mode — fast transcribes the audio of the FIRST minutes from a
+      // few-MB prefix (seconds), full downloads the whole file once.
+      if (mode) { _startDescribe(postId, mode); return; }
+      _descChoicePanel(postId);
     }).catch(function () { toast('Статус недоступен', 'error'); });
+  }
+
+  function _startDescribe(postId, mode) {
+    api('/api/posts/' + postId + '/describe', 'POST', { mode: mode })
+      .then(function () { _liveDescribePanel(postId, '', mode); })
+      .catch(function (e) { toast(e.message || 'Не удалось запустить', 'error'); });
+  }
+
+  function _descChoicePanel(postId) {
+    var sheet = _descPanelShell(postId);
+    sheet.querySelector('[data-dbody]').innerHTML =
+      '<div style="font-size:12px;opacity:.75;margin-bottom:8px">Как сделать описание? Расшифровка идёт локально, без интернета.</div>' +
+      '<button type="button" class="btn" data-dmode="fast" style="width:100%;margin-bottom:6px;padding:10px">⚡ Быстро — по звуку из начала видео' +
+      '<div style="font-size:11px;opacity:.7;font-weight:400">несколько МБ, без загрузки всего файла — обычно хватает</div></button>' +
+      '<button type="button" class="btn plain" data-dmode="full" style="width:100%;padding:10px">🐌 Полное — всё видео' +
+      '<div style="font-size:11px;opacity:.7;font-weight:400">скачает файл один раз, дальше — мгновенно из кеша</div></button>';
+    sheet.querySelector('[data-dactions]').innerHTML =
+      '<button type="button" class="btn" data-dclose style="flex:1">Закрыть</button>';
+    sheet.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-dmode]');
+      if (b) { sheet.remove(); _startDescribe(postId, b.getAttribute('data-dmode')); return; }
+      if (e.target.closest('[data-dclose]') || e.target === sheet) sheet.remove();
+    });
   }
 
   function _descPanelShell(postId) {
@@ -1221,9 +1247,11 @@
     return sheet;
   }
 
-  function _liveDescribePanel(postId, stage) {
+  function _liveDescribePanel(postId, stage, mode) {
     var sheet = _descPanelShell(postId);
     sheet.querySelector('[data-dbody]').innerHTML =
+      (mode === 'fast' ? '<div style="font-size:11px;margin-bottom:4px">⚡ быстрый режим</div>'
+        : mode === 'full' ? '<div style="font-size:11px;margin-bottom:4px">🐌 полный режим</div>' : '') +
       '<div data-dstage style="font-size:13px;line-height:1.5;padding:8px 10px;' +
       'background:rgba(139,92,246,.10);border-left:3px solid #8b5cf6;border-radius:6px">' +
       (_DESC_STAGES[stage] || '⚙ Запуск…') + '</div>' +
@@ -1241,7 +1269,8 @@
         api('/api/posts/' + postId + '/describe-status').then(function (st) {
           if (!st) { tick(); return; }
           if (st.state === 'done' || st.state === 'error') {
-            _showDescriptionPanel(postId, (st.state === 'done' && st.description) || '');
+            _showDescriptionPanel(postId, (st.state === 'done' && st.description) || '',
+                                  st.mode || mode || '');
             if (st.state === 'done') { refreshCatalog(); _repaintPreview(postId); }
             else toast(st.error || 'Не удалось расшифровать', 'error');
             return;
@@ -1263,27 +1292,33 @@
     }
   }
 
-  function _showDescriptionPanel(postId, text) {
+  function _showDescriptionPanel(postId, text, mode) {
     var sheet = _descPanelShell(postId);
+    var badge = mode === 'fast'
+      ? '<div style="font-size:11px;margin-bottom:4px">⚡ получено быстро — звук из начала видео. Нужно полное? кнопка ниже.</div>'
+      : mode === 'full' ? '<div style="font-size:11px;margin-bottom:4px">🐌 полная расшифровка всего видео</div>' : '';
     var body = text
-      ? '<div style="white-space:pre-wrap;font-size:13px;line-height:1.45;padding:8px 10px;' +
+      ? badge +
+        '<div style="white-space:pre-wrap;font-size:13px;line-height:1.45;padding:8px 10px;' +
         'background:rgba(139,92,246,.10);border-left:3px solid #8b5cf6;border-radius:6px;max-height:32vh;overflow:auto">' +
         esc(text) + '</div>' +
         '<div style="font-size:11px;opacity:.7;margin-top:6px">Этот текст добавляется первым блоком в описание поста при пересылке.</div>'
-      : '<div style="font-size:13px;padding:6px 2px">В этом видео речь не распознана — ' +
-        'возможно, голосовой дорожки нет или она шумная. Расшифровка идёт локально, ' +
-        'без интернета.</div>';
+      : badge +
+        '<div style="font-size:13px;padding:6px 2px">В этом видео речь не распознана — ' +
+        'возможно, голосовой дорожки нет или она шумная. Можно попробовать ' +
+        'полный режим — он слышит речь со всех минут.</div>';
     sheet.querySelector('[data-dbody]').innerHTML = body;
     sheet.querySelector('[data-dactions]').innerHTML =
       '<button type="button" class="btn" data-dclose style="flex:1">Закрыть</button>' +
-      '<button type="button" class="btn plain" data-dredo style="flex:1">Повторить</button>';
+      (mode === 'fast'
+        ? '<button type="button" class="btn plain" data-dfull style="flex:1">🐌 Полное</button>'
+        : '<button type="button" class="btn plain" data-dredo style="flex:1">Повторить</button>');
     sheet.addEventListener('click', function (e) {
+      if (e.target.closest('[data-dfull]')) {
+        sheet.remove(); _startDescribe(postId, 'full'); return;
+      }
       if (e.target.closest('[data-dredo]')) {
-        sheet.remove();
-        api('/api/posts/' + postId + '/describe', 'POST').then(function () {
-          _liveDescribePanel(postId, '');
-        }).catch(function (err) { toast(err.message || 'Не удалось запустить', 'error'); });
-        return;
+        sheet.remove(); _startDescribe(postId, 'full'); return;
       }
       if (e.target.closest('[data-dclose]') || e.target === sheet) sheet.remove();
     });

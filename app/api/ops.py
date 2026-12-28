@@ -2686,10 +2686,16 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             except Exception:
                 return ""
 
-        async def _describe_body(post_id: int, p) -> str:
-            """Download the video (once, via the media cache), extract 16 kHz
-            mono PCM with ffmpeg and transcribe it locally. Blocking parts run
-            in threads. Raises RuntimeError with an honest reason."""
+        async def _describe_body(post_id: int, p, fast: bool = False) -> str:
+            """Extract 16 kHz mono PCM and transcribe it locally.
+
+            3.22.0 (owner wants AUDIO ONLY, no full download):
+            MTProto has NO audio-only API, but the same range fetch the
+            player seeks with (``fetch_prefix``) covers the FIRST minutes of
+            the clip in a couple of MB — the speech there is usually the
+            gist. `fast` transcribes just that prefix (no whole-file
+            download); `full` downloads once via the media cache. Blocking
+            parts run in threads. Raises RuntimeError with an honest reason."""
             import subprocess
 
             from app.core import asr as _asr
@@ -2713,27 +2719,66 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if client is None:
                 raise RuntimeError("видео недоступно ни через один аккаунт")
             cache_dir = Path(frame_dir).parent / "media-cache"
-            # 3.21.0 (owner: «очень долго длится расшифровка»): report the
-            # HONEST stage — on a cold cache the slow part is the one-time
-            # media download through MTProxy, not the local ASR.
-            _describe_state[post_id]["stage"] = "downloading"
-            vpath = await _mc_d.get_or_download(
-                client, item["file_id"], cache_dir,
-                key=f"{post_id}-1", media_type=item["media_type"],
-                origin_chat=p.origin_chat,
-                origin_msg_id=(item.get("origin_msg_id") or p.origin_msg_id))
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp_fast = None
+            vpath = None
+            # 3.22.0 fast mode: a few MB from the START of the file — the
+            # audio of the first minutes is usually the point of the video.
+            if fast:
+                _dv = (getattr(_m, "video", None)
+                       or getattr(_m, "document", None))
+                if _dv is not None:
+                    _describe_state[post_id]["stage"] = "prefix"
+                    _pb = await _mc_d.fetch_prefix(
+                        client, _dv, _frames.PREFIX_CAP_BYTES)
+                    if _pb and len(_pb) >= (1 << 19):
+                        tmp_fast = cache_dir / f"{post_id}-fast.mp4"
+                        tmp_fast.write_bytes(_pb)
+                        vpath = tmp_fast
+                        log.info("asr fast post=%s: %d bytes prefix "
+                                 "(no full download)", post_id, len(_pb))
+                    else:
+                        log.warning("asr fast post=%s: prefix unusable "
+                                    "(%s bytes) — full download instead",
+                                    post_id, len(_pb or b""))
+            if vpath is None:
+                # 3.21.0 (owner: «очень долго длится расшифровка»):
+                # the HONEST stage — on a cold cache the slow part is the
+                # one-time media download through MTProxy, not the ASR.
+                _describe_state[post_id]["stage"] = "downloading"
+                vpath = await _mc_d.get_or_download(
+                    client, item["file_id"], cache_dir,
+                    key=f"{post_id}-1", media_type=item["media_type"],
+                    origin_chat=p.origin_chat,
+                    origin_msg_id=(item.get("origin_msg_id") or p.origin_msg_id))
             ff = _frames.find_ffmpeg()
             if not ff:
+                if tmp_fast is not None:
+                    try:
+                        tmp_fast.unlink()
+                    except OSError:
+                        pass
                 raise RuntimeError("ffmpeg не найден на сервере")
             _describe_state[post_id]["stage"] = "extracting"
+            ext_fake = globals().get("_describe_extract_pcm_for_test")
 
             def _extract() -> bytes:
+                if ext_fake is not None:
+                    return ext_fake(str(vpath))
                 return subprocess.run(
                     [ff, "-v", "error", "-i", str(vpath),
                      "-vn", "-ar", "16000", "-ac", "1", "-f", "f32le", "-"],
                     capture_output=True, check=True).stdout
 
-            pcm = await asyncio.to_thread(_extract)
+            try:
+                pcm = await asyncio.to_thread(_extract)
+            finally:
+                # the fast prefix is a scratch file — never keep gigabytes
+                if tmp_fast is not None:
+                    try:
+                        tmp_fast.unlink()
+                    except OSError:
+                        pass
             _describe_state[post_id]["stage"] = "transcribing"
             title = (getattr(p, "caption", "") or "")[:200]
             text = await asyncio.to_thread(
@@ -2747,6 +2792,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             from app.core import asr as _asr
             st = _describe_state.get(post_id) or {}
             saved = _desc_text(post_id)
+            try:
+                saved_mode = database.get_setting(
+                    "descmode:" + str(post_id)) or ""
+            except Exception:
+                saved_mode = ""
             return {
                 "ok": True,
                 "state": st.get("state") or ("done" if saved else "none"),
@@ -2754,23 +2804,36 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 "error": st.get("error"),
                 "available": bool(_asr.available()),
                 "stage": st.get("stage") or "",
+                # 3.22.0: which mode produced the current/last description
+                "mode": st.get("mode") or (saved_mode if saved else ""),
             }
 
         @app.post("/api/posts/{post_id}/describe", dependencies=[Depends(auth_dep)])
-        async def describe_post(post_id: int):
+        async def describe_post(post_id: int, request: Request):
             p = post_store.get(post_id)
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
             st = _describe_state.get(post_id) or {}
             if st.get("state") == "running":
                 return {"ok": True, "state": "running"}
-            _describe_state[post_id] = {"state": "running"}
+            # 3.22.0: {"mode": "fast"} transcribes only the audio of the
+            # FIRST minutes (a few-MB prefix, no whole-file download).
+            mode = "full"
+            try:
+                _body = await request.json()
+                if isinstance(_body, dict) and _body.get("mode") == "fast":
+                    mode = "fast"
+            except Exception:
+                pass
+            _describe_state[post_id] = {"state": "running", "mode": mode}
 
             async def _run():
                 try:
-                    desc = await _describe_body(post_id, p)
+                    desc = await _describe_body(post_id, p,
+                                                fast=(mode == "fast"))
                     try:
                         database.set_setting("desc:" + str(post_id), desc)
+                        database.set_setting("descmode:" + str(post_id), mode)
                     except Exception:
                         pass
                     _describe_state[post_id] = {"state": "done",
