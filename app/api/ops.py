@@ -220,13 +220,17 @@ def _get_stream_sem() -> asyncio.Semaphore:
     return _stream_sem
 
 
-def _safe_pool_frame(frame_dir, post_id: int, name: str) -> "Path | None":
-    """3.18.0: a POOL frame file only — the name must be exactly
-    `frame-<post_id>-p<k>.jpg` and the file must exist inside frame_dir.
-    Anything else (traversal, the auto frame-<id>.jpg, other posts) is
-    rejected, so select/delete can never touch foreign files."""
+def _safe_pool_frame(frame_dir, post_id: int, name: str,
+                    *, pool_only: bool = False) -> "Path | None":
+    """3.18.0: a frame file of THIS post only — the name must be exactly
+    `frame-<post_id>.jpg` (the current/auto frame) or `frame-<post_id>-p<k>.jpg`
+    (a pool slot), and the file must exist inside frame_dir. `pool_only`
+    (delete) rejects the auto frame. Traversal, other posts and foreign names
+    are rejected, so select/delete can never touch foreign files."""
     import re
-    if not name or not re.fullmatch(rf"frame-{post_id}-p\d+\.jpg", name):
+    pat = (rf"frame-{post_id}-p\d+\.jpg" if pool_only
+           else rf"frame-{post_id}(?:-p\d+)?\.jpg")
+    if not name or not re.fullmatch(pat, name):
         return None
     fp = _safe_under(Path(frame_dir), Path(frame_dir) / name)
     return fp
@@ -1980,6 +1984,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # error). Always present and free — the UI no longer needs a
             # separate /frame-status round-trip on every preview open.
             d["frame_state"] = dict(_regen_state.get(post_id) or {"state": "idle"})
+            # 3.19.0 (owner: «не вижу сгенерированных описаний»): the locally
+            # generated ASR description travels with the detail so the
+            # preview can SHOW it, not only store it silently.
+            d["description"] = _desc_text(post_id)
             return d
 
         class CaptionIn(BaseModel):
@@ -2408,6 +2416,21 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                                  "(no full download)",
                                                  post_id, len(_pbytes), _at)
                                     finally:
+                                        # 3.19.0 (owner: «пересоздание кадра
+                                        # идёт очень долго»): the prefix file
+                                        # is right here — build whatever pool
+                                        # moments it covers (best effort) so
+                                        # later «Новый кадр» switches become
+                                        # offline-instant without a download.
+                                        try:
+                                            await asyncio.to_thread(
+                                                frames.extract_pool, str(_pv),
+                                                out_dir=str(frame_dir),
+                                                post_id=post_id)
+                                        except Exception as _pe:
+                                            log.warning(
+                                                "frame pool (prefix) post=%s: %s",
+                                                post_id, _pe)
                                         try:
                                             _pv.unlink()
                                         except OSError:
@@ -2767,15 +2790,26 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(status_code=404, detail="post not found")
             cur = Path(str(p.frame_path)).name if p.frame_path else ""
             out = []
+            seen = set()
             for m in _fr.load_pool(frame_dir, post_id):
                 if not isinstance(m, dict) or not m.get("path"):
                     continue
                 fp = _safe_under(Path(frame_dir), Path(str(m["path"])))
                 if fp is None:
                     continue
+                seen.add(fp.name)
                 out.append({"name": fp.name,
                             "at_seconds": m.get("at_seconds"),
                             "current": fp.name == cur})
+            # 3.19.0 (owner: «не вижу галерею»): the CURRENT frame file of
+            # posts captured before the pool existed (frame-<id>.jpg without
+            # a sidecar) must appear too — the gallery is never empty for a
+            # video that has a frame.
+            if p.frame_path:
+                auto = _safe_pool_frame(frame_dir, post_id, cur or "")
+                if auto is not None and auto.name not in seen:
+                    out.append({"name": auto.name, "at_seconds": None,
+                                "current": True})
             return {"ok": True, "count": len(out), "frames": out}
 
         class FrameSelectIn(BaseModel):
@@ -2811,11 +2845,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             p = post_store.get(post_id)
             if p is None:
                 raise HTTPException(status_code=404, detail="post not found")
-            fp = _safe_pool_frame(frame_dir, post_id, name)
+            fp = _safe_pool_frame(frame_dir, post_id, name, pool_only=True)
             if fp is None:
                 raise HTTPException(
                     status_code=400,
-                    detail="такого кадра нет (только кадр-слоты этого поста)")
+                    detail="можно удалять только кадр-слот этого поста")
             cur = Path(str(p.frame_path)).name if p.frame_path else ""
             if name == cur:
                 raise HTTPException(

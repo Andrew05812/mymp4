@@ -224,15 +224,25 @@ def extract_pool(video_path: str, *, out_dir: str | Path,
         raise FrameError("clip too short for a reliable frame pool")
     out_dir = Path(out_dir)
     results: list[FrameResult] = []
+    errors = 0
     for k, frac in enumerate(moments):
         at = round(min(max(duration * frac, 0.1),
                        max(duration * SAMPLE_HI, 0.1)), 3)
-        results.append(extract_frame(
-            video_path, out_dir=out_dir, post_id=post_id, at_seconds=at,
-            ffmpeg=ff, final_name=f"frame-{post_id}-p{k}.jpg"))
+        try:
+            results.append(extract_frame(
+                video_path, out_dir=out_dir, post_id=post_id, at_seconds=at,
+                ffmpeg=ff, final_name=f"frame-{post_id}-p{k}.jpg"))
+        except (FrameError, subprocess.SubprocessError):
+            # 3.19.0: PARTIAL pools are allowed — a prefix-only file covers
+            # the opening minutes, not the whole clip. Keep the moments that
+            # worked; only a total failure raises.
+            errors += 1
+    if not results:
+        raise FrameError("no pool moments could be extracted")
     pool_path(out_dir, post_id).write_text(
         json.dumps({"moments": [{"path": r.path, "at_seconds": r.at_seconds}
-                                for r in results]}, ensure_ascii=False),
+                                for r in results],
+                    "partial": bool(errors)}, ensure_ascii=False),
         encoding="utf-8")
     return results
 

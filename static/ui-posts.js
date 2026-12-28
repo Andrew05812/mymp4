@@ -867,11 +867,18 @@
       // под защитой — кеш-отрисовка может встретить запись без rendered_caption
       // (браузерный прогон поймал TypeError здесь).
       var cap = _previewCaptionHtml(d);
+      // 3.19.0 (owner: «не вижу сгенерированных описаний»): the locally
+      // generated ASR description is VISIBLE in the preview, first block.
+      var descBlock = d.description
+        ? '<div style="padding:6px 8px;margin:0 0 6px;border-left:3px solid #8b5cf6;' +
+          'background:rgba(139,92,246,.08);border-radius:6px;font-size:13px">' +
+          '🎙 ' + esc(d.description) + '</div>'
+        : '';
       var links = _previewLinksHtml(d);
       sheet.innerHTML =
         '<div class="theader"><h3>' + esc(ki.label) + ' · ' + esc(d.source && d.source.title || '') + '</h3><button type="button" class="x" data-close aria-label="Закрыть">✕</button></div>' +
         '<div class="pmedia">' + media + '</div>' +
-        '<div class="pcaption">' + cap + '</div>' +
+        '<div class="pcaption">' + descBlock + cap + '</div>' +
         '<div class="prow"><span>' + esc(fmtDate(d.ts)) + '</span><span>№' + d.origin_msg_id + '</span>' + links + '</div>' +
         '<div class="proute" data-testid="post-route-plan"><span class="hint">Предполагаемое назначение: загрузка…</span></div>' +
         '<div class="pfwd" data-testid="post-forward-history"><span class="hint">История ручных отправок: загрузка…</span></div>' +
@@ -880,7 +887,9 @@
         '  <button type="button" class="btn" data-act="send">Переслать</button>' +
         (d.kind === 'video'
           ? '  <input type="number" id="frameAtInput" min="0" step="1" placeholder="сек (пусто=рандом)" style="width:130px;font-size:12px" title="Точный момент кадра в секундах. Пусто — случайный.">'
-            + '  <button type="button" class="btn plain" data-act="frame">Новый кадр</button>' : '') +
+            + '  <button type="button" class="btn plain" data-act="frame">Новый кадр</button>'
+            + '  <button type="button" class="btn plain" data-act="gallery" title="Все сгенерированные кадры поста: выбрать или удалить">🖼 Кадры</button>'
+            + '  <button type="button" class="btn plain" data-act="asr" title="Локальная нейросеть расшифрует речь; описание встанет первым блоком над вашими ссылками">🎙 Описание</button>' : '') +
         '  <button type="button" class="btn plain" data-act="back">К источнику</button>' +
         '</div>';
       sheet.setAttribute('data-painted', String(d.id));
@@ -913,6 +922,10 @@
         };
         _applyFrameState(sheet, d, refine);
       }
+      var gal = sheet.querySelector('[data-act="gallery"]');
+      if (gal) gal.onclick = function () { tgvFrames(d.id); };
+      var asr = sheet.querySelector('[data-act="asr"]');
+      if (asr) asr.onclick = function () { tgvDescribe(d.id); };
   }
   function _previewCaptionHtml(d) {
     var rc = d.rendered_caption || null;
@@ -1097,11 +1110,24 @@
   // local transcription; the status endpoint reports done/error. The result
   // becomes the FIRST caption block on publish/edit (server-side).
   function tgvDescribe(postId) {
-    toast('Запущена локальная расшифровка (без интернета)…');
-    api('/api/posts/' + postId + '/describe', 'POST').then(function (r) {
-      if (r && r.state === 'running') pollDescribe(postId, 0);
-      else pollDescribe(postId, 0);
-    }).catch(function (e) { toast(e.message || 'Не удалось запустить', 'error'); });
+    // 3.19.0: an existing description is shown instead of blindly re-running
+    // the transcription.
+    api('/api/posts/' + postId + '/describe-status').then(function (st) {
+      if (st && st.state === 'done') {
+        if (st.description) toast('Описание: ' + String(st.description).slice(0, 160));
+        else toast('Речь в этом видео не распознана');
+        return;
+      }
+      if (st && st.state === 'running') {
+        toast('Расшифровка уже идёт…');
+        pollDescribe(postId, 0);
+        return;
+      }
+      toast('Запущена локальная расшифровка (без интернета)…');
+      api('/api/posts/' + postId + '/describe', 'POST').then(function () {
+        pollDescribe(postId, 0);
+      }).catch(function (e) { toast(e.message || 'Не удалось запустить', 'error'); });
+    }).catch(function () { toast('Статус недоступен', 'error'); });
   }
 
   function pollDescribe(postId, tries) {

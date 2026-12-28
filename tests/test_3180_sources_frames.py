@@ -187,3 +187,36 @@ def test_frame_gallery_rejects_foreign_names(env):
             assert r.status_code == 400, (bad, r.status_code)
             r = c.delete(f"/api/posts/{p.id}/frames/{bad}", headers=H())
             assert r.status_code in (400, 404), (bad, r.status_code)
+
+# ------------------------------------------------- 3.19.0 visibility fixes
+def test_gallery_includes_current_frame_without_pool(env):
+    """Owner: «не вижу галерею» — a post captured before the pool existed
+    still has frame-<id>.jpg; the gallery must show it, not be empty."""
+    posts = env["posts"]
+    p = _seed_video(posts, msg_id=88303)
+    frames_dir = env["frames_dir"]
+    auto = frames_dir / f"frame-{p.id}.jpg"
+    auto.write_bytes(JPEG)
+    env["db"].conn.execute("UPDATE posts SET frame_path=? WHERE id=?",
+                           (str(auto), p.id))
+    env["db"].conn.commit()
+    with TestClient(env["app"]) as c:
+        d = c.get(f"/api/posts/{p.id}/frames", headers=H()).json()
+        assert d["count"] == 1
+        assert d["frames"][0]["name"] == f"frame-{p.id}.jpg"
+        assert d["frames"][0]["current"] is True
+        # delete must NOT remove the auto (current) frame — pool slots only
+        r = c.delete(f"/api/posts/{p.id}/frames/frame-{p.id}.jpg", headers=H())
+        assert r.status_code == 400
+        assert auto.exists()
+
+
+def test_detail_carries_generated_description(env):
+    """Owner: «не вижу сгенерированных описаний» — the description travels
+    with the detail payload so the preview can SHOW it."""
+    posts = env["posts"]
+    p = _seed_video(posts, msg_id=88304)
+    env["db"].set_setting(f"desc:{p.id}", "Девушка готовит ужин")
+    with TestClient(env["app"]) as c:
+        d = c.get(f"/api/posts/{p.id}", headers=H()).json()
+        assert d.get("description") == "Девушка готовит ужин"

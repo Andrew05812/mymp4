@@ -249,3 +249,11 @@ test('3.18.0 frame gallery list/select/delete actions exist', async () => {
   assert.match(src, /\/frames\/select/, 'select calls the API');
   assert.match(src, /Удалить этот кадр/, 'delete confirms honestly');
 });
+
+test('3.19.0 preview exposes gallery + description + ASR actions', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /data-act="gallery"/, 'preview has the gallery button');
+  assert.match(src, /data-act="asr"/, 'preview has the describe button');
+  assert.match(src, /descBlock/, 'generated description is visible');
+});
