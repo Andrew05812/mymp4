@@ -75,6 +75,17 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
             if not access.is_access_granted(_uid):
                 raise HTTPException(status_code=403, detail="access expired or not granted")
 
+    @app.post("/api/sources/{channel_id}/retry-invite",
+              dependencies=[Depends(auth_dep)])
+    def retry_invite(channel_id: int):
+        """3.18.0: owner-triggered re-probe of a private source's invite
+        link. Clears a recorded permanent failure (the channel owner MAY
+        have enabled export since) and resolves in the background; the
+        state endpoint starts serving the link once it exists."""
+        clear_invite_fail(channel_id)
+        _schedule_invite(channel_id)
+        return {"ok": True, "started": True}
+
     @app.get("/healthz")
     async def healthz():
         conn = tg_client.is_connected()
@@ -171,11 +182,43 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                     it["open_link"] = cached
                     it["open_link_kind"] = "invite"
                     continue
+                # 3.18.0 (owner, 8th filing on private sources): a channel
+                # whose owner FORBADE invite export can NEVER produce a
+                # t.me/+hash link — the member-only t.me/c/ form silently
+                # does nothing on the owner's client. Record the honest
+                # reason and stop offering a dead link.
+                if _invite_fail_cached(cid):
+                    it["open_link"] = None
+                    it["open_link_kind"] = "blocked"
+                    it["open_block_reason"] = (
+                        "Владелец канала запретил экспорт ссылки-приглашения — "
+                        "канал откроется только участникам")
+                    continue
                 _schedule_invite(cid)
             if it.get("open_link") is None:
                 it["open_link"] = _links.channel_link(
                     it.get("username"), it.get("id")).url
         return items
+
+    def _invite_fail_cached(cid: int):
+        """3.18.0: a PERMANENT export failure (e.g. ChatAdminRequired).
+        Without this record every /api/state re-probe hammered Telegram for
+        a link that can never appear."""
+        try:
+            v = database.get_setting("invite_fail:" + str(cid))
+            return v or None
+        except Exception:
+            return None
+
+    def clear_invite_fail(cid: int) -> None:
+        """Retry hook (owner-triggered «проверить ссылку ещё раз»)."""
+        try:
+            database.conn.execute(
+                "DELETE FROM settings WHERE key=?",
+                ("invite_fail:" + str(cid),))
+            database.conn.commit()
+        except Exception:
+            pass
 
     def _invite_cached(cid: int):
         try:
@@ -196,6 +239,11 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
         # the wrong-module ImportError in the background task log).
         from telethon.tl.functions.messages import ExportChatInviteRequest
         from telethon.tl.types import PeerChannel
+        try:
+            if _invite_fail_cached(cid):
+                return  # permanent failure already recorded — never hammer
+        except Exception:
+            pass
         try:
             accts = database.accounts_for_channel(cid) or []
         except Exception:
@@ -220,7 +268,18 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                         link = "https://" + link
                     database.set_setting("invite:" + str(cid), link)
                     return
-            except Exception:
+            except Exception as e:
+                # 3.18.0: PERMANENT class — the channel owner forbade invite
+                # export (ChatAdminRequiredError, prod probe 28.12: 3 of 6).
+                # No retry will ever succeed; record it so the UI can be
+                # honest instead of serving a dead t.me/c/ link.
+                try:
+                    from telethon.errors import ChatAdminRequiredError
+                    if isinstance(e, ChatAdminRequiredError):
+                        database.set_setting(
+                            "invite_fail:" + str(cid), "export_denied")
+                except Exception:
+                    pass
                 continue
 
     def _schedule_invite(cid: int) -> None:

@@ -716,6 +716,7 @@
       '  <button type="button" class="btn" data-act="edit" style="width:100%;margin:3px 0">Редактировать описание</button>' +
       (p && p.kind === 'video'
         ? '  <button type="button" class="btn" data-act="frame" style="width:100%;margin:3px 0" title="Сгенерировать новый случайный кадр для видео">Новый кадр</button>'
+          + '  <button type="button" class="btn" data-act="frames" style="width:100%;margin:3px 0" title="Все уже сгенерированные кадры поста: выбрать, удалить">🖼 Кадры поста</button>'
           + '  <button type="button" class="btn" data-act="describe" style="width:100%;margin:3px 0" title="Локальная нейросеть расшифрует речь в видео; описание встанет первым блоком над вашими ссылками">🎙 Описание (нейросеть)</button>'
         : '') +
       '  <button type="button" class="btn" data-act="send" style="width:100%;margin:3px 0">Переслать</button>' +
@@ -740,6 +741,7 @@
         return;
       }
       else if (act === 'describe') { tgvDescribe(postId); return; }
+      else if (act === 'frames') { tgvFrames(postId); return; }
       else if (act === 'send') { state.selected = new Set([postId]); openForward(); }
       else if (act === 'open') { api('/api/posts/' + postId).then(function (d) { if (d.link && d.link.url) { var ol = window.tgvOpenLink || (window.TGV_LOGIC && window.TGV_LOGIC.tgvOpenLink); (ol ? ol(d.link.url) : window.open(d.link.url, '_blank')); } else toast('Ссылка недоступна', 'error'); }); }
       else if (act === 'delete') {
@@ -1029,6 +1031,68 @@
   // the owner never sees a scary timeout error while the server works. When
   // the post is already published, the server re-publishes the album with the
   // new frame and reports the honest outcome in publish_note.
+  // 3.18.0 (owner: «возможность просмотра/выбора всех уже сгенерированных
+  // кадров и удаления»): the POOL of frames extracted at intake IS the
+  // gallery. Select switches the post's current frame; delete removes the
+  // slot (the current one is protected server-side).
+  function tgvFrames(postId) {
+    api('/api/posts/' + postId + '/frames').then(function (d) {
+      var old = document.getElementById('tgvFramesSheet');
+      if (old) old.remove();
+      var frames = (d && d.frames) || [];
+      var rows = frames.map(function (f) {
+        return '<div style="display:flex;align-items:center;gap:8px;margin:5px 0">' +
+          '<img src="/api/frames/' + encodeURIComponent(f.name) + '" alt="кадр" ' +
+            'style="width:96px;border-radius:8px;display:block" loading="lazy">' +
+          '<div style="flex:1;font-size:12px;opacity:.85">момент ' +
+            (f.at_seconds != null ? esc(String(f.at_seconds)) + ' с' : '?') +
+            (f.current ? ' · <b>текущий</b>' : '') + '</div>' +
+          (f.current ? '' :
+            '<button type="button" class="btn" data-fsel="' + encodeURIComponent(f.name) +
+            '" style="font-size:12px;padding:4px 8px;margin:0">Выбрать</button>') +
+          '<button type="button" class="btn" data-fdel="' + encodeURIComponent(f.name) +
+            '" style="font-size:12px;padding:4px 8px;margin:0">Удалить</button></div>';
+      }).join('');
+      if (!rows) {
+        rows = '<div style="padding:8px;font-size:12px;opacity:.8">Кадров пока нет. ' +
+          '«Новый кадр» один раз скачает видео и сохранит до 3 моментов — они появятся здесь.</div>';
+      }
+      var sheet = el(
+        '<div id="tgvFramesSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:230;width:calc(100% - 28px);max-width:340px;padding:8px">' +
+        '  <div style="font-weight:600;margin-bottom:4px">Кадры поста #' + postId + '</div>' +
+        rows +
+        '  <button type="button" class="btn" data-fclose style="width:100%;margin-top:6px">Закрыть</button>' +
+        '</div>');
+      document.body.appendChild(sheet);
+      sheet.addEventListener('click', function (e) {
+        var s = e.target.closest('[data-fsel]');
+        if (s) {
+          api('/api/posts/' + postId + '/frames/select', 'POST',
+              { name: decodeURIComponent(s.dataset.fsel) }).then(function () {
+            toast('Кадр выбран');
+            sheet.remove();
+            invalidateThumb(postId, 1);
+            rehydratePostThumbs(postId);
+            refreshCatalog();
+          }).catch(function (err) { toast(err.message, 'error'); });
+          return;
+        }
+        var del = e.target.closest('[data-fdel]');
+        if (del) {
+          if (!confirm('Удалить этот кадр? Остальные и текущий кадр не меняются.')) return;
+          api('/api/posts/' + postId + '/frames/' + encodeURIComponent(del.dataset.fdel), 'DELETE')
+            .then(function () {
+              toast('Кадр удалён');
+              sheet.remove();
+              tgvFrames(postId);
+            }).catch(function (err) { toast(err.message, 'error'); });
+          return;
+        }
+        if (e.target.closest('[data-fclose]') || e.target === sheet) sheet.remove();
+      });
+    }).catch(function (err) { toast(err.message || 'Не удалось загрузить кадры', 'error'); });
+  }
+
   // 3.17.0: fully-local ASR description (TinyASR). The button starts the
   // local transcription; the status endpoint reports done/error. The result
   // becomes the FIRST caption block on publish/edit (server-side).

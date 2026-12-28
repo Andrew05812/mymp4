@@ -70,6 +70,13 @@ class TimedStreamingResponse(StreamingResponse):
 
 # Background single-video frame tasks (post_id -> Task), 2026-12-11.
 _frame_tasks: "dict[int, asyncio.Task]" = {}
+# 3.18.0 (owner: «ссылка на пост не открывается во время и некоторое время
+# после создания кадра»): a background frame download eats the single
+# MTProxy channel for MINUTES on big videos, starving every other Telegram
+# call (post resolution, taps, previews). Auto frame generation is now
+# capped at ONE concurrent download so the app stays responsive; manual
+# «Новый кадр» keeps its own bound (_regen_sem).
+_AUTO_FRAME_DL = asyncio.Semaphore(1)
 
 
 def _sniff_media_type(path) -> "str | None":
@@ -213,6 +220,18 @@ def _get_stream_sem() -> asyncio.Semaphore:
     return _stream_sem
 
 
+def _safe_pool_frame(frame_dir, post_id: int, name: str) -> "Path | None":
+    """3.18.0: a POOL frame file only — the name must be exactly
+    `frame-<post_id>-p<k>.jpg` and the file must exist inside frame_dir.
+    Anything else (traversal, the auto frame-<id>.jpg, other posts) is
+    rejected, so select/delete can never touch foreign files."""
+    import re
+    if not name or not re.fullmatch(rf"frame-{post_id}-p\d+\.jpg", name):
+        return None
+    fp = _safe_under(Path(frame_dir), Path(frame_dir) / name)
+    return fp
+
+
 def _safe_under(base: "Path", candidate: "Path") -> "Path | None":
     """Return `candidate` only if it resolves to a real file strictly inside
     `base`. Guards the public frame/media endpoints against `../` traversal
@@ -341,12 +360,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     except Exception as e:
                         log.warning("preview thumb post=%s: %s: %s",
                                     post_id, type(e).__name__, e)
-                    path = await media_cache.get_or_download(
-                        _c, it0["file_id"],
-                        Path(frame_dir).parent / "media-cache",
-                        key=f"{post_id}-1", media_type=it0["media_type"],
-                        origin_chat=p.origin_chat,
-                        origin_msg_id=it0.get("origin_msg_id") or p.origin_msg_id)
+                    async with _AUTO_FRAME_DL:
+                        path = await media_cache.get_or_download(
+                            _c, it0["file_id"],
+                            Path(frame_dir).parent / "media-cache",
+                            key=f"{post_id}-1", media_type=it0["media_type"],
+                            origin_chat=p.origin_chat,
+                            origin_msg_id=it0.get("origin_msg_id") or p.origin_msg_id)
                     if path is None:
                         log.warning("frame: post %s media not downloadable",
                                     post_id)
@@ -2731,6 +2751,93 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             _describe_tasks.add(t)
             t.add_done_callback(_describe_tasks.discard)
             return {"ok": True, "state": "running"}
+
+        # ---- 3.18.0 frame gallery (owner: «просмотр/выбор всех уже
+        # сгенерированных кадров и их удаление»). The POOL extracted at
+        # intake (frame-<id>-p<k>.jpg + sidecar) is the gallery source; the
+        # current frame is whichever path posts.frame_path points at.
+        @app.get("/api/posts/{post_id}/frames", dependencies=[Depends(auth_dep)])
+        def list_frames(post_id: int):
+            from app.core import frames as _fr
+            if frame_dir is None or post_store is None:
+                raise HTTPException(status_code=503,
+                                    detail="frames unavailable")
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            cur = Path(str(p.frame_path)).name if p.frame_path else ""
+            out = []
+            for m in _fr.load_pool(frame_dir, post_id):
+                if not isinstance(m, dict) or not m.get("path"):
+                    continue
+                fp = _safe_under(Path(frame_dir), Path(str(m["path"])))
+                if fp is None:
+                    continue
+                out.append({"name": fp.name,
+                            "at_seconds": m.get("at_seconds"),
+                            "current": fp.name == cur})
+            return {"ok": True, "count": len(out), "frames": out}
+
+        class FrameSelectIn(BaseModel):
+            name: str = Field(min_length=1, max_length=120)
+
+        @app.post("/api/posts/{post_id}/frames/select",
+                  dependencies=[Depends(auth_dep)])
+        def select_frame(post_id: int, r: FrameSelectIn):
+            if frame_dir is None or post_store is None:
+                raise HTTPException(status_code=503,
+                                    detail="frames unavailable")
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            fp = _safe_pool_frame(frame_dir, post_id, r.name)
+            if fp is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="такого кадра нет (только кадр-слоты этого поста)")
+            post_store.set_frame(post_id, str(fp), source="manual")
+            log.info("frame selected post=%s frame=%s", post_id, fp.name)
+            return {"ok": True, "name": fp.name}
+
+        @app.delete("/api/posts/{post_id}/frames/{name}",
+                    dependencies=[Depends(auth_dep)])
+        def delete_frame(post_id: int, name: str):
+            import json as _json
+
+            from app.core import frames as _fr
+            if frame_dir is None or post_store is None:
+                raise HTTPException(status_code=503,
+                                    detail="frames unavailable")
+            p = post_store.get(post_id)
+            if p is None:
+                raise HTTPException(status_code=404, detail="post not found")
+            fp = _safe_pool_frame(frame_dir, post_id, name)
+            if fp is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="такого кадра нет (только кадр-слоты этого поста)")
+            cur = Path(str(p.frame_path)).name if p.frame_path else ""
+            if name == cur:
+                raise HTTPException(
+                    status_code=409,
+                    detail="это текущий кадр — сначала выберите другой")
+            try:
+                fp.unlink()
+            except OSError as e:
+                raise HTTPException(status_code=500,
+                                    detail=f"не удалось удалить: {e}") from None
+            # keep the sidecar in sync (the deleted moment must not resurface)
+            try:
+                sp = _fr.pool_path(frame_dir, post_id)
+                blob = _json.loads(sp.read_text(encoding="utf-8"))
+                blob["moments"] = [m for m in (blob.get("moments") or [])
+                                   if str((m or {}).get("path", "")) != str(fp)]
+                sp.write_text(_json.dumps(blob, ensure_ascii=False),
+                              encoding="utf-8")
+            except Exception as e:
+                log.warning("pool sidecar sync post=%s: %s", post_id, e)
+            log.info("frame deleted post=%s frame=%s", post_id, name)
+            return {"ok": True, "deleted": name}
 
         # 3.7.5: frames are private media -- same access gate as the data API
         # (valid initData + allow-list + grant when the gate is on).

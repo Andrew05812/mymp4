@@ -240,3 +240,12 @@ test('3.17.0 local ASR describe action exists and polls honestly', async () => {
   assert.match(src, /describe-status/, 'status is polled, never faked');
   assert.match(src, /Речь не распознана/, 'empty transcript is honest');
 });
+
+test('3.18.0 frame gallery list/select/delete actions exist', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /data-act="frames"/, 'menu has the gallery button');
+  assert.match(src, /function tgvFrames/, 'gallery handler exists');
+  assert.match(src, /\/frames\/select/, 'select calls the API');
+  assert.match(src, /Удалить этот кадр/, 'delete confirms honestly');
+});
