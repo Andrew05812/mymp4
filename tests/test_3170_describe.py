@@ -149,6 +149,9 @@ def test_3220_fast_describe_uses_prefix_not_full_download(env, monkeypatch):
 
     monkeypatch.setattr(mc_mod, "fetch_prefix", _fake_prefix)
     monkeypatch.setattr(mc_mod, "get_or_download", _fake_full)
+    # CI has no ffmpeg binary — the PCM extraction itself is faked below
+    from app.core import frames as fr_mod
+    monkeypatch.setattr(fr_mod, "find_ffmpeg", lambda *a, **k: "ffmpeg")
     # the shared FakeTelegram._Msg carries no media attrs — attach a video
     # document so the fast branch has something to range-fetch (prod-realistic)
     from types import SimpleNamespace
@@ -207,6 +210,8 @@ def test_3220_full_describe_mode_is_default(env, monkeypatch):
         return vp
 
     monkeypatch.setattr(mc_mod, "get_or_download", _fake_full)
+    from app.core import frames as fr_mod
+    monkeypatch.setattr(fr_mod, "find_ffmpeg", lambda *a, **k: "ffmpeg")
     monkeypatch.setattr(mc_mod, "fetch_prefix",
                         lambda *a, **k: (_ for _ in ()).throw(
                             AssertionError("default mode must not fetch a prefix")))
