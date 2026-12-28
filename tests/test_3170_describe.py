@@ -10,6 +10,7 @@ server (reference-audio probe, 28.12) — CI has neither the .so nor the models.
 """
 import json
 import os
+import sqlite3
 import time
 
 os.environ.setdefault("API_ID", "1")
@@ -18,12 +19,48 @@ os.environ.setdefault("BOT_TOKEN", "TEST:BOT")
 os.environ.setdefault("OWNER_ID", "1")
 os.environ.setdefault("TARGET_CHAT", "-1000000000001")
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tests.test_3157_latency_publish import (
+    BOT,
+    OWNER,
     H,
+    FakeTelegram,
     _seed_video,
 )
+
+
+@pytest.fixture
+def env(tmp_path):
+    """Self-contained env (same construction as test_3164's _make_env2):
+    the cross-module `env` import from test_3157 was NOT collected by the
+    CI runner — a local fixture is the reliable pattern (CI 52281356522)."""
+    from app.api import build_app
+    from app.core import auth as authmod
+    from app.core import db as dbmod
+    from app.core import events as evmod
+    from app.core.password_auth import Access
+    from app.core.posts import PostStore
+    from app.core.queue import Queue
+    conn = sqlite3.connect(str(tmp_path / "db.sqlite3"),
+                           check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    db = dbmod.Database(conn)
+    el = evmod.EventLog(conn)
+    queue = Queue(conn, eventlog=el, worker_id="w-test")
+    posts = PostStore(conn)
+    access = Access(conn)
+    tg = FakeTelegram()
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir(exist_ok=True)
+    app = build_app(database=db, auth=authmod.TelegramAuth([BOT], OWNER, 3600),
+                    tg_client=tg, events=el, queue=queue,
+                    post_store=posts, access=access,
+                    frame_dir=frames_dir, auth_required=False)
+    yield {"conn": conn, "db": db, "posts": posts, "queue": queue,
+           "tg": tg, "app": app, "frames_dir": frames_dir}
+    conn.close()
 
 
 def _wait_describe(c, post_id, timeout=15.0):
