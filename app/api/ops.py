@@ -2422,15 +2422,24 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                         # moments it covers (best effort) so
                                         # later «Новый кадр» switches become
                                         # offline-instant without a download.
-                                        try:
-                                            await asyncio.to_thread(
-                                                frames.extract_pool, str(_pv),
-                                                out_dir=str(frame_dir),
-                                                post_id=post_id)
-                                        except Exception as _pe:
-                                            log.warning(
-                                                "frame pool (prefix) post=%s: %s",
-                                                post_id, _pe)
+                                        # 3.21.0: `total=_at` — the moments
+                                        # must live WITHIN the fetched bytes;
+                                        # the prefix metadata still claims the
+                                        # full clip length, and 0.5/0.8 of it
+                                        # are far beyond the prefix (prod:
+                                        # «no pool moments could be extracted»).
+                                        if _at >= frames._MIN_POOL_COVER_S:
+                                            try:
+                                                await asyncio.to_thread(
+                                                    frames.extract_pool,
+                                                    str(_pv),
+                                                    out_dir=str(frame_dir),
+                                                    post_id=post_id,
+                                                    total=_at)
+                                            except Exception as _pe:
+                                                log.warning(
+                                                    "frame pool (prefix) post=%s: %s",
+                                                    post_id, _pe)
                                         try:
                                             _pv.unlink()
                                         except OSError:
@@ -2704,6 +2713,10 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             if client is None:
                 raise RuntimeError("видео недоступно ни через один аккаунт")
             cache_dir = Path(frame_dir).parent / "media-cache"
+            # 3.21.0 (owner: «очень долго длится расшифровка»): report the
+            # HONEST stage — on a cold cache the slow part is the one-time
+            # media download through MTProxy, not the local ASR.
+            _describe_state[post_id]["stage"] = "downloading"
             vpath = await _mc_d.get_or_download(
                 client, item["file_id"], cache_dir,
                 key=f"{post_id}-1", media_type=item["media_type"],
@@ -2712,6 +2725,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             ff = _frames.find_ffmpeg()
             if not ff:
                 raise RuntimeError("ffmpeg не найден на сервере")
+            _describe_state[post_id]["stage"] = "extracting"
 
             def _extract() -> bytes:
                 return subprocess.run(
@@ -2720,6 +2734,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     capture_output=True, check=True).stdout
 
             pcm = await asyncio.to_thread(_extract)
+            _describe_state[post_id]["stage"] = "transcribing"
             title = (getattr(p, "caption", "") or "")[:200]
             text = await asyncio.to_thread(
                 _asr.transcribe, pcm, lang="ru", title=title or None)
@@ -2738,6 +2753,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 "description": st.get("description") or saved,
                 "error": st.get("error"),
                 "available": bool(_asr.available()),
+                "stage": st.get("stage") or "",
             }
 
         @app.post("/api/posts/{post_id}/describe", dependencies=[Depends(auth_dep)])

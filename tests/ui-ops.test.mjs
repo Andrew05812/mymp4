@@ -584,10 +584,10 @@ test('3.15.11 the sources tab always shows the build number', async () => {
   const src = readFileSync('index.html', 'utf8');
   // owner support loop: «какая версия у клиента» must be answerable at a
   // glance — the stale-client theory could not be proven or refuted before
-  assert.match(src, /const TGV_BUILD = '3\.20\.0'/, 'build constant exists');
+  assert.match(src, /const TGV_BUILD = '3\.21\.0'/, 'build constant exists');
   assert.match(src, /textContent = rc \+ ' · v' \+ TGV_BUILD/,
     'rowcount carries the build marker');
-  assert.equal((src.match(/\?v=3\.20\.0/g) || []).length, 4,
+  assert.equal((src.match(/\?v=3\.21\.0/g) || []).length, 4,
     'all four static refs bumped in lockstep');
 });
 
@@ -647,4 +647,17 @@ test('3.19.0 private sources open in-app posts; preview shows description', asyn
   assert.match(src, /data-openposts/, 'private sources carry the in-app action');
   assert.match(src, /tgvPosts\.openPosts|tgvPosts && window\.tgvPosts\.openPosts/,
     'tap opens the per-source post list');
+});
+
+test('3.21.0 private source taps open TELEGRAM first (owner: «именно в канал/группу»)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('index.html', 'utf8');
+  // the card body now carries the external link for EVERY source
+  assert.match(src, /const openUrl = s\.open_link \|\| null/,
+    'the external link is primary for public AND private');
+  // the in-app list moved to a small explicit chip
+  assert.match(src, /postChip/,
+    'the in-app list is an explicit «📄 посты» chip');
+  assert.doesNotMatch(src, /openKind !== 'invite'\) \? null/,
+    'no more dead-link suppression of t.me/c/ taps');
 });

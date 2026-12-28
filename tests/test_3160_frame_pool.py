@@ -82,6 +82,48 @@ def test_load_pool_missing_is_empty(tmp_path):
     assert frames.load_pool(tmp_path, 999) == []
 
 
+def test_extract_pool_total_overrides_probed_duration(tmp_path, monkeypatch):
+    """3.21.0: a PARTIAL (prefix) file still reports the FULL clip duration
+    in its metadata, so the default fractions all fall beyond the fetched
+    bytes and every moment failed (prod: «no pool moments could be
+    extracted» — «новый кадр не добавляется»). `total` pins the moments
+    INSIDE the covered seconds; probe_duration must not even be consulted."""
+    from app.core import frames
+
+    def _boom(p):
+        raise AssertionError("probe_duration must be skipped when total is set")
+
+    monkeypatch.setattr(frames, "probe_duration", _boom)
+    monkeypatch.setattr(frames, "find_ffmpeg", lambda *a, **k: "ffmpeg")
+    calls = []
+
+    def fake_extract(video_path, *, out_dir, post_id, at_seconds,
+                     fmt="jpg", final_name=None, **kw):
+        from pathlib import Path
+        calls.append(round(at_seconds, 1))
+        final = Path(out_dir) / (final_name or f"frame-{post_id}.{fmt}")
+        final.write_bytes(b"x")
+        return frames.FrameResult(path=str(final), width=640, height=360,
+                                  at_seconds=at_seconds)
+
+    monkeypatch.setattr(frames, "extract_frame", fake_extract)
+
+    # prefix covers 26s (prod case: 13.6 MB of a 447 s clip)
+    res = frames.extract_pool("/fake/prefix.mp4", out_dir=str(tmp_path),
+                              post_id=77, total=26.0)
+    assert res
+    # every moment is INSIDE the covered budget
+    assert all(0 < t <= 26.0 for t in calls), calls
+    pool = frames.load_pool(tmp_path, 77)
+    assert [p["at_seconds"] for p in pool] == sorted(calls)
+
+    # a meaningless tiny budget raises honestly (caller skips it)
+    import pytest
+    with pytest.raises(frames.FrameError):
+        frames.extract_pool("/fake/prefix.mp4", out_dir=str(tmp_path),
+                            post_id=78, total=1.0)
+
+
 # ------------------------------------------------------- API fast path
 def test_regen_rotates_pool_without_download(env):
     posts = env["posts"]

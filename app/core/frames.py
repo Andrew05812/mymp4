@@ -212,14 +212,28 @@ def pool_path(frame_dir, post_id: int) -> Path:
 
 def extract_pool(video_path: str, *, out_dir: str | Path,
                  post_id: int, ffmpeg: str | None = None,
-                 moments: tuple = POOL_MOMENTS) -> list[FrameResult]:
+                 moments: tuple = POOL_MOMENTS,
+                 total: float | None = None) -> list[FrameResult]:
     """Extract `moments` evenly-spread frames into distinct slot files and
     write the sidecar. Best-effort by contract: the caller wraps it in
-    try/except (a failed pool must never break the normal frame flow)."""
+    try/except (a failed pool must never break the normal frame flow).
+
+    3.21.0: `total` overrides the probed duration. A PARTIAL (prefix) file
+    reports the FULL clip length in its metadata, so the default fractions
+    (0.2/0.5/0.8 of the whole clip) all fall beyond the bytes that were
+    actually fetched — every moment failed and the pool stayed empty (prod:
+    «no pool moments could be extracted», owner: «новый кадр не добавляется»).
+    The prefix caller passes the covered moment as `total`."""
     ff = ffmpeg or find_ffmpeg()
     if not ff:
         raise FrameError("ffmpeg not found on PATH")
-    duration = probe_duration(video_path)
+    if total is not None:
+        try:
+            duration = float(total)
+        except (TypeError, ValueError):
+            duration = 0.0
+    else:
+        duration = probe_duration(video_path)
     if duration < _MIN_DURATION_FOR_FRAME:
         raise FrameError("clip too short for a reliable frame pool")
     out_dir = Path(out_dir)
@@ -267,6 +281,9 @@ def load_pool(frame_dir, post_id: int) -> list[dict]:
 PREFIX_CAP_BYTES = 12 * 1024 * 1024  # auto-moment prefix cap
 _PREFIX_MIN_BYTES = 1 << 20          # below this a whole file is cheap
 _PREFIX_MIN_FILE_BYTES = 16 * 1024 * 1024  # below this: full download wins
+# 3.21.0: a prefix pool below this covered-seconds budget is meaningless —
+# the moments would all land in the first second(s) of the clip.
+_MIN_POOL_COVER_S = 8.0
 
 
 def prefix_plan(size, duration, at_seconds=None, *,

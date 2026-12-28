@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-title" content="mymp4">
 <title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=3.20.0"></script>
+<script src="/static/ui-logic.js?v=3.21.0"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.20.0">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.21.0">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -704,7 +704,7 @@ function renderStats() {
 const PREF_KEY = 'tgv3.4.prefs';
 // 3.15.11: single source of truth for the visible build marker. Keep in
 // sync with the ?v= cache-buster of every static asset.
-const TGV_BUILD = '3.20.0';
+const TGV_BUILD = '3.21.0';
 
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; }
@@ -871,28 +871,28 @@ function renderSources() {
     d.className = 'src' + (s.live === false ? ' notlive' : '');
     d.dataset.testid = 'source';
     const titleText = s.title || ('Источник ' + s.id);
-    // 3.15.9 (owner: private sources must open too): EVERY source name is
-    // clickable — t.me/<username> for public, the member-only t.me/c/<id>
-    // form for private channels/groups (server-provided open_link).
-    // 3.19.0 (owner: «приватные источники всё ещё не кликабельны — не
-    // переходит В источник для просмотра постов»): for private sources the
-    // PRIMARY action is now the IN-APP post list (the bot captures them;
-    // the owner is not a channel member so external t.me/c/ links can never
-    // open for him). A cached invite (t.me/+hash) additionally keeps the
-    // external ↗ — that one really opens in Telegram.
+    // 3.21.0 (owner: «при нажатии должно именно перекидывать в канал/группу»):
+    // the PRIMARY tap on ANY source — public or private — opens it in
+    // TELEGRAM: t.me/<username> for public, the member-only t.me/c/<id>
+    // form for private channels (works for members; a cached invite
+    // t.me/+hash always works). The in-app post list is no longer the main
+    // action — it lives in a small explicit «📄 посты» chip on the card.
     const isPriv = !s.username;
     const openKind = s.open_link_kind || '';
-    const openUrl = (isPriv && openKind !== 'invite') ? null : (s.open_link || null);
-    const inappAttr = (isPriv && openKind !== 'invite')
-      ? ' data-openposts="' + s.id + '"' : '';
+    const openUrl = s.open_link || null;
+    const inappAttr = isPriv ? ' data-openposts="' + s.id + '"' : '';
     // 3.16.3: the WHOLE card body is the tap target (owner: «при нажатии на
     // источник не переходит») — title, badges and meta row all open it, and
     // a visible marker marks every openable name.
-    const openAttr = (inappAttr + (openUrl ? ' data-openurl="' + esc(openUrl) + '"' : '')) || '';
+    const openAttr = (openUrl ? ' data-openurl="' + esc(openUrl) + '"' : '') || inappAttr;
     const nameClass = 'name' + (openAttr ? ' link' : '');
     const openAff = openUrl
       ? ' <span aria-hidden="true" style="opacity:.55;font-size:11px">↗</span>'
       : (isPriv ? ' <span aria-hidden="true" style="opacity:.55;font-size:11px">📄 посты</span>' : '');
+    const postChip = isPriv && openUrl
+      ? '<span class="badge"' + inappAttr + ' title="Записи этого источника внутри приложения" ' +
+        'style="cursor:pointer;text-transform:none;font-size:11px;padding:3px 8px">📄 посты</span>'
+      : '';
     const accBadge = (s.account_id && s.account_id !== 1)
       ? '<span class="badge acc" title="Обслуживает аккаунт #' + s.account_id + '">👤 акк. #' + s.account_id + '</span>' : '';
     // FR-11 (product-completion): show EVERY reading account that can access
@@ -907,7 +907,7 @@ function renderSources() {
     // honestly instead of implying the channel is unreachable. Public
     // sources already open via the name link above (t.me/<username>).
     const privBadge = !s.username
-      ? '<span class="badge priv" title="Приватный канал: нажмите на название — его посты откроются прямо в приложении. Точечные ссылки на посты — ↗ в «Постах» и «Очереди».">🔒 приватный</span>' : '';
+      ? '<span class="badge priv" title="Приватный канал: нажмите на название — откроется в Telegram. Чип «📄 посты» — те же записи внутри приложения.">🔒 приватный</span>' : '';
     // 3.20.0 (owner: «убери эту мешающую надпись, всё должно быть
     // кликабельно»): the blocked-invite badge is GONE — a private
     // source is always clickable and opens its captured posts in-app. The
@@ -922,7 +922,7 @@ function renderSources() {
       '<div class="avatar" data-av="' + s.id + '"><span class="av-initial">' + esc((titleText || '?')[0].toUpperCase()) + '</span><img alt="" class="av-img" hidden></div>' +
       '<div class="body"' + openAttr + '>' +
         '<div class="' + nameClass + '"' + openAttr + '>' + esc(titleText) + openAff + '</div>' +
-        '<div class="badges">' + kindBadge(s.kind) + privBadge +
+        '<div class="badges">' + kindBadge(s.kind) + privBadge + postChip +
           (cn ? '<span class="badge cat">' + esc(cn) + '</span>' : '') +
           accBadge + readersBadge + notliveBadge +
           (S.paused && S.paused[s.id] ? '<span class="badge pause" data-paused="' + s.id + '" title="Пауза: ' + esc(pauseLabel(S.paused[s.id])) + '">⏸ ' + esc(pauseLabel(S.paused[s.id])) + '</span>' : '') + '</div>' +
@@ -1607,7 +1607,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.20.0"></script>
+<script src="/static/ui-ops.js?v=3.21.0"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1655,6 +1655,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.20.0"></script>
+<script src="/static/ui-posts.js?v=3.21.0"></script>
 </body>
 </html>

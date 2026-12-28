@@ -238,7 +238,7 @@ test('3.17.0 local ASR describe action exists and polls honestly', async () => {
   assert.match(src, /Описание видео \(нейросеть\)/, 'button is labelled');
   assert.match(src, /function tgvDescribe/, 'describe handler exists');
   assert.match(src, /describe-status/, 'status is polled, never faked');
-  assert.match(src, /Речь не распознана/, 'empty transcript is honest');
+  assert.match(src, /не распознана/, 'empty transcript is honest');
 });
 
 test('3.18.0 frame gallery list/select/delete actions exist', async () => {
@@ -268,10 +268,33 @@ test('3.20.0 gallery thumbnails load authenticated; description is a friendly pa
   assert.match(src, /data-fimg/, 'thumbnails render through the fetch');
   assert.doesNotMatch(src, /<img src="\/api\/frames/, 'no bare frame <img> left');
   // tap-a-cell selection + per-cell delete
-  assert.match(src, /data-fcell/, 'cells select on tap');
+  assert.match(src, /data-fk/, 'cells open the viewer');
   assert.match(src, /✓ текущий/, 'the current frame is marked');
   // the description panel replaces the cryptic toast
   assert.match(src, /function _showDescriptionPanel/, 'description panel exists');
   assert.match(src, /Повторить/, 'panel offers a retry');
   assert.match(src, /_previewDescBlock/, 'one desc block builder for paint AND refine');
+});
+
+test('3.21.0 frame viewer + live transcription stages', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('static/ui-posts.js', 'utf8');
+  const ops = readFileSync('app/api/ops.py', 'utf8');
+  const framesMod = readFileSync('app/core/frames.py', 'utf8');
+  // full-size viewer with actions (owner: «красивый, удобный, многофункциональный»)
+  assert.match(src, /tgvFrameViewer/, 'full-size viewer exists');
+  assert.match(src, /Сделать текущим/, 'viewer can select');
+  assert.match(src, /⏳/, 'visible loading state instead of a black square');
+  // honest stages: the slow part is the one-time download, not the ASR
+  assert.match(src, /_DESC_STAGES/, 'stage texts exist');
+  assert.match(src, /_liveDescribePanel/, 'live panel exists');
+  assert.match(ops, /"stage".*"stage"|\["stage"\] =/, 'backend reports stages');
+  assert.match(ops, /_describe_state\[post_id\]\["stage"\] = "transcribing"/);
+  // prefix pool moments stay INSIDE the fetched bytes
+  assert.match(framesMod, /total: float \| None = None/,
+    'extract_pool accepts a covered-seconds budget');
+  assert.match(ops, /total=_at/,
+    'the prefix caller passes the covered moment');
+  assert.match(framesMod, /_MIN_POOL_COVER_S/,
+    'meaningless tiny pools are skipped');
 });

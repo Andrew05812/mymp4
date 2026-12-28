@@ -1073,99 +1073,198 @@
       var old = document.getElementById('tgvFramesSheet');
       if (old) old.remove();
       var frames = (d && d.frames) || [];
+      var _furl = {};   // name -> blob URL, cached for the whole session
+      function frameUrl(name, cb) {
+        if (_furl[name]) { cb(_furl[name]); return; }
+        _frameThumb(name, function (url) {
+          if (url) _furl[name] = url;
+          cb(url);
+        });
+      }
+      function afterChange(msg) {
+        invalidateThumb(postId, 1);
+        rehydratePostThumbs(postId);
+        refreshCatalog();
+        toast(msg, 'success');
+      }
+      function viewer(idx) {
+        var f = frames[idx];
+        if (!f) return;
+        var oldV = document.getElementById('tgvFrameViewer');
+        if (oldV) oldV.remove();
+        var lbl = f.at_seconds != null ? (Math.round(f.at_seconds) + ' с от начала') : 'момент ' + (idx + 1);
+        var v = el(
+          '<div id="tgvFrameViewer" style="position:fixed;inset:0;z-index:260;background:rgba(0,0,0,.82);' +
+          'display:flex;align-items:center;justify-content:center;padding:14px">' +
+          '  <div style="background:var(--sec,#1c1c1e);border-radius:16px;max-width:420px;width:100%;padding:12px">' +
+          '    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
+          '      <b style="font-size:14px">🖼 Кадр · ' + lbl + (f.current ? ' · <span style="color:#34c759">текущий</span>' : '') + '</b>' +
+          '      <button type="button" class="ghost" data-vclose style="min-height:32px;padding:4px 10px">✕</button>' +
+          '    </div>' +
+          '    <div data-vph style="width:100%;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center;background:#101010;border-radius:10px;color:#888;font-size:12px">⏳ Загрузка…</div>' +
+          '    <img data-vimg alt="Кадр поста" hidden style="width:100%;border-radius:10px;display:block">' +
+          '    <div style="display:flex;gap:8px;margin-top:10px">' +
+          (f.current ? '' :
+            '      <button type="button" class="btn" data-vsel style="flex:1">Сделать текущим</button>' +
+            '      <button type="button" class="btn" data-vdel style="flex:1;color:#ff6b6b">Удалить</button>') +
+          '    </div>' +
+          '  </div>' +
+          '</div>');
+        document.body.appendChild(v);
+        frameUrl(f.name, function (url) {
+          var ph = v.querySelector('[data-vph]');
+          var im = v.querySelector('[data-vimg]');
+          if (url) { im.src = url; im.hidden = false; if (ph) ph.remove(); }
+          else if (ph) { ph.textContent = '🖼 Превью недоступно'; }
+        });
+        v.addEventListener('click', function (e) {
+          if (e.target.closest('[data-vclose]') || e.target === v) { v.remove(); return; }
+          if (e.target.closest('[data-vsel]')) {
+            api('/api/posts/' + postId + '/frames/select', 'POST', { name: f.name })
+              .then(function () { v.remove(); afterChange('Этот кадр теперь основной'); tgvFrames(postId); })
+              .catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (e.target.closest('[data-vdel]')) {
+            if (!confirm('Удалить этот вариант кадра?')) return;
+            api('/api/posts/' + postId + '/frames/' + encodeURIComponent(f.name), 'DELETE')
+              .then(function () { v.remove(); afterChange('Кадр удалён'); tgvFrames(postId); })
+              .catch(function (err) { toast(err.message, 'error'); });
+          }
+        });
+      }
       var cells = frames.map(function (f, i) {
         var name = esc(f.name);
         var lbl = f.at_seconds != null ? (Math.round(f.at_seconds) + ' с') : 'момент ' + (i + 1);
-        return '<div data-fcell="' + (f.current ? '' : name) + '" style="position:relative;' +
-          'border:2px solid ' + (f.current ? '#34c759' : 'rgba(127,127,127,.25)') + ';' +
-          'border-radius:10px;overflow:hidden;' + (f.current ? '' : 'cursor:pointer') + '">' +
-          '<img data-fimg="' + name + '" alt="' + (f.current ? 'Текущий кадр' : 'Кадр ' + lbl) + '" ' +
-            'style="width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#000">' +
-          '<div style="position:absolute;left:0;right:0;bottom:0;padding:3px 6px;' +
-            'font-size:11px;background:rgba(0,0,0,.55);color:#fff;display:flex;justify-content:space-between;align-items:center">' +
-            '<span>' + (f.current ? '✓ текущий · ' : '') + lbl + '</span>' +
-            (f.current ? '' : '<button type="button" data-fdel="' + name + '" ' +
-              'style="border:0;background:none;color:#ffb3b3;font-size:13px;padding:0 2px" ' +
-              'title="Удалить этот вариант кадра">✕</button>') +
-          '</div></div>';
+        return '<div data-fk="' + i + '" style="position:relative;border:2px solid ' +
+          (f.current ? '#34c759' : 'rgba(127,127,127,.25)') + ';border-radius:12px;' +
+          'overflow:hidden;cursor:pointer;background:#101010">' +
+          '<div data-fph="' + i + '" style="width:100%;aspect-ratio:16/9;display:flex;' +
+            'align-items:center;justify-content:center;color:#888;font-size:12px">⏳</div>' +
+          '<img data-fimg="' + name + '" data-fki="' + i + '" alt="Кадр ' + lbl + '" hidden ' +
+            'style="width:100%;aspect-ratio:16/9;object-fit:cover;display:block">' +
+          '<div style="position:absolute;left:0;right:0;bottom:0;padding:4px 8px;font-size:11px;' +
+            'background:rgba(0,0,0,.55);color:#fff;pointer-events:none">' +
+            (f.current ? '✓ текущий · ' : '') + lbl + '</div>' +
+          '</div>';
       }).join('');
       var rows = cells
-        ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px">' + cells + '</div>' +
-          '<div style="font-size:11px;opacity:.65;margin-top:6px">Нажмите на кадр, чтобы сделать его кадром поста. ✕ — удалить вариант.</div>'
+        ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">' + cells + '</div>' +
+          '<div style="font-size:11px;opacity:.65;margin-top:8px">Нажмите на кадр — большое превью, выбор основным и удаление.</div>'
         : '<div style="padding:10px 8px;font-size:13px">Кадров пока нет. Нажмите «Новый кадр» ' +
-          'в просмотре поста — видео скачается один раз, и здесь появятся до 3 вариантов.</div>';
+          'в просмотре поста — видео скачается один раз (только нужный фрагмент), ' +
+          'и здесь появятся варианты кадров.</div>';
       var sheet = el(
-        '<div id="tgvFramesSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:230;width:calc(100% - 24px);max-width:360px;padding:10px;max-height:60vh;overflow:auto">' +
+        '<div id="tgvFramesSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:230;width:calc(100% - 24px);max-width:380px;padding:12px;max-height:64vh;overflow:auto">' +
         '  <div style="font-weight:600">🖼 Кадры поста #' + postId + (frames.length ? ' · ' + frames.length + ' шт.' : '') + '</div>' +
         rows +
-        '  <button type="button" class="btn" data-fclose style="width:100%;margin-top:8px">Закрыть</button>' +
+        '  <button type="button" class="btn" data-fclose style="width:100%;margin-top:10px">Закрыть</button>' +
         '</div>');
       document.body.appendChild(sheet);
-      // authenticated thumbnails (a bare <img> has no X-Init-Data)
+      // authenticated thumbnails (a bare <img> has no X-Init-Data) with an
+      // honest ⏳ → картинка / «нет превью» flow instead of a black square
       sheet.querySelectorAll('[data-fimg]').forEach(function (img) {
-        _frameThumb(img.getAttribute('data-fimg'), function (url) {
-          if (url) { img.src = url; return; }
-          var ph = document.createElement('div');
-          ph.textContent = '🖼 нет превью';
-          ph.style.cssText = 'width:100%;aspect-ratio:16/9;display:flex;align-items:center;' +
-            'justify-content:center;background:#141414;color:#999;font-size:12px';
-          if (img.parentElement) img.parentElement.replaceChild(ph, img);
+        frameUrl(img.getAttribute('data-fimg'), function (url) {
+          if (url) {
+            img.src = url; img.hidden = false;
+            var ph = sheet.querySelector('[data-fph="' + img.getAttribute('data-fki') + '"]');
+            if (ph) ph.remove();
+          } else {
+            var p2 = sheet.querySelector('[data-fph="' + img.getAttribute('data-fki') + '"]');
+            if (p2) p2.textContent = '🖼 нет превью';
+          }
         });
       });
       sheet.addEventListener('click', function (e) {
-        var del = e.target.closest('[data-fdel]');
-        if (del) {
-          e.stopPropagation();
-          if (!confirm('Удалить этот вариант кадра? Текущий кадр не изменится.')) return;
-          api('/api/posts/' + postId + '/frames/' + encodeURIComponent(del.dataset.fdel), 'DELETE')
-            .then(function () { toast('Кадр удалён'); tgvFrames(postId); })
-            .catch(function (err) { toast(err.message, 'error'); });
-          return;
-        }
-        var cell = e.target.closest('[data-fcell]');
-        if (cell && cell.dataset.fcell) {
-          api('/api/posts/' + postId + '/frames/select', 'POST',
-              { name: cell.dataset.fcell }).then(function () {
-            toast('Этот кадр теперь основной');
-            sheet.remove();
-            invalidateThumb(postId, 1);
-            rehydratePostThumbs(postId);
-            refreshCatalog();
-          }).catch(function (err) { toast(err.message, 'error'); });
-          return;
-        }
+        var cell = e.target.closest('[data-fk]');
+        if (cell) { viewer(+cell.getAttribute('data-fk')); return; }
         if (e.target.closest('[data-fclose]') || e.target === sheet) sheet.remove();
       });
     }).catch(function (err) { toast(err.message || 'Не удалось загрузить кадры', 'error'); });
   }
 
-  // 3.17.0: fully-local ASR description (TinyASR). The button starts the
-  // local transcription; the status endpoint reports done/error. The result
-  // becomes the FIRST caption block on publish/edit (server-side).
+  // 3.21.0 (owner: «сделай красивый интерфейс, удобным и многофункциональным»):
+  // the transcription panel shows the HONEST stage live (загрузка → извлечение
+  // звука → расшифровка) and turns into the result panel when done — no more
+  // a long silent wait and cryptic toasts.
+  var _DESC_STAGES = {
+    downloading: '⬇ Загружаю видео с Telegram… (только при первом запуске — дальше кеш)',
+    extracting: '🎞 Извлекаю звуковую дорожку…',
+    transcribing: '🧠 Расшифровываю речь локальной нейросетью… (без интернета)'
+  };
   function tgvDescribe(postId) {
-    // 3.20.0 (owner: «с описанием не понятно ничего»): instead of a cryptic
-    // toast, an honest panel — either the stored description with actions,
-    // or a clear explanation with a retry button.
     api('/api/posts/' + postId + '/describe-status').then(function (st) {
       if (st && st.state === 'done') {
         _showDescriptionPanel(postId, st.description || '');
         return;
       }
       if (st && st.state === 'running') {
-        toast('Расшифровка уже идёт — это займёт до пары минут…');
-        pollDescribe(postId, 0);
+        _liveDescribePanel(postId, st.stage);
         return;
       }
-      toast('Расшифровка речи запущена (локально, без интернета)…');
       api('/api/posts/' + postId + '/describe', 'POST').then(function () {
-        pollDescribe(postId, 0);
+        _liveDescribePanel(postId, '');
       }).catch(function (e) { toast(e.message || 'Не удалось запустить', 'error'); });
     }).catch(function () { toast('Статус недоступен', 'error'); });
   }
 
-  function _showDescriptionPanel(postId, text) {
+  function _descPanelShell(postId) {
     var old = document.getElementById('tgvDescSheet');
     if (old) old.remove();
+    var sheet = el(
+      '<div id="tgvDescSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:230;width:calc(100% - 24px);max-width:380px;padding:12px">' +
+      '  <div style="font-weight:600;margin-bottom:6px">🎙 Описание поста #' + postId + '</div>' +
+      '  <div data-dbody></div>' +
+      '  <div style="display:flex;gap:8px;margin-top:10px" data-dactions></div>' +
+      '</div>');
+    document.body.appendChild(sheet);
+    return sheet;
+  }
+
+  function _liveDescribePanel(postId, stage) {
+    var sheet = _descPanelShell(postId);
+    sheet.querySelector('[data-dbody]').innerHTML =
+      '<div data-dstage style="font-size:13px;line-height:1.5;padding:8px 10px;' +
+      'background:rgba(139,92,246,.10);border-left:3px solid #8b5cf6;border-radius:6px">' +
+      (_DESC_STAGES[stage] || '⚙ Запуск…') + '</div>' +
+      '<div style="font-size:11px;opacity:.65;margin-top:6px">Можно закрыть — результат сам появится в описании поста.</div>';
+    sheet.querySelector('[data-dactions]').innerHTML =
+      '<button type="button" class="btn" data-dclose style="flex:1">Закрыть</button>';
+    sheet.addEventListener('click', function (e) {
+      if (e.target.closest('[data-dclose]') || e.target === sheet) sheet.remove();
+    });
+    var tries = 0;
+    (function tick() {
+      if (tries++ > 150) return;   // ~10 minutes, then stay silent
+      setTimeout(function () {
+        if (!document.getElementById('tgvDescSheet')) return;  // closed
+        api('/api/posts/' + postId + '/describe-status').then(function (st) {
+          if (!st) { tick(); return; }
+          if (st.state === 'done' || st.state === 'error') {
+            _showDescriptionPanel(postId, (st.state === 'done' && st.description) || '');
+            if (st.state === 'done') { refreshCatalog(); _repaintPreview(postId); }
+            else toast(st.error || 'Не удалось расшифровать', 'error');
+            return;
+          }
+          var stEl = sheet.querySelector('[data-dstage]');
+          if (stEl) stEl.textContent = _DESC_STAGES[st.stage] || '⚙ Обрабатываю…';
+          tick();
+        }).catch(function () { tick(); });
+      }, 4000);
+    })();
+  }
+
+  function _repaintPreview(postId) {
+    var pv = document.getElementById('previewModal');
+    var psh = document.getElementById('previewSheet');
+    if (pv && pv.classList.contains('open') && psh &&
+        String(psh.getAttribute('data-painted') || '') === String(postId)) {
+      try { openPreview(postId); } catch (e) { /* noop */ }
+    }
+  }
+
+  function _showDescriptionPanel(postId, text) {
+    var sheet = _descPanelShell(postId);
     var body = text
       ? '<div style="white-space:pre-wrap;font-size:13px;line-height:1.45;padding:8px 10px;' +
         'background:rgba(139,92,246,.10);border-left:3px solid #8b5cf6;border-radius:6px;max-height:32vh;overflow:auto">' +
@@ -1174,62 +1273,20 @@
       : '<div style="font-size:13px;padding:6px 2px">В этом видео речь не распознана — ' +
         'возможно, голосовой дорожки нет или она шумная. Расшифровка идёт локально, ' +
         'без интернета.</div>';
-    var sheet = el(
-      '<div id="tgvDescSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:230;width:calc(100% - 24px);max-width:360px;padding:12px">' +
-      '  <div style="font-weight:600;margin-bottom:6px">🎙 Описание поста #' + postId + '</div>' +
-      body +
-      '  <div style="display:flex;gap:8px;margin-top:10px">' +
-      '    <button type="button" class="btn" data-dclose style="flex:1">Закрыть</button>' +
-      '    <button type="button" class="btn plain" data-dredo style="flex:1">Повторить</button>' +
-      '  </div>' +
-      '</div>');
-    document.body.appendChild(sheet);
+    sheet.querySelector('[data-dbody]').innerHTML = body;
+    sheet.querySelector('[data-dactions]').innerHTML =
+      '<button type="button" class="btn" data-dclose style="flex:1">Закрыть</button>' +
+      '<button type="button" class="btn plain" data-dredo style="flex:1">Повторить</button>';
     sheet.addEventListener('click', function (e) {
       if (e.target.closest('[data-dredo]')) {
         sheet.remove();
-        toast('Повторная расшифровка запущена…');
-        api('/api/posts/' + postId + '/describe', 'POST')
-          .then(function () { pollDescribe(postId, 0); })
-          .catch(function (err) { toast(err.message || 'Не удалось запустить', 'error'); });
+        api('/api/posts/' + postId + '/describe', 'POST').then(function () {
+          _liveDescribePanel(postId, '');
+        }).catch(function (err) { toast(err.message || 'Не удалось запустить', 'error'); });
         return;
       }
       if (e.target.closest('[data-dclose]') || e.target === sheet) sheet.remove();
     });
-  }
-
-  function pollDescribe(postId, tries) {
-    if (tries > 120) {
-      toast('Расшифровка всё ещё идёт — результат появится в описании поста позже', 'error');
-      return;
-    }
-    setTimeout(function () {
-      api('/api/posts/' + postId + '/describe-status', 'GET').then(function (st) {
-        if (!st) return;
-        if (st.state === 'done') {
-          refreshCatalog();
-          // 3.20.0: if this post is open in the preview, repaint it so the
-          // new 🎙 description block appears right away — no hunting.
-          var pv = document.getElementById('previewModal');
-          var psh = document.getElementById('previewSheet');
-          if (pv && pv.classList.contains('open') && psh &&
-              String(psh.getAttribute('data-painted') || '') === String(postId)) {
-            try { openPreview(postId); } catch (e) { /* noop */ }
-          }
-          if (st.description) {
-            toast('Описание готово — добавьте его кнопкой «Описание» или смотрите в просмотре поста');
-            _showDescriptionPanel(postId, st.description);
-          } else {
-            toast('Речь не распознана — возможно, в видео нет голосовой дорожки или она шумная', 'error');
-          }
-          return;
-        }
-        if (st.state === 'error') {
-          toast(st.error || 'Не удалось расшифровать', 'error');
-          return;
-        }
-        pollDescribe(postId, tries + 1);
-      }).catch(function () { pollDescribe(postId, tries + 1); });
-    }, 4000);
   }
 
   function tgvRegenFrame(postId, fr, atSeconds, opts) {
