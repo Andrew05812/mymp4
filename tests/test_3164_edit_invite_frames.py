@@ -18,8 +18,7 @@ from urllib.parse import urlencode
 
 from fastapi.testclient import TestClient
 
-from tests.test_3157_latency_publish import (  # noqa: F401
-    BOT, OWNER, H, _seed_video, _publish, _FrameRes, JPEG)
+from tests.test_3157_latency_publish import BOT, JPEG, OWNER, H, _FrameRes, _publish, _seed_video
 
 
 class _Msg:
@@ -29,10 +28,15 @@ class _Msg:
         self.photo = object() if photo else None
         self._fake = fake
 
-    async def edit(self, file=None, caption=None, parse_mode=None):
+    async def edit(self, file=None, text=None, parse_mode=None):
+        # STRICT: mirrors telethon's real Message.edit -> edit_message()
+        # signature, which has text= and NO caption= (prod TypeError
+        # 28.12: "edit_message() got an unexpected keyword argument
+        # 'caption'" silently forced delete+re-send). A lenient fake
+        # here masked the bug — never loosen this.
         if self._fake is not None:
             self._fake.media_edits.append(
-                {"id": self.id, "file": file, "caption": caption,
+                {"id": self.id, "file": file, "text": text,
                  "parse_mode": parse_mode})
         return self
 
@@ -155,7 +159,7 @@ def test_republish_edits_in_place(tmp_path, monkeypatch):
         me = env["tg"].media_edits[0]
         assert me["id"] == 555
         assert me["file"].endswith(f"frame-{p.id}.jpg")
-        assert "текст" in (me["caption"] or "")
+        assert "текст" in (me["text"] or "")
         # NO new message, NO deletion — the id and the channel link stay
         assert env["tg"].sent == []
         assert env["tg"].deleted == []

@@ -2546,9 +2546,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                     if getattr(om, "photo", None) is None:
                                         continue
                                     try:
+                                        # edit_message() takes text=, NOT
+                                        # caption= (prod TypeError 28.12:
+                                        # "unexpected keyword 'caption'" forced
+                                        # the delete+re-send fallback).
                                         await om.edit(
                                             file=str(res.path),
-                                            caption=_rt(cap) if cap else cap,
+                                            text=_rt(cap) if cap else None,
                                             parse_mode="HTML" if cap else None)
                                         edited = True
                                     except _MNME:
