@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-title" content="mymp4">
 <title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=3.22.3"></script>
+<script src="/static/ui-logic.js?v=3.22.4"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.22.3">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.22.4">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -711,7 +711,11 @@ function renderStats() {
 const PREF_KEY = 'tgv3.4.prefs';
 // 3.15.11: single source of truth for the visible build marker. Keep in
 // sync with the ?v= cache-buster of every static asset.
-const TGV_BUILD = '3.22.3';
+const TGV_BUILD = '3.22.4';
+// 3.22.4 (owner files the same complaint list repeatedly): the version
+// also lives in the WINDOW TITLE — Telegram renders document.title in
+// its own top bar, so a stale WebView is spotted without scrolling.
+try { document.title = 'mymp4 · v' + TGV_BUILD; } catch (e) {}
 
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; }
@@ -1405,6 +1409,9 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
           .catch(function () { /* beacon is best effort */ });
       }
     } catch (e) { /* noop */ }
+    // 3.22.4: never a SILENT fallback — the owner must SEE why this source
+    // cannot jump into the external Telegram app (channel export disabled).
+    try { toast('У этого канала закрыт экспорт — открываю посты внутри приложения', 'info'); } catch (e) {}
     if (window.tgvPosts && window.tgvPosts.openPosts) {
       window.tgvPosts.openPosts(sid);
     } else {
@@ -1614,7 +1621,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.22.3"></script>
+<script src="/static/ui-ops.js?v=3.22.4"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1662,6 +1669,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.22.3"></script>
+<script src="/static/ui-posts.js?v=3.22.4"></script>
 </body>
 </html>

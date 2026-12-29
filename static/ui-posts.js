@@ -1170,12 +1170,23 @@
             var ph = sheet.querySelector('[data-fph="' + img.getAttribute('data-fki') + '"]');
             if (ph) ph.remove();
           } else {
+            // 3.22.4: a failed thumb is RETRYABLE, not a dead end — the
+            // owner taps the cell and the fetch runs again.
             var p2 = sheet.querySelector('[data-fph="' + img.getAttribute('data-fki') + '"]');
-            if (p2) p2.textContent = '🖼 нет превью';
+            if (p2) p2.innerHTML = '🖼 не загрузилось · <b data-fretry="' + name +
+              '" style="text-decoration:underline;cursor:pointer">тап — повторить</b>';
           }
         });
       });
       sheet.addEventListener('click', function (e) {
+        var retry = e.target.closest('[data-fretry]');
+        if (retry) {
+          e.stopPropagation();
+          var rn = retry.getAttribute('data-fretry');
+          delete _furl[rn];   // drop the failed cache entry, refetch all
+          tgvFrames(postId);
+          return;
+        }
         var cell = e.target.closest('[data-fk]');
         if (cell) { viewer(+cell.getAttribute('data-fk')); return; }
         if (e.target.closest('[data-fclose]') || e.target === sheet) sheet.remove();

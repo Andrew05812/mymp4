@@ -328,3 +328,15 @@ test('3.22.0 fast description = audio of the first minutes only', async () => {
   assert.match(ops, /does not contain any stream/,
     'no-audio clips are an honest EMPTY result, not an error');
 });
+
+test('3.22.4 window title carries the build; frame thumbs are retryable', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('index.html', 'utf8');
+  const posts = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(src, /document\.title = 'mymp4 · v' \+ TGV_BUILD/,
+    'the version lives in the window title (Telegram top bar)');
+  assert.match(src, /закрыт экспорт — открываю посты внутри приложения/,
+    'the in-app fallback toasts WHY instead of being silent');
+  assert.match(posts, /data-fretry/, 'a failed frame thumb offers a retry');
+  assert.match(posts, /delete _furl\[rn\]/, 'retry drops the failed cache entry');
+});
