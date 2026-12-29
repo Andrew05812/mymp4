@@ -302,3 +302,61 @@ def test_3222_fast_empty_never_clobbers_saved_description(env, monkeypatch):
         assert st["mode"] == "full"
         assert database.get_setting("desc:" + str(p.id)) == "Ой, американцы!"
         assert database.get_setting("descmode:" + str(p.id)) == "full"
+
+
+def test_3223_second_fast_describe_is_zero_network(env, monkeypatch):
+    """Owner: «чтобы не грузить каждый раз видео». The 3.22.3 prefix cache
+    must serve a REPEATED fast description from disk: fetch_prefix fires
+    exactly once across two runs, and the cached file exists afterwards."""
+    import app.api.ops as ops_mod
+    from app.core import media_cache as mc_mod
+    from app.core import frames as fr_mod
+
+    posts, database = env["posts"], env["db"]
+    p = _seed_video(posts, msg_id=77107)
+
+    calls = {"prefix": 0}
+
+    async def _fake_prefix(client, document, length, **kw):
+        calls["prefix"] += 1
+        return b"\x00" * (1 << 20)
+
+    monkeypatch.setattr(mc_mod, "fetch_prefix", _fake_prefix)
+    monkeypatch.setattr(fr_mod, "find_ffmpeg", lambda *a, **k: "ffmpeg")
+    from types import SimpleNamespace
+    _tg = env["tg"]
+    _orig_gm = _tg.get_messages
+
+    async def _gm(chat, ids=None, limit=None):
+        m = await _orig_gm(chat, ids=ids, limit=limit)
+        _doc = SimpleNamespace(id=4243, size=400 * (1 << 20),
+                               access_hash=1, file_reference=b"\x01",
+                               attributes=[])
+        if isinstance(m, list):
+            for x in m:
+                x.video = _doc
+        elif m is not None:
+            m.video = _doc
+        return m
+
+    monkeypatch.setattr(_tg, "get_messages", _gm)
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_extract_pcm_for_test",
+                        lambda path: b"\x00" * 32000)
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_asr_for_test", None)
+    from app.core import asr as asr_mod
+    monkeypatch.setattr(asr_mod, "available", lambda: True)
+    monkeypatch.setattr(asr_mod, "transcribe",
+                        lambda pcm, lang="ru", title=None: "ок")
+
+    with TestClient(env["app"]) as c:
+        for run in (1, 2):
+            r = c.post(f"/api/posts/{p.id}/describe", headers=H(),
+                       json={"mode": "fast"})
+            assert r.status_code == 200, r.text
+            st = _wait_describe(c, p.id)
+            assert st["state"] == "done", st
+        assert calls["prefix"] == 1, (
+            "run 2 must be served from the on-disk prefix cache")
+        cached = list(
+            (env["frames_dir"].parent / "media-cache").glob("prefix-*.bin"))
+        assert len(cached) == 1 and cached[0].stat().st_size == 1 << 20

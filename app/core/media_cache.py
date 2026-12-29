@@ -258,6 +258,47 @@ async def try_preview_thumb(client, message, dest_path) -> bool:
         return False
 
 
+async def fetch_prefix_cached(client, document, length: int, cache_dir, *,
+                              key: str, chunk: int = 1024 * 1024,
+                              workers: int = 6):
+    """3.22.3 — ``fetch_prefix()`` with an on-disk cache.
+
+    Owner ask: "чтобы не грузить каждый раз видео". A repeated fast
+    description of the same post previously re-fetched the same leading
+    bytes over MTProxy every time (~60-90 s at 130 KB/s). The first call
+    stores the prefix under a stable ``key``; every later call is served
+    from disk with ZERO network. A 0-byte / failed write is not cached (a
+    retry may succeed), and the shared LRU (``enforce_size_limit``) keeps
+    the directory under the media-cache cap. Returns ``(data, cached)``.
+    """
+    try:
+        cache_dir = Path(cache_dir)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        path = cache_dir / f"prefix-{_safe_name(key)}.bin"
+        if path.is_file():
+            try:
+                if path.stat().st_size > 0:
+                    touch(path)
+                    return path.read_bytes(), True
+            except OSError as e:
+                log.warning("prefix cache read failed key=%s: %s", key, e)
+        data = await fetch_prefix(client, document, length,
+                                  chunk=chunk, workers=workers)
+        if data:
+            part = cache_dir / f"prefix-{_safe_name(key)}.bin.part"
+            try:
+                part.write_bytes(data)
+                part.replace(path)
+                enforce_size_limit(cache_dir)
+            except OSError as e:
+                log.warning("prefix cache write failed key=%s: %s", key, e)
+                _cleanup(part)
+        return data, False
+    except Exception as e:
+        log.warning("fetch_prefix_cached failed key=%s: %s", key, e)
+        return b"", False
+
+
 async def fetch_prefix(client, document, length: int, *,
                        chunk: int = 1024 * 1024, workers: int = 6):
     """3.16.2: PARTIAL fetch of a file's beginning — the MTProto range

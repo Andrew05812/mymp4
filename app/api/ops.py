@@ -2729,8 +2729,15 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                        or getattr(_m, "document", None))
                 if _dv is not None:
                     _describe_state[post_id]["stage"] = "prefix"
-                    _pb = await _mc_d.fetch_prefix(
-                        client, _dv, _frames.PREFIX_CAP_BYTES)
+                    # 3.22.3 (owner: "чтобы не грузить каждый раз видео"):
+                    # the prefix is cached on disk keyed by post id — a
+                    # repeated fast description never touches the network.
+                    _pb, _pcached = await _mc_d.fetch_prefix_cached(
+                        client, _dv, _frames.PREFIX_CAP_BYTES,
+                        cache_dir, key=f"desc-{post_id}")
+                    if _pcached:
+                        log.info("asr fast post=%s: prefix cache hit "
+                                 "(zero network)", post_id)
                     if _pb and len(_pb) >= (1 << 19):
                         tmp_fast = cache_dir / f"{post_id}-fast.mp4"
                         tmp_fast.write_bytes(_pb)

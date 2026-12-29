@@ -317,8 +317,9 @@ test('3.22.0 fast description = audio of the first minutes only', async () => {
   assert.match(src, /data-dfull/, 'fast result offers the full upgrade');
   // backend: fast mode really fetches a PREFIX instead of the whole file
   assert.match(ops, /fast: bool = False/, 'describe accepts fast mode');
-  assert.match(ops, /fetch_prefix\(\s*client, _dv, _frames\.PREFIX_CAP_BYTES\)/,
-    'fast mode uses the range fetch, not the whole download');
+  assert.match(ops, /fetch_prefix_cached\(\s*client, _dv, _frames\.PREFIX_CAP_BYTES,/,
+    'fast mode uses the cached range fetch, not the whole download');
+  assert.match(ops, /prefix cache hit/, 'repeated fast runs log the zero-network hit');
   assert.match(ops, /tmp_fast\.unlink\(\)/,
     'the scratch prefix file is always cleaned up');
   assert.match(ops, /descmode:/, 'the mode of a saved description is persisted');
