@@ -246,7 +246,7 @@ def pane_checks(page, rep):
 
 
 def error_checks(page, rep):
-    page.route("**/api/state", lambda route: route.abort())
+    page.route("**/api/state*", lambda route: route.abort())
     page.reload(wait_until="domcontentloaded")
     page.wait_for_timeout(900)
     box = page.locator("[data-testid='load-error']")
@@ -255,7 +255,7 @@ def error_checks(page, rep):
     rep.ok("failed load explained in Russian", rep.cyr(text) and "Повторить" in text, text[:80])
     rep.shot(page, "ux-load-error")
 
-    page.unroute("**/api/state")
+    page.unroute("**/api/state*")
     page.click("[data-testid='state-action']")
     page.wait_for_timeout(900)
     rep.ok("retry restores the list",

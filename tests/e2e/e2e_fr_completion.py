@@ -460,7 +460,9 @@ def main():
             # ================= Phase C: FR-09 =================
             ctxC, page = new_page()
             victim = new_ids[4]  # one post whose card will fail to load
-            page.route(f"**/api/posts/{victim}",
+            # 3.22.5: every API GET now carries a unique _r= cache-buster, so
+            # the glob must tolerate a query string.
+            page.route(f"**/api/posts/{victim}*",
                        lambda route: route.fulfill(status=500, body="boom",
                                                    content_type="text/plain"))
             page.goto(base + "/qa", wait_until="networkidle")
@@ -530,7 +532,7 @@ def main():
             check("C5b_no_http_send_before_preview_complete", fwd_bodies == [],
                   f"{len(fwd_bodies)} forward POSTs before the preview was complete")
             # retry: drop the route interception, click «Повторить»
-            page.unroute(f"**/api/posts/{victim}")
+            page.unroute(f"**/api/posts/{victim}*")
             page.locator(f'[data-fwd-retry="{victim}"]').first.click()
             page.wait_for_selector('[data-testid="fwd-preview-complete"]',
                                    timeout=30000)
