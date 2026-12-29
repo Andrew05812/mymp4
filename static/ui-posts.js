@@ -1063,9 +1063,19 @@
   //    to select that frame, ✕ deletes a non-current slot, the current one
   //    is clearly marked.
   function _frameThumb(name, cb) {
+    // 3.22.5 (owner screenshots, 29.12: v3.22.4 running, server verified to
+    // return a valid image/jpeg with 200 — yet the <img> showed a broken
+    // icon): blob: object URLs do NOT render in the owner's Telegram
+    // WebView. A data: URL decodes in every context and has no policy
+    // surface; thumbs are small (20-60 KB), so base64 is cheap.
     _abortableFetch('/api/frames/' + encodeURIComponent(name), _LOAD_TIMEOUT_MS)
       .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.blob(); })
-      .then(cb)
+      .then(function (b) {
+        var fr = new FileReader();
+        fr.onload = function () { cb(fr.result); };
+        fr.onerror = function () { cb(null); };
+        fr.readAsDataURL(b);
+      })
       .catch(function () { cb(null); });
   }
   function tgvFrames(postId) {
@@ -1114,7 +1124,16 @@
         frameUrl(f.name, function (url) {
           var ph = v.querySelector('[data-vph]');
           var im = v.querySelector('[data-vimg]');
-          if (url) { im.src = url; im.hidden = false; if (ph) ph.remove(); }
+          if (url) {
+            im.onerror = function () {
+              im.hidden = true;
+              if (ph) { ph.remove(); }
+              var ph2 = el('<div data-vph style="width:100%;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center;background:#101010;border-radius:10px;color:#888;font-size:12px">🖼 Превью недоступно</div>');
+              var holder = im.parentElement;
+              if (holder) holder.insertBefore(ph2, im);
+            };
+            im.src = url; im.hidden = false; if (ph) ph.remove();
+          }
           else if (ph) { ph.textContent = '🖼 Превью недоступно'; }
         });
         v.addEventListener('click', function (e) {
@@ -1164,6 +1183,14 @@
       // authenticated thumbnails (a bare <img> has no X-Init-Data) with an
       // honest ⏳ → картинка / «нет превью» flow instead of a black square
       sheet.querySelectorAll('[data-fimg]').forEach(function (img) {
+        img.addEventListener('error', function () {
+          // render failed even though the fetch succeeded — restore the
+          // retry placeholder instead of a broken-image icon
+          img.hidden = true;
+          var pe = sheet.querySelector('[data-fph="' + img.getAttribute('data-fki') + '"]');
+          if (pe) pe.innerHTML = '🖼 не загрузилось · <b data-fretry="' +
+            img.getAttribute('data-fimg') + '" style="text-decoration:underline;cursor:pointer">тап — повторить</b>';
+        });
         frameUrl(img.getAttribute('data-fimg'), function (url) {
           if (url) {
             img.src = url; img.hidden = false;

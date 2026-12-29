@@ -340,3 +340,12 @@ test('3.22.4 window title carries the build; frame thumbs are retryable', async 
   assert.match(posts, /data-fretry/, 'a failed frame thumb offers a retry');
   assert.match(posts, /delete _furl\[rn\]/, 'retry drops the failed cache entry');
 });
+
+test('3.22.5 frame thumbs are data URLs (blob: does not render in the owner WebView)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const posts = readFileSync('static/ui-posts.js', 'utf8');
+  assert.match(posts, /fr\.readAsDataURL\(b\)/, 'frame thumbs decode via data: URL');
+  assert.match(posts, /img\.addEventListener\('error'/,
+    'a render failure restores the retry placeholder, never a broken icon');
+  assert.match(posts, /im\.onerror = function/, 'the viewer image is guarded too');
+});
