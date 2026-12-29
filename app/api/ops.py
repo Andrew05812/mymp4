@@ -2848,8 +2848,27 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     desc = await _describe_body(post_id, p,
                                                 fast=(mode == "fast"))
                     try:
-                        database.set_setting("desc:" + str(post_id), desc)
-                        database.set_setting("descmode:" + str(post_id), mode)
+                        existing = ""
+                        try:
+                            existing = (database.get_setting(
+                                "desc:" + str(post_id)) or "")
+                        except Exception:
+                            existing = ""
+                        if mode == "fast" and not desc and existing:
+                            # 3.22.2 (prod probe: post 2166) — a fast
+                            # (first-minutes) run must NEVER clobber a
+                            # previously captured full description with an
+                            # empty result: the speech may start later.
+                            _describe_state[post_id] = {
+                                "state": "done", "description": existing,
+                                "mode": "full"}
+                            log.info("asr fast post=%s: empty result kept "
+                                     "the saved description", post_id)
+                        else:
+                            database.set_setting(
+                                "desc:" + str(post_id), desc)
+                            database.set_setting(
+                                "descmode:" + str(post_id), mode)
                     except Exception:
                         pass
                     _describe_state[post_id] = {"state": "done",

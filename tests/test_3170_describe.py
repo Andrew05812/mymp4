@@ -264,3 +264,41 @@ def test_3220_video_without_audio_is_honest_empty(env, monkeypatch):
         assert st["state"] == "done", st
         assert st["description"] == ""
         assert st["mode"] == "fast"
+
+
+def test_3222_fast_empty_never_clobbers_saved_description(env, monkeypatch):
+    """Prod probe (post 2166): the fast (first-minutes) transcript came out
+    EMPTY while a FULL description was already saved — the saved text must
+    survive untouched (mode reported as full)."""
+    import app.api.ops as ops_mod
+    from app.core import frames as fr_mod
+    from app.core import media_cache as mc_mod
+
+    posts, database = env["posts"], env["db"]
+    p = _seed_video(posts, msg_id=77106)
+    database.set_setting("desc:" + str(p.id), "Ой, американцы!")
+    database.set_setting("descmode:" + str(p.id), "full")
+
+    async def _fake_prefix(client, document, length, **kw):
+        return b"\x00" * (1 << 20)
+
+    monkeypatch.setattr(mc_mod, "fetch_prefix", _fake_prefix)
+    monkeypatch.setattr(fr_mod, "find_ffmpeg", lambda *a, **k: "ffmpeg")
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_extract_pcm_for_test",
+                        lambda path: b"")   # no audible speech in the prefix
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_asr_for_test", None)
+    from app.core import asr as asr_mod
+    monkeypatch.setattr(asr_mod, "available", lambda: True)
+    monkeypatch.setattr(asr_mod, "transcribe",
+                        lambda pcm, lang="ru", title=None: "НЕ ДОЛЖНО")
+
+    with TestClient(env["app"]) as c:
+        r = c.post(f"/api/posts/{p.id}/describe", headers=H(),
+                   json={"mode": "fast"})
+        assert r.status_code == 200, r.text
+        st = _wait_describe(c, p.id)
+        assert st["state"] == "done", st
+        assert st["description"] == "Ой, американцы!"
+        assert st["mode"] == "full"
+        assert database.get_setting("desc:" + str(p.id)) == "Ой, американцы!"
+        assert database.get_setting("descmode:" + str(p.id)) == "full"
