@@ -41,7 +41,14 @@
         else opts.signal.addEventListener('abort', function () { ctrl.abort(); });
       }
     }
-    return fetch(url, { method: method || 'GET',
+    // 3.22.5 (owner screenshot: a source showed «Нет прошедших постов»
+    // while the server had 26): the Telegram WebView may serve a STALE
+    // cached GET even without explicit cache headers. Every API GET is now
+    // cache: 'no-store' AND carries a unique _r= buster.
+    if ((method || 'GET').toUpperCase() === 'GET') {
+      url += (url.indexOf('?') === -1 ? '?' : '&') + '_r=' + Date.now();
+    }
+    return fetch(url, { method: method || 'GET', cache: 'no-store',
       headers: { 'Content-Type': 'application/json', 'X-Init-Data': initData() },
       body: body == null ? undefined : JSON.stringify(body),
       signal: ctrl ? ctrl.signal : opts.signal }).then(function (r) {

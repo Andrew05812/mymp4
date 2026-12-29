@@ -590,10 +590,16 @@ async function api(path, method = "GET", body, timeoutMs) {
   const timer = ctl ? setTimeout(function () { ctl.abort(); }, limit) : 0;
   const opts = {
     method: method,
+    // 3.22.5: the Telegram WebView may serve a STALE cached GET even without
+    // explicit cache headers — every API GET is no-store + a unique _r= buster.
+    cache: "no-store",
     headers: { "Content-Type": "application/json", "X-Init-Data": tg.initData },
     body: body ? JSON.stringify(body) : undefined,
   };
   if (ctl) opts.signal = ctl.signal;
+  if (String(method).toUpperCase() === "GET") {
+    path += (path.indexOf("?") === -1 ? "?" : "&") + "_r=" + Date.now();
+  }
   const t0 = Date.now();
   // diagnostic path label: method + path only (no query values beyond the
   // path itself, no bodies, no headers — the buffer is operator-visible)
