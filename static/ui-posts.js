@@ -899,7 +899,8 @@
         '  <button type="button" class="btn" data-act="edit">Описание</button>' +
         '  <button type="button" class="btn" data-act="send">Переслать</button>' +
         (d.kind === 'video'
-          ? '  <input type="number" id="frameAtInput" min="0" step="1" placeholder="сек (пусто=рандом)" style="width:130px;font-size:12px" title="Точный момент кадра в секундах. Пусто — случайный.">'
+          ? '  <input type="number" id="frameWinInput" min="0" step="5" placeholder="окно, сек" style="width:88px;font-size:12px" title="3.23.0: суммарное окно вокруг ТЕКУЩЕГО кадра — назад и вперёд (напр. 30 = ±15 сек). Пусто — как раньше.">'
+            + '  <input type="number" id="frameCountInput" min="1" step="1" max="8" placeholder="1 кадр" style="width:66px;font-size:12px" title="Сколько кадров создать сразу — интервалы ОДИНАКОВЫЕ внутри окна (укажите окно в секундах), максимум 8.">'
             + '  <button type="button" class="btn plain" data-act="frame">Новый кадр</button>'
             + '  <button type="button" class="btn plain" data-act="gallery" title="Все сгенерированные кадры поста: нажмите на кадр, чтобы сделать его основным, ✕ удаляет вариант">🖼 Кадры</button>'
             + '  <button type="button" class="btn plain" data-act="asr" title="' + (d.description ? 'Показать сохранённое описание видео' : 'Нейросеть расшифрует речь в видео и добавит текст первым блоком в описание поста. Работает локально, без интернета') + '">' + (d.description ? '🎙 Описание ✓' : '🎙 Создать описание') + '</button>' : '') +
@@ -929,9 +930,17 @@
       var back = sheet.querySelector('[data-act="back"]'); if (back) back.onclick = function () { closePreview(); navigateToSource(d.source && d.source.channel_id); };
       var fr = sheet.querySelector('[data-act="frame"]'); if (fr) {
         fr.onclick = function () {
-          var atEl = sheet.querySelector('#frameAtInput');
-          var at = atEl && atEl.value !== '' ? +atEl.value : null;
-          tgvRegenFrame(d.id, fr, at);
+          // 3.23.0: window (total seconds around the CURRENT frame) +
+          // optional batch count with equal spacing.
+          var winEl = sheet.querySelector('#frameWinInput');
+          var cntEl = sheet.querySelector('#frameCountInput');
+          var w = winEl && winEl.value !== '' ? +winEl.value : null;
+          var k = cntEl && cntEl.value !== '' ? Math.max(1, Math.min(8, +cntEl.value)) : 1;
+          if (k > 1 && !(w && w > 0)) {
+            toast('Для нескольких кадров укажите окно в секундах', 'error');
+            return;
+          }
+          tgvRegenFrame(d.id, fr, null, { window_s: w, count: k });
         };
         _applyFrameState(sheet, d, refine);
       }
@@ -1176,10 +1185,12 @@
       }).join('');
       var rows = cells
         ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">' + cells + '</div>' +
-          '<div style="font-size:11px;opacity:.65;margin-top:8px">Нажмите на кадр — большое превью, выбор основным и удаление.</div>'
+          '<div style="font-size:11px;opacity:.65;margin-top:8px">Нажмите на кадр — большое превью, выбор основным и удаление. Каждый «Новый кадр» ДОБАВЛЯЕТ вариант сюда — старые кадры не пропадают.</div>'
         : '<div style="padding:10px 8px;font-size:13px">Кадров пока нет. Нажмите «Новый кадр» ' +
-          'в просмотре поста — видео скачается один раз (только нужный фрагмент), ' +
-          'и здесь появятся варианты кадров.</div>';
+          'в просмотре поста — грузится только нужный фрагмент видео, а каждый ' +
+          'следующий кадр ДОБАВЛЯЕТ вариант в эту галерею (старые не пропадают). ' +
+          'Поле «окно, сек» задаёт область вокруг текущего кадра, «N кадров» — ' +
+          'сколько создать сразу на одинаковом расстоянии.</div>';
       var sheet = el(
         '<div id="tgvFramesSheet" class="tsheet" style="position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:230;width:calc(100% - 24px);max-width:380px;padding:12px;max-height:64vh;overflow:auto">' +
         '  <div style="font-weight:600">🖼 Кадры поста #' + postId + (frames.length ? ' · ' + frames.length + ' шт.' : '') + '</div>' +
@@ -1419,9 +1430,12 @@
         }
       });
     }
-    // 3.15.6: optional exact second («цифра разброса кадра по времени»);
-    // empty -> the server picks a random moment (guaranteed different).
-    var body = (atSeconds != null && !isNaN(atSeconds)) ? { at_seconds: atSeconds } : {};
+    // 3.15.6: optional exact second; 3.23.0: window_s = total seconds
+    // around the current frame, count>1 = batch at equal spacing.
+    var body = {};
+    if (opts && opts.window_s != null) body.window_s = opts.window_s;
+    if (opts && opts.count != null && opts.count > 1) body.count = opts.count;
+    if (atSeconds != null && !isNaN(atSeconds)) body.at_seconds = atSeconds;
     api('/api/posts/' + postId + '/regenerate-frame', 'POST', body)
       .then(function () { pollLeft(400, 0); })  // up to ~10 minutes
       .catch(function (e) {

@@ -206,6 +206,34 @@ import json  # noqa: E402  (pool sidecar)
 POOL_MOMENTS = (0.2, 0.5, 0.8)
 
 
+def window_moments(center: float, window_s: float | None, count: int,
+                   duration: float | None = None) -> list[float]:
+    """3.23.0 — absolute frame moments inside a regeneration window.
+
+    Owner: the seconds field marks the area around the CURRENT frame —
+    backward and forward, n seconds TOTAL; with count>1 the frames are
+    spread across that area at EQUAL spacing. A single frame with a
+    window lands at a random offset inside it (repeating the action must
+    actually move). Clamped to [0.1, duration-0.1] when known."""
+    import random as _random
+    count = max(1, int(count))
+    w = float(window_s or 0.0)
+    c = float(center or 0.0)
+    if count == 1:
+        at = c + (_random.uniform(-w / 2.0, w / 2.0) if w > 0 else 0.0)
+        out = [round(float(at), 3)]
+    else:
+        if w <= 0:
+            raise FrameError("a batch of frames needs a window in seconds")
+        lo, hi = c - w / 2.0, c + w / 2.0
+        out = [round(lo + i * (hi - lo) / (count - 1), 3)
+               for i in range(count)]
+    if duration is not None and float(duration) > 0:
+        lo_m, hi_m = 0.1, max(0.1, float(duration) - 0.1)
+        out = [min(max(x, lo_m), hi_m) for x in out]
+    return out
+
+
 def pool_path(frame_dir, post_id: int) -> Path:
     return Path(frame_dir) / f"frame-{post_id}.pool.json"
 

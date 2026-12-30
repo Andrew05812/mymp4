@@ -2252,6 +2252,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # («цифру разброса кадра по времени, которую можно менять»);
             # without it the moment stays random.
             at_seconds: float | None = Field(default=None, ge=0, le=172800)
+            # 3.23.0 (owner: the seconds area marks the region around the
+            # CURRENT frame — backward and forward, n seconds TOTAL): the
+            # window replaces the exact second in the new UI; count>1
+            # spreads that many frames across the window at EQUAL spacing.
+            window_s: float | None = Field(default=None, ge=0, le=172800)
+            count: int | None = Field(default=None, ge=1, le=8)
 
         @app.post("/api/posts/{post_id}/regenerate-frame", dependencies=[Depends(auth_dep)])
         async def regen_frame(post_id: int,
@@ -2272,6 +2278,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             _regen_inflight[post_id] = now
             _regen_state[post_id] = {"state": "generating", "started_at": now}
             _at = (body.at_seconds if body is not None else None)
+            # 3.23.0 window/batch validation (owner FR)
+            _win = (body.window_s if body is not None else None)
+            _cnt = (body.count if body is not None
+                    and body.count is not None else 1)
+            if _cnt > 1 and not (_win is not None and _win > 0):
+                raise HTTPException(
+                    status_code=409,
+                    detail="batch frame generation needs a window in seconds")
             # 3.15.7 (owner: «Новый кадр — постоянно какая-то ошибка»): a
             # manual regeneration left NO trace in the journal (only the
             # background generator logged), so a failing attempt was
@@ -2284,7 +2298,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     try:
                         _body = globals().get("_regen_body_for_test") \
                             or _regen_frame_body
-                        out = await _body(post_id, p, at_seconds=_at)
+                        _extra: dict = {}
+                        if _win:
+                            _extra["window_s"] = _win
+                        if _cnt > 1:
+                            _extra["count"] = _cnt
+                        out = await _body(post_id, p, at_seconds=_at,
+                                          **_extra)
                         _regen_state[post_id] = {"state": "done", **out}
                         log.info("manual frame regen done post=%s in %.1fs at=%.2fs "
                                  "published_updated=%s%s", post_id,
@@ -2310,7 +2330,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             return {"ok": True, "started": True}
 
         async def _regen_frame_body(post_id: int, p, *,
-                                    at_seconds: float | None = None):
+                                    at_seconds: float | None = None,
+                                    window_s: float | None = None,
+                                    count: int = 1):
             from app.core import frames
             try:
                 # Real generation needs the video file. In the local fixture we
@@ -2325,7 +2347,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 # rotate through the frame pool extracted at intake (the
                 # video was downloaded ONCE for its first frame anyway).
                 # ZERO network I/O — no MTProxy download at all.
-                if gen is None and at_seconds is None and frame_dir is not None:
+                if (gen is None and at_seconds is None and not window_s
+                        and count <= 1 and frame_dir is not None):
                     import os as _os
                     _moments = [m for m in frames.load_pool(frame_dir, p.id)
                                 if isinstance(m, dict) and m.get("path")
@@ -2387,7 +2410,129 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     try:
                         _doc = (getattr(_m, "video", None)
                                 or getattr(_m, "document", None))
-                        if _doc is not None:
+                        # 3.23.0 (owner: the seconds area marks the region
+                        # around the CURRENT frame — backward and forward,
+                        # n seconds TOTAL; "create n frames at once at equal
+                        # spacing"): ONE prefix fetch covers the whole
+                        # window, ffmpeg extracts every moment locally and
+                        # the pool is MERGED (old frames never disappear
+                        # from the gallery).
+                        if _doc is not None and ((window_s not in (None, 0))
+                                                 or count > 1):
+                            try:
+                                _center = at_seconds
+                                if _center is None and frame_dir is not None:
+                                    for _pm in frames.load_pool(frame_dir,
+                                                                p.id):
+                                        if (isinstance(_pm, dict)
+                                                and str(_pm.get("path"))
+                                                == str(p.frame_path)):
+                                            _center = float(
+                                                _pm.get("at_seconds") or 0.0)
+                                            break
+                                _wdur = None
+                                for _a in (getattr(_doc, "attributes", None)
+                                           or []):
+                                    _d = getattr(_a, "duration", None)
+                                    if _d:
+                                        _wdur = _d
+                                _wmom = frames.window_moments(
+                                    _center or 0.0, window_s, count, _wdur)
+                                _wplan = frames.prefix_plan(
+                                    int(getattr(_doc, "size", 0) or 0),
+                                    _wdur, max(_wmom))
+                                if _wplan is not None:
+                                    _wwant, _wat = _wplan
+                                    _wpb = await media_cache.fetch_prefix(
+                                        _client, _doc, _wwant)
+                                    if _wpb and len(_wpb) >= (1 << 19):
+                                        _wc = (Path(frame_dir).parent
+                                               / "media-cache")
+                                        _wc.mkdir(parents=True, exist_ok=True)
+                                        _wv = _wc / f"{post_id}-prefix.mp4"
+                                        _wv.write_bytes(_wpb)
+                                        try:
+                                            import re as _wre
+                                            _wused = set()
+                                            for _wf in Path(frame_dir).glob(
+                                                    f"frame-{post_id}-p*.jpg"):
+                                                _wm = _wre.fullmatch(
+                                                    rf"frame-{post_id}"
+                                                    rf"-p(\d+)\.jpg",
+                                                    _wf.name)
+                                                if _wm:
+                                                    _wused.add(
+                                                        int(_wm.group(1)))
+                                            _wslot = 0
+                                            while _wslot in _wused:
+                                                _wslot += 1
+                                            _wres = []
+                                            for _wmom2 in _wmom:
+                                                _wres.append(frames.extract_frame(
+                                                    str(_wv),
+                                                    out_dir=str(frame_dir),
+                                                    post_id=post_id,
+                                                    at_seconds=_wmom2,
+                                                    final_name=(
+                                                        f"frame-{post_id}"
+                                                        f"-p{_wslot}.jpg")))
+                                                _wslot += 1
+                                            _wold = [
+                                                _x for _x in frames.load_pool(
+                                                    frame_dir, p.id)
+                                                if isinstance(_x, dict)
+                                                and _x.get("path")]
+                                            _wnow = [
+                                                {"path": _r.path,
+                                                 "at_seconds": _r.at_seconds}
+                                                for _r in _wres]
+                                            _wall = sorted(
+                                                _wold + _wnow,
+                                                key=lambda _x: float(
+                                                    _x.get("at_seconds") or 0))
+                                            _wdd = []
+                                            for _x in _wall:
+                                                if any(
+                                                    abs(float(_x.get(
+                                                        "at_seconds") or 0)
+                                                        - float(_y.get(
+                                                            "at_seconds")
+                                                        or 0)) < 0.3
+                                                    for _y in _wdd):
+                                                    continue
+                                                _wdd.append(_x)
+                                            import json as _wjson
+                                            frames.pool_path(
+                                                frame_dir, post_id
+                                            ).write_text(
+                                                _wjson.dumps(
+                                                    {"moments": _wdd,
+                                                     "partial": True},
+                                                    ensure_ascii=False),
+                                                encoding="utf-8")
+                                            _wcur = min(
+                                                _wmom,
+                                                key=lambda _z: abs(
+                                                    _z - float(_center or 0)))
+                                            res = next(
+                                                _r for _r in _wres
+                                                if abs(_r.at_seconds
+                                                       - _wcur) < 0.001)
+                                            log.info(
+                                                "frame window regen "
+                                                "post=%s: %d frames around "
+                                                "%.1fs (window=%ss)",
+                                                post_id, len(_wres),
+                                                float(_center or 0), window_s)
+                                        finally:
+                                            try:
+                                                _wv.unlink()
+                                            except OSError:
+                                                pass
+                            except Exception as _we:
+                                log.warning("window regen post=%s: %s: %s",
+                                            post_id, type(_we).__name__, _we)
+                        if _doc is not None and res is None:
                             _dur = None
                             for _a in (getattr(_doc, "attributes", None) or []):
                                 _d = getattr(_a, "duration", None)
