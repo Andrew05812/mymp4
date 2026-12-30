@@ -624,11 +624,6 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 cursor = tid
                 sid = int(t["source_id"])
                 mid = int(t["tg_msg_id"])
-                p = post_store.get_by_origin(sid, mid) if post_store else None
-                if p is None:
-                    results.append({"task": tid, "ok": False,
-                                    "why": "post not found"})
-                    continue
                 did = t["delivered_msg_id"]
                 if did is None and t["delivered_msg_ids"]:
                     try:
@@ -639,6 +634,45 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 if did is None:
                     results.append({"task": tid, "ok": False,
                                     "why": "no delivered id recorded"})
+                    continue
+                p = post_store.get_by_origin(sid, mid) if post_store else None
+                if p is None:
+                    # 433 old prod tasks predate the posts store. The owner's
+                    # ask covers ALL delivered posts in ALL topics, and the
+                    # template applies on its own (static or variable-less):
+                    # render it from the effective rule config with empty vars
+                    # instead of giving up on the post.
+                    try:
+                        from app.core import rules as _rules_fb
+                        _cfg = rule_resolver.effective(sid, None)
+                        _cap_fb = _rules_fb.apply_caption(
+                            _cfg, "", _rules_fb.caption_vars(
+                                source_title="", source_username="", date="",
+                                time="", original_caption="", category="",
+                                source_link=""))
+                    except Exception:
+                        _cap_fb = ""
+                    if not _cap_fb:
+                        results.append({"task": tid, "ok": False,
+                                        "why": "post not found, no template"})
+                        continue
+                    try:
+                        from app.core.rich_text import to_html as _rt_html_n
+                        await tg_client.edit_message(
+                            target_chat, int(did),
+                            text=_rt_html_n(_cap_fb) if _cap_fb else "",
+                            parse_mode="HTML" if _cap_fb else None)
+                    except Exception as exc:
+                        if "not modified" in str(exc).lower():
+                            results.append({"task": tid, "ok": True,
+                                            "dest_msg": int(did),
+                                            "unchanged": True})
+                            continue
+                        results.append({"task": tid, "ok": False,
+                                        "why": f"edit failed: {str(exc)[:120]}"})
+                        continue
+                    results.append({"task": tid, "ok": True,
+                                    "dest_msg": int(did), "no_post": True})
                     continue
                 src_meta = _source_meta(database, sid, source_cache)
                 rendered = _post_rendered_caption(p, src_meta, database,
