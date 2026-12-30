@@ -246,8 +246,12 @@ def test_chat_sweep_pagination_min_id(env, monkeypatch):
     seen = []
 
     async def _iter(chat, limit=None, max_id=0, **kw):
+        n = 0
         for i in (5, 4, 3, 2, 1):
             if not int(max_id) or i < int(max_id):
+                if limit and n >= int(limit):
+                    return
+                n += 1
                 yield M(i)
 
     async def _edit(chat, msg_id, text=None, parse_mode=None, **kw):
@@ -256,13 +260,12 @@ def test_chat_sweep_pagination_min_id(env, monkeypatch):
     monkeypatch.setattr(tg, "iter_messages", _iter, raising=False)
     monkeypatch.setattr(tg, "edit_message", _edit, raising=False)
     with TestClient(env["app"]) as c:
-        # scan_limit=3 -> the generator itself is capped by the caller's
-        # limit in production; the fake yields within the max_id window
+        # scan_limit caps the window: 2 of {3,2,1} per call, cursor descends
         r = c.post("/api/queue/repair-captions-chat", headers=H(),
-                   json={"max_edits": 50, "scan_limit": 10, "max_id": 4})
-        assert r.json()["next_max_id"] == 3   # lowest id of this window
+                   json={"max_edits": 50, "scan_limit": 2, "max_id": 4})
+        assert r.json()["next_max_id"] == 2   # lowest id of this window
         r2 = c.post("/api/queue/repair-captions-chat", headers=H(),
-                    json={"max_edits": 50, "scan_limit": 10, "max_id": 3})
+                    json={"max_edits": 50, "scan_limit": 2, "max_id": 2})
         assert r2.json()["next_max_id"] == 1  # continues downward
 
 
