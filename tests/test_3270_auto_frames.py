@@ -202,9 +202,9 @@ def test_chat_sweep_edits_every_media_message_missing_template(env, monkeypatch)
     msgs = [M(10, 'original caption'), M(11, '', media=False),
             M(12, 'TPL-CAPTION'), M(13, '')]
 
-    async def _iter(chat, limit=None, min_id=0, **kw):
+    async def _iter(chat, limit=None, max_id=0, **kw):
         for m in msgs:
-            if not int(min_id) or int(m.id) < int(min_id):
+            if not int(max_id) or int(m.id) < int(max_id):
                 yield m
 
     async def _gm(*a, **kw):
@@ -219,7 +219,7 @@ def test_chat_sweep_edits_every_media_message_missing_template(env, monkeypatch)
     monkeypatch.setattr(tg, "edit_message", _edit, raising=False)
     with TestClient(env["app"]) as c:
         r = c.post("/api/queue/repair-captions-chat", headers=H(),
-                   json={"max_edits": 50, "scan_limit": 100, "min_id": 0})
+                   json={"max_edits": 50, "scan_limit": 100, "max_id": 0})
         assert r.status_code == 200, r.text
         d = r.json()
         assert d["scanned"] == 4
@@ -245,9 +245,9 @@ def test_chat_sweep_pagination_min_id(env, monkeypatch):
 
     seen = []
 
-    async def _iter(chat, limit=None, min_id=0, **kw):
-        for i in (5, 4, 3):
-            if not int(min_id) or i < int(min_id):
+    async def _iter(chat, limit=None, max_id=0, **kw):
+        for i in (5, 4, 3, 2, 1):
+            if not int(max_id) or i < int(max_id):
                 yield M(i)
 
     async def _edit(chat, msg_id, text=None, parse_mode=None, **kw):
@@ -256,12 +256,14 @@ def test_chat_sweep_pagination_min_id(env, monkeypatch):
     monkeypatch.setattr(tg, "iter_messages", _iter, raising=False)
     monkeypatch.setattr(tg, "edit_message", _edit, raising=False)
     with TestClient(env["app"]) as c:
+        # scan_limit=3 -> the generator itself is capped by the caller's
+        # limit in production; the fake yields within the max_id window
         r = c.post("/api/queue/repair-captions-chat", headers=H(),
-                   json={"max_edits": 50, "scan_limit": 10, "min_id": 5})
-        assert r.json()["min_id"] == 3   # cursor = lowest id scanned
+                   json={"max_edits": 50, "scan_limit": 10, "max_id": 4})
+        assert r.json()["next_max_id"] == 3   # lowest id of this window
         r2 = c.post("/api/queue/repair-captions-chat", headers=H(),
-                    json={"max_edits": 50, "scan_limit": 10, "min_id": 3})
-        assert r2.json()["scanned"] == 0  # nothing below 3
+                    json={"max_edits": 50, "scan_limit": 10, "max_id": 3})
+        assert r2.json()["next_max_id"] == 1  # continues downward
 
 
 def test_backfill_run_once_parallel(env, monkeypatch):

@@ -803,7 +803,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     class CaptionChatSweepIn(BaseModel):
         max_edits: int = 120     # edit cap per call (HTTP stays fast)
         scan_limit: int = 400    # messages scanned per call
-        min_id: int = 0          # pagination: only messages BELOW this id
+        # Telethon semantics: max_id = "only messages with id BELOW X";
+        # 0 = no filter. The driver walks the history downwards.
+        max_id: int = 0
 
     @app.post("/api/queue/repair-captions-chat", dependencies=[Depends(auth_dep)])
     async def queue_repair_captions_chat(r: CaptionChatSweepIn = Body(...)):
@@ -833,14 +835,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         from app.core.rich_text import to_html as _rt_chat
         html = _rt_chat(expected)
         scanned = edited = failed = 0
-        last_id = int(r.min_id)
+        next_id = 0
         failures: list = []
         try:
             async for m in tg_client.iter_messages(
                     target_chat, limit=int(r.scan_limit),
-                    min_id=int(r.min_id)):
+                    max_id=int(r.max_id)):
                 scanned += 1
-                last_id = int(m.id)
+                next_id = int(m.id)
                 # text-only messages are not deliveries: never touch them
                 if m.media is None:
                     continue
@@ -866,13 +868,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         try:
             database.audit("queue.repair_captions_chat",
                            detail=(f"scanned={scanned} edited={edited} "
-                                   f"failed={failed} min_id={last_id}"))
+                                   f"failed={failed} next={next_id}"))
         except Exception:
             pass
         log.info("caption chat sweep: scanned=%d edited=%d failed=%d "
-                 "min_id=%d", scanned, edited, failed, last_id)
+                 "next=%d", scanned, edited, failed, next_id)
         return {"ok": True, "scanned": scanned, "edited": edited,
-                "failed": failed, "min_id": last_id, "failures": failures}
+                "failed": failed, "next_max_id": next_id,
+                "failures": failures}
 
     @app.post("/api/queue/{task_id}/verify-retry", dependencies=[Depends(auth_dep)])
     def queue_verify_retry(task_id: int):
