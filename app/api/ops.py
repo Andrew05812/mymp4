@@ -601,7 +601,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             raise HTTPException(status_code=503,
                                 detail="telegram client unavailable")
         rows = queue.conn.execute(
-            "SELECT id, source_id, tg_msg_id FROM queue "
+            "SELECT id, source_id, tg_msg_id, completed_at FROM queue "
             "WHERE status='succeeded' AND delivered_msg_id IS NULL "
             "AND completed_at > ? AND deleted_at IS NULL ORDER BY id",
             (float(r.since_ts),)).fetchall()
@@ -635,11 +635,20 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                               rule_resolver)
             caption = rendered.text if rendered else ""
             match = None
+            # 3.26.3 (prod probe: a user-account forward stamps the copy
+            # with the FORWARD time, not the original message date): the
+            # primary key is the task's completed_at within ±3 s; the post
+            # ts is only the fallback for freshly-posted sources.
             ts_key = None
             try:
-                ts_key = int(getattr(p, "ts", 0) or 0)
+                ts_key = int(float(t["completed_at"] or 0)) or None
             except Exception:
                 ts_key = None
+            if not ts_key:
+                try:
+                    ts_key = int(getattr(p, "ts", 0) or 0) or None
+                except Exception:
+                    ts_key = None
             if ts_key:
                 for dk in range(ts_key - 3, ts_key + 4):
                     for m in by_date.get(dk, []):

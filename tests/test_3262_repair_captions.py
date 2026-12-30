@@ -41,12 +41,13 @@ def env(tmp_path):
     conn.close()
 
 
-def _broken_task(database, p):
+def _broken_task(database, p, completed_at=1798662126):
     database.conn.execute(
         "INSERT INTO queue (source_id, tg_msg_id, status, detected_at, "
         "enqueued_at, started_at, completed_at, idempotency) "
-        "VALUES (?, ?, 'succeeded', 1, 1, 1, 2, ?)",
-        (p.source_id, p.origin_msg_id, f"repair-test-{p.origin_msg_id}"))
+        "VALUES (?, ?, 'succeeded', 1, 1, 1, ?, ?)",
+        (p.source_id, p.origin_msg_id, completed_at,
+         f"repair-test-{p.origin_msg_id}"))
     database.conn.commit()
 
 
@@ -55,10 +56,11 @@ def test_repair_captions_matches_by_date_and_edits(env, monkeypatch):
     p = _seed_video(posts, msg_id=77501)
     _broken_task(database, p)
 
-    # the delivered copy in the destination: SAME date as the source post
+    # the delivered copy in the destination: a user-account forward stamps
+    # it with the FORWARD time = the task's completed_at (3.26.3 finding)
     class DestMsg:
         id = 4242
-        date = datetime.datetime.fromtimestamp(int(p.ts),
+        date = datetime.datetime.fromtimestamp(1798662126,
                                                datetime.timezone.utc)
 
     async def _gm(chat, ids=None, limit=None):
