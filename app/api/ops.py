@@ -800,6 +800,80 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         return {"ok": True, "checked": len(rows), "repaired": repaired,
                 "items": results[:50]}
 
+    class CaptionChatSweepIn(BaseModel):
+        max_edits: int = 120     # edit cap per call (HTTP stays fast)
+        scan_limit: int = 400    # messages scanned per call
+        min_id: int = 0          # pagination: only messages BELOW this id
+
+    @app.post("/api/queue/repair-captions-chat", dependencies=[Depends(auth_dep)])
+    async def queue_repair_captions_chat(r: CaptionChatSweepIn = Body(...)):
+        """3.27.1 — CHAT-TRUTH sweep (owner: «абсолютно во всех темах, за
+        всё время, включая прошлые»). The DB-driven sweeps can only edit
+        copies whose delivered id was RECORDED; albums' sibling messages,
+        ancient tasks and empty captions stayed original. This endpoint
+        scans the destination chat itself and edits EVERY media message
+        whose caption differs from the owner's configured template — the
+        channel is the source of truth, not the queue bookkeeping."""
+        if tg_client is None:
+            raise HTTPException(status_code=503,
+                                detail="telegram client unavailable")
+        from app.core import rules as _rl_chat
+        _resolver = rule_resolver
+        if _resolver is None:  # test fixtures may build without one
+            _resolver = _rl_chat.RuleResolver(database.conn)
+        cfg = _resolver.effective(None, None)
+        expected = _rl_chat.apply_caption(
+            cfg, "", _rl_chat.caption_vars(
+                source_title="", source_username="", date="", time="",
+                original_caption="", category="", source_link=""))
+        if not expected:
+            raise HTTPException(
+                status_code=409,
+                detail="no caption template configured — nothing to apply")
+        from app.core.rich_text import to_html as _rt_chat
+        html = _rt_chat(expected)
+        scanned = edited = failed = 0
+        last_id = int(r.min_id)
+        failures: list = []
+        try:
+            async for m in tg_client.iter_messages(
+                    target_chat, limit=int(r.scan_limit),
+                    min_id=int(r.min_id)):
+                scanned += 1
+                last_id = int(m.id)
+                # text-only messages are not deliveries: never touch them
+                if m.media is None:
+                    continue
+                if (m.text or "") == expected:
+                    continue
+                if edited >= int(r.max_edits):
+                    break
+                try:
+                    await tg_client.edit_message(
+                        target_chat, int(m.id), text=html,
+                        parse_mode="HTML")
+                    edited += 1
+                except Exception as exc:
+                    if "not modified" in str(exc).lower():
+                        continue
+                    failed += 1
+                    if len(failures) < 20:
+                        failures.append({"msg": int(m.id),
+                                         "why": str(exc)[:100]})
+        except Exception as exc:
+            raise HTTPException(status_code=502,
+                                detail=f"dest scan failed: {str(exc)[:160]}")
+        try:
+            database.audit("queue.repair_captions_chat",
+                           detail=(f"scanned={scanned} edited={edited} "
+                                   f"failed={failed} min_id={last_id}"))
+        except Exception:
+            pass
+        log.info("caption chat sweep: scanned=%d edited=%d failed=%d "
+                 "min_id=%d", scanned, edited, failed, last_id)
+        return {"ok": True, "scanned": scanned, "edited": edited,
+                "failed": failed, "min_id": last_id, "failures": failures}
+
     @app.post("/api/queue/{task_id}/verify-retry", dependencies=[Depends(auth_dep)])
     def queue_verify_retry(task_id: int):
         """Operator confirms a delivery_unknown task may be retried.

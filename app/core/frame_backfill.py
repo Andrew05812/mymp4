@@ -168,31 +168,49 @@ def _connected(client) -> bool:
         return True
 
 
-async def backfill_loop(client, conn, frame_dir, *, interval: float = 120.0,
-                        batch: int = 5, pause=None) -> None:
-    """Gentle background pace: a few frames per iteration, a pause between
-    posts, and a long sleep between iterations. Delivery is never blocked —
-    this runs on its own task and only reads the shared client."""
+async def run_once(client, conn, frame_dir, *, batch: int = 20,
+                   concurrency: int = 4) -> list:
+    """One backfill pass: up to `batch` posts, up to `concurrency` in
+    parallel (each frame is dominated by the prefix range-fetch over
+    MTProxy — 3-4 in flight keep the pipe busy without starving the
+    delivery queue, which is near-empty now). Returns the result list."""
     cache_dir = Path(frame_dir).parent / "media-cache"
+    rows = pick_pending(conn, limit=batch)
+    if not rows:
+        return []
+    sem = asyncio.Semaphore(max(1, int(concurrency)))
+
+    async def _one(post):
+        async with sem:
+            try:
+                r = await auto_frame_for_post(client, conn, post,
+                                              frame_dir, cache_dir)
+                if r:
+                    log.info("auto frame post=%s -> %s", post["id"], r)
+                return r
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("auto frame post=%s failed: %s",
+                            post["id"], str(exc)[:120])
+                return None
+
+    return await asyncio.gather(*[_one(p) for p in rows])
+
+
+async def backfill_loop(client, conn, frame_dir, *, interval: float = 30.0,
+                        batch: int = 20, concurrency: int = 4,
+                        pause=None) -> None:
+    """Background pace: `batch` frames per pass, `concurrency` in parallel,
+    `interval` seconds between passes. Delivery is never blocked — this runs
+    on its own task and only reads the shared client."""
     while True:
         try:
             if _connected(client):
-                rows = pick_pending(conn, limit=batch)
-                for post in rows:
-                    try:
-                        r = await auto_frame_for_post(client, conn, post,
-                                                      frame_dir, cache_dir)
-                        if r:
-                            log.info("auto frame post=%s -> %s",
-                                     post["id"], r)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        log.warning("auto frame post=%s failed: %s",
-                                    post["id"], str(exc)[:120])
-                    await asyncio.sleep(1.0)
+                await run_once(client, conn, frame_dir, batch=batch,
+                               concurrency=concurrency)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("frame backfill iteration error")
-        await asyncio.sleep(max(10.0, float(interval)))
+        await asyncio.sleep(max(5.0, float(interval)))

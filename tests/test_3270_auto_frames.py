@@ -182,6 +182,113 @@ def test_auto_frame_adopts_pool_and_skips_no_size(tmp_path):
     assert row["frame_source"] == fb._SKIP_MARK
 
 
+def test_chat_sweep_edits_every_media_message_missing_template(env, monkeypatch):
+    """3.27.1 CHAT-TRUTH: the destination scan edits every media message
+    whose caption differs from the configured template — album siblings,
+    empty captions and ancient deliveries included."""
+    database, tg = env["db"], env["tg"]
+    database.conn.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('rule.caption_mode','replace')")
+    database.conn.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('rule.caption_template','TPL-CAPTION')")
+    database.conn.commit()
+
+    class M:
+        def __init__(s, i, text, media=True):
+            s.id = i
+            s.text = text
+            s.media = object() if media else None
+
+    msgs = [M(10, 'original caption'), M(11, '', media=False),
+            M(12, 'TPL-CAPTION'), M(13, '')]
+
+    async def _iter(chat, limit=None, min_id=0, **kw):
+        for m in msgs:
+            if not int(min_id) or int(m.id) < int(min_id):
+                yield m
+
+    async def _gm(*a, **kw):
+        return []
+
+    edits = []
+
+    async def _edit(chat, msg_id, text=None, parse_mode=None, **kw):
+        edits.append((msg_id, text))
+
+    monkeypatch.setattr(tg, "iter_messages", _iter, raising=False)
+    monkeypatch.setattr(tg, "edit_message", _edit, raising=False)
+    with TestClient(env["app"]) as c:
+        r = c.post("/api/queue/repair-captions-chat", headers=H(),
+                   json={"max_edits": 50, "scan_limit": 100, "min_id": 0})
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["scanned"] == 4
+        assert d["edited"] == 2          # 10 (original) + 13 (empty)
+        assert d["failed"] == 0
+    assert [e[0] for e in edits] == [10, 13]
+    assert all(e[1] for e in edits)      # the template caption went out
+
+
+def test_chat_sweep_pagination_min_id(env, monkeypatch):
+    database, tg = env["db"], env["tg"]
+    database.conn.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('rule.caption_mode','replace')")
+    database.conn.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('rule.caption_template','TPL')")
+    database.conn.commit()
+
+    class M:
+        def __init__(s, i):
+            s.id = i
+            s.text = 'x'
+            s.media = object()
+
+    seen = []
+
+    async def _iter(chat, limit=None, min_id=0, **kw):
+        for i in (5, 4, 3):
+            if not int(min_id) or i < int(min_id):
+                yield M(i)
+
+    async def _edit(chat, msg_id, text=None, parse_mode=None, **kw):
+        seen.append(msg_id)
+
+    monkeypatch.setattr(tg, "iter_messages", _iter, raising=False)
+    monkeypatch.setattr(tg, "edit_message", _edit, raising=False)
+    with TestClient(env["app"]) as c:
+        r = c.post("/api/queue/repair-captions-chat", headers=H(),
+                   json={"max_edits": 50, "scan_limit": 10, "min_id": 5})
+        assert r.json()["min_id"] == 3   # cursor = lowest id scanned
+        r2 = c.post("/api/queue/repair-captions-chat", headers=H(),
+                    json={"max_edits": 50, "scan_limit": 10, "min_id": 3})
+        assert r2.json()["scanned"] == 0  # nothing below 3
+
+
+def test_backfill_run_once_parallel(env, monkeypatch):
+    import asyncio
+    from app.core import frame_backfill as fb
+    conn = env["conn"]
+    _seed_post(conn, post_id=21)
+    _seed_post(conn, post_id=22, msg_id=44)
+    _seed_post(conn, post_id=23, msg_id=45)
+    done = []
+
+    async def _fake(client, c2, post, frame_dir, cache_dir):
+        done.append(int(post["id"]))
+        return "auto"
+
+    monkeypatch.setattr(fb, "auto_frame_for_post", _fake)
+    loop = asyncio.new_event_loop()
+    try:
+        res = loop.run_until_complete(
+            fb.run_once(None, conn, env["frames_dir"], batch=10,
+                        concurrency=4))
+    finally:
+        loop.close()
+    assert sorted(res) == ["auto", "auto", "auto"]
+    assert sorted(done) == [21, 22, 23]
+
+
 def test_force_caption_sweep_and_locate_by_link(env, monkeypatch):
     from tests.test_3157_latency_publish import _seed_video
     posts, database, tg, queue = (env["posts"], env["db"], env["tg"],

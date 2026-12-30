@@ -62,7 +62,9 @@ NOTIFY_INTERVAL = config.float_env("NOTIFY_INTERVAL", 900.0)
 # «ко всем одиночным видео нужно делать кадр … без загрузки видео»). On by
 # default; FRAME_BACKFILL=0 disables it completely.
 FRAME_BACKFILL = os.environ.get("FRAME_BACKFILL", "1") != "0"
-FRAME_BACKFILL_INTERVAL = config.float_env("FRAME_BACKFILL_INTERVAL", 120.0)
+FRAME_BACKFILL_INTERVAL = config.float_env("FRAME_BACKFILL_INTERVAL", 30.0)
+FRAME_BACKFILL_BATCH = config.int_env("FRAME_BACKFILL_BATCH", 20)
+FRAME_BACKFILL_CONCURRENCY = config.int_env("FRAME_BACKFILL_CONCURRENCY", 4)
 # 3.10.1 closeout (reliability): bounded first Telegram connect. On timeout the
 # API starts in degraded mode (telegram_connected=false, delivery paused) and
 # keeps reconnecting in the background instead of holding the whole product
@@ -556,8 +558,10 @@ async def main() -> None:
     if FRAME_BACKFILL:
         from app.core import frame_backfill
         frame_task = asyncio.create_task(
-            frame_backfill.backfill_loop(client, db_conn, FRAME_DIR,
-                                         interval=FRAME_BACKFILL_INTERVAL),
+            frame_backfill.backfill_loop(
+                client, db_conn, FRAME_DIR, interval=FRAME_BACKFILL_INTERVAL,
+                batch=FRAME_BACKFILL_BATCH,
+                concurrency=FRAME_BACKFILL_CONCURRENCY),
             name="tg-video-frame-backfill")
     monitor_task = None
     if NOTIFY_ENABLED:
