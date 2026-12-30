@@ -533,6 +533,28 @@ class Queue:
             out[r["status"]] = int(r["n"])
         return out
 
+    def throughput(self) -> dict:
+        """3.25.0 (owner: "why are there SO MANY tasks in work?!"): honest
+        delivery speed + drain estimate so a slow-but-alive pipeline cannot
+        masquerade as a stuck one. Rate = successes per hour over the last
+        24 h; eta = in-work backlog / rate."""
+        now = self._now_ts()
+        done24 = self.conn.execute(
+            "SELECT COUNT(*) n FROM queue WHERE status=? AND deleted_at IS NULL "
+            "AND completed_at IS NOT NULL AND completed_at>?",
+            (STATUS_SUCCEEDED, now - 86400)).fetchone()["n"]
+        in_work = sum(
+            int(self.conn.execute(
+                "SELECT COUNT(*) n FROM queue WHERE status=? "
+                "AND deleted_at IS NULL", (s,)).fetchone()["n"])
+            for s in (STATUS_PENDING, STATUS_PROCESSING, STATUS_SENDING,
+                      STATUS_RETRY))
+        rate_h = int(done24) / 24.0
+        eta_h = (in_work / rate_h) if rate_h > 0 else None
+        return {"done_24h": int(done24), "rate_h": round(rate_h, 2),
+                "in_work": in_work,
+                "eta_h": (round(eta_h, 1) if eta_h is not None else None)}
+
     def stale_inflight(self) -> dict:
         """In-flight (processing/sending) tasks whose lease has expired.
 

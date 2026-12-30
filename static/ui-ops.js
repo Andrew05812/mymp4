@@ -248,6 +248,12 @@ function tgvStat(value, label, hint) {
 // Compact queue summary: a single row of grouped chips instead of a 3x3 card
 // grid. The exact per-status breakdown is still visible on every queue row
 // below; the summary only answers "what is moving now" and "what needs me".
+function inWorkCount(c) {
+  c = c || {};
+  return (Number(c.pending) || 0) + (Number(c.processing) || 0) +
+    (Number(c.sending) || 0) + (Number(c.retry_wait) || 0);
+}
+
 function tgvQueueSummary(c, total) {
   c = c || {};
   var inWork = (Number(c.pending) || 0) + (Number(c.processing) || 0) +
@@ -263,7 +269,10 @@ function tgvQueueSummary(c, total) {
   var html = '<div class="qsummary">' +
     chip(total, 'записей', '', 'Всего задач в журнале очереди') +
     chip(inWork, 'в работе', inWork ? 'work' : '',
-      'Ожидание, обработка, отправка и ожидание повторной попытки') +
+      'Ожидание, обработка, отправка и ожидание повторной попытки' +
+      (c && c.__tp && c.__tp.rate_h > 0
+        ? '. Скорость: ≈' + Math.round(c.__tp.rate_h) + '/час — разбор ' +
+          'займёт ≈' + Math.round(c.__tp.eta_h || 0) + ' ч' : '')) +
     chip(problems, 'требуют внимания', problems ? 'prob' : '',
       'Доставка не подтверждена Telegram или задача потеряна — нужны ваши действия') +
     (done ? chip(done, 'завершено', 'muted', 'Отправлено и отменено') : '') +
@@ -363,6 +372,12 @@ function tgvRenderQueue(d) {
   // список (раньше к более ранним задачам пролистать было нельзя).
   if (d.items) TGV_QUEUE.items = d.items;
   if (d.counts) TGV_QUEUE.counts = d.counts || {};
+  // 3.25.0: the server tells us the real delivery speed
+  if (d.counts && d.throughput) {
+    TGV_QUEUE.counts.__tp = {
+      rate_h: d.throughput.rate_h, eta_h: d.throughput.eta_h,
+      inWorkBig: (d.throughput.in_work || 0) > 20};
+  }
   if (d.paused != null) TGV_QUEUE.paused = !!d.paused;
   var c = TGV_QUEUE.counts;
   var items = TGV_QUEUE.items;
@@ -372,6 +387,14 @@ function tgvRenderQueue(d) {
     total += Number(c[k] || 0);
   });
   var stats = tgvQueueSummary(c, total);
+  // 3.25.0: an ALIVE queue draining at proxy speed must not look "broken":
+  // when the backlog is big, say exactly how fast it moves.
+  if (c && c.__tp && c.__tp.inWorkBig && inWorkCount(c) > 20) {
+    stats += '<div style="font-size:11px;opacity:.75;margin:4px 0">Очередь ' +
+      'идёт: ≈' + Math.round(c.__tp.rate_h) + ' видео/час через прокси ' +
+      'Telegram — это физический предел канала, не зависание. Оценка ' +
+      'очистки: ≈' + Math.round(c.__tp.eta_h || 0) + ' ч.</div>';
+  }
   var state = TGV_QUEUE.paused
     ? '<div class="statrow">' + tgvPill('пауза', 'bad') +
       '<span>Новые видео не отправляются, пока очередь на паузе</span></div>'

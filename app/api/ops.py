@@ -528,8 +528,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 it["dest_link"] = _qlinks.message_link(
                     chat_id=it.get("destination") or target_chat,
                     msg_id=int(it["delivered_msg_id"])).to_dict()
+        try:
+            _tp = queue.throughput()
+        except Exception:
+            _tp = None
         return {"items": items, "counts": queue.counts(),
-                "paused": queue.is_paused()}
+                "paused": queue.is_paused(), "throughput": _tp}
 
     @app.post("/api/queue/pause", dependencies=[Depends(auth_dep)])
     def queue_pause():
