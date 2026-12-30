@@ -173,3 +173,25 @@ def test_flag_off_uses_upload_path(db, monkeypatch):
     out, row = _go(db, Client(_msg(), forward=fwd), sink)
     assert out == "succeeded"
     assert sink.sent and sink.edits == []
+
+def test_forward_updates_shape_extracts_message(db):
+    """3.26.1 (prod: dest_msg=None on every low-level forward): the raw
+    messages.forwardedMessages result carries the copies inside `updates` —
+    the extraction must find them so the caption edit has its target."""
+    from telethon.tl import types as tt
+    sink = Sink()
+    inner = tt.Message(id=888, peer_id=tt.PeerChannel(channel_id=-1004202424528))
+
+    class _U:
+        message = inner
+
+    class _Res:
+        updates = [_U()]
+
+    async def fwd(request):
+        return _Res()
+
+    out, row = _go(db, Client(_msg(), forward=fwd), sink)
+    assert out == "succeeded"
+    assert row["delivered_msg_id"] == 888
+    assert len(sink.edits) == 1 and sink.edits[0][1] == 888

@@ -844,6 +844,19 @@ class VideoProcessor:
                     from_peer=source_id, id=[int(msg.id)],
                     to_peer=get_peer(self.target_chat),
                     drop_author=True, top_msg_id=int(topic_id)))
+                # 3.26.1 (prod, minutes after 3.26.0: every forward logged
+                # dest_msg=None — messages.forwardedMessages carries the
+                # copies inside `updates`, NOT as a message list): pull the
+                # Message objects out so the caption edit has its target.
+                if not isinstance(res, (list, tuple)):
+                    from telethon.tl import types as _tt
+                    _found = []
+                    for _u in (getattr(res, "updates", None) or []):
+                        for _attr in ("message", "post_msg", "channel_post"):
+                            _m = getattr(_u, _attr, None)
+                            if isinstance(_m, _tt.Message):
+                                _found.append(_m)
+                    res = _found
         except FloodWaitError as exc:
             queue.fail(tid, error=f"FloodWait {exc.seconds}")
             return "retry_wait"
