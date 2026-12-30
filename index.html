@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-title" content="mymp4">
 <title>mymp4</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/static/ui-logic.js?v=3.25.0"></script>
+<script src="/static/ui-logic.js?v=3.26.0"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232481cc'/%3E%3Cpath d='M9 6v12l10-6-10-6Z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/ui-ui.css?v=3.25.0">
+<link rel="stylesheet" href="/static/ui-ui.css?v=3.26.0">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--txt:var(--tg-theme-text-color,#111);
 --hint:var(--tg-theme-hint-color,#999);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);
@@ -717,7 +717,7 @@ function renderStats() {
 const PREF_KEY = 'tgv3.4.prefs';
 // 3.15.11: single source of truth for the visible build marker. Keep in
 // sync with the ?v= cache-buster of every static asset.
-const TGV_BUILD = '3.25.0';
+const TGV_BUILD = '3.26.0';
 // 3.22.4 (owner files the same complaint list repeatedly): the version
 // also lives in the WINDOW TITLE — Telegram renders document.title in
 // its own top bar, so a stale WebView is spotted without scrolling.
@@ -1442,12 +1442,14 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
       // a server-side beacon (/api/sources/tap) so «which build does the
       // owner actually run» is answerable from the server log.
       try { toast('Открываю источник: ' + u); } catch (e) { /* noop */ }
+      let tapSid = -1;
       try {
         const card = openU.closest('.src');
         const sidEl = card && card.querySelector('[data-sel]');
         if (sidEl) {
+          tapSid = +sidEl.dataset.sel;
           api('/api/sources/tap', 'POST',
-              { id: +sidEl.dataset.sel, url: u }, 5000)
+              { id: tapSid, url: u }, 5000)
             .catch(function () { /* beacon is best effort */ });
         }
       } catch (e) { /* noop */ }
@@ -1473,6 +1475,32 @@ document.getElementById('sourcesList').addEventListener('click', (ev) => {
                 .catch(function () { /* beacon is best effort */ });
             } catch (e) { /* noop */ }
           }, 900);
+          // 3.26.0 third rung (owner, 8th filing: location fallback ALSO
+          // opened nothing): ask the server to have the BOT send the link
+          // as a normal chat message — a link in a chat message opens
+          // natively for a member, every client, no WebView tricks.
+          setTimeout(function () {
+            try {
+              if (document.visibilityState !== 'visible') { return; }
+              try { toast('Не перешло — прошу бота прислать ссылку…'); } catch (e) { /* noop */ }
+              api('/api/sources/' + tapSid + '/notify', 'POST', {}, 9000)
+                .then(function (d) {
+                  try {
+                    toast(d && d.ok
+                      ? 'Ссылка отправлена в чат с ботом — нажмите её там'
+                      : 'Бот не смог отправить ссылку — напишите владельцу');
+                  } catch (e) { /* noop */ }
+                  api('/api/sources/tap', 'POST',
+                      { id: -1, url: 'fallback:bot-notify ' + u }, 4000)
+                    .catch(function () { /* beacon is best effort */ });
+                })
+                .catch(function () {
+                  api('/api/sources/tap', 'POST',
+                      { id: -1, url: 'fallback:bot-notify-fail ' + u }, 4000)
+                    .catch(function () { /* beacon is best effort */ });
+                });
+            } catch (e) { /* noop */ }
+          }, 2600);
         } else if (window.tgvOpenLink) {
           window.tgvOpenLink(u);
         } else {
@@ -1649,7 +1677,7 @@ document.getElementById('tabnav').addEventListener('click', function (ev) {
 
 load();
 </script>
-<script src="/static/ui-ops.js?v=3.25.0"></script>
+<script src="/static/ui-ops.js?v=3.26.0"></script>
 
 <!-- 3.7.0 content-management: preview / editor / previous-posts / forward / auth -->
 <div id="authScreen" role="dialog" aria-modal="true" aria-label="Доступ">
@@ -1697,6 +1725,6 @@ load();
   </div>
 </div>
 
-<script src="/static/ui-posts.js?v=3.25.0"></script>
+<script src="/static/ui-posts.js?v=3.26.0"></script>
 </body>
 </html>

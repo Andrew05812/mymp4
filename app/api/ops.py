@@ -1533,6 +1533,46 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         log.info("source tap uid=%s id=%s url=%s", uid, r.id, r.url[:80])
         return {"ok": True}
 
+    @app.post("/api/sources/{source_id}/notify",
+              dependencies=[Depends(auth_dep)])
+    def source_notify(source_id: int):
+        """3.26.0 (owner: taps into private sources STILL open nothing — two
+        client-side rungs already failed): the last rung of the tap ladder.
+        The BOT messages the owner the source link; a link inside a normal
+        chat message ALWAYS opens natively for a member of the chat (the
+        reading session account is the owner, so it is a member of all
+        sources). This endpoint is the delivery guarantee of last resort."""
+        meta = _source_meta(database, source_id, source_cache)
+        uname = meta.get("username")
+        url = (f"https://t.me/{uname}" if uname
+               else f"https://t.me/c/{abs(int(source_id))}")
+        token = os.environ.get("BOT_TOKEN") or ""
+        owner = os.environ.get("OWNER_ID") or ""
+        if not token or not owner:
+            return {"ok": False, "url": url, "reason": "bot not configured"}
+        try:
+            import json as _json
+            import urllib.parse as _up
+            import urllib.request as _ur
+            data = _up.urlencode({
+                "chat_id": owner,
+                "text": f"Открыть источник: {url}",
+            }).encode()
+            req = _ur.Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=data)
+            with _ur.urlopen(req, timeout=10) as r:
+                ok = bool(_json.loads(r.read().decode()).get("ok"))
+        except Exception as exc:
+            log.warning("source notify failed id=%s: %s", source_id, exc)
+            return {"ok": False, "url": url}
+        try:
+            database.audit("source.notify", target=str(source_id))
+        except Exception:
+            pass
+        log.info("source notify sent id=%s url=%s ok=%s", source_id, url, ok)
+        return {"ok": ok, "url": url}
+
     # -- password-gated access (3.7.0, security-sensitive) ---------------
     # These two endpoints are reached BEFORE access is granted, so they use the
     # WebApp initData (Telegram identity) but NOT the access-gate. The /auth
@@ -2961,11 +3001,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             _describe_state[post_id]["stage"] = "extracting"
             ext_fake = globals().get("_describe_extract_pcm_for_test")
 
-            def _extract() -> bytes:
+            def _extract(path=None) -> bytes:
+                pth = str(path or vpath)
                 if ext_fake is not None:
-                    return ext_fake(str(vpath))
+                    return ext_fake(pth)
                 r = subprocess.run(
-                    [ff, "-v", "error", "-i", str(vpath),
+                    [ff, "-v", "error", "-i", pth,
                      "-vn", "-ar", "16000", "-ac", "1", "-f", "f32le", "-"],
                     capture_output=True)
                 if r.returncode != 0:
@@ -2990,14 +3031,56 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     except OSError:
                         pass
             if len(pcm) < 16000:
-                # no (usable) audio track — an honest empty description
-                return ""
-            _describe_state[post_id]["stage"] = "transcribing"
-            title = (getattr(p, "caption", "") or "")[:200]
-            text = await asyncio.to_thread(
-                _asr.transcribe, pcm, lang="ru", title=title or None)
+                text = ""
+            else:
+                _describe_state[post_id]["stage"] = "transcribing"
+                title = (getattr(p, "caption", "") or "")[:200]
+                text = await asyncio.to_thread(
+                    _asr.transcribe, pcm, lang="ru", title=title or None)
             # '' is an honest outcome: no speech recognised (music/noise).
-            return text or ""
+            if text or not fast or _dv is None:
+                return text or ""
+            # 3.26.0 (owner: «в начале видео вообще редко говорят — ищи
+            # звук, не скачивая видео»): the leading minutes can be silence
+            # or music. MTProto has NO audio-only API (re-verified) — but
+            # upload.getFile accepts an ARBITRARY byte offset, so instead of
+            # giving up after the (often silent) beginning we probe TWO
+            # deeper windows (33% and 66% of the file). Each probe is a
+            # range fetch, never a full download, and is cached on disk.
+            _dsize = int(getattr(_dv, "size", 0) or 0)
+            for _tag, _off in (("w33", _dsize // 3), ("w66", (_dsize * 2) // 3)):
+                _off &= ~1023
+                if _off <= 0 or _dsize - _off < (1 << 19):
+                    continue
+                _flen2 = max(1 << 21, min(_flen, _dsize - _off))
+                _describe_state[post_id]["stage"] = "prefix"
+                log.info("asr fast post=%s: probing window %s at offset %d",
+                         post_id, _tag, _off)
+                _pb2, _pc2 = await _mc_d.fetch_prefix_cached(
+                    client, _dv, _flen2, cache_dir,
+                    key=f"desc-{post_id}-{_tag}", offset=_off, workers=12)
+                if not _pb2 or len(_pb2) < (1 << 19):
+                    continue
+                tmp2 = cache_dir / f"{post_id}-fast.mp4"
+                try:
+                    tmp2.write_bytes(_pb2)
+                    pcm2 = await asyncio.to_thread(_extract, tmp2)
+                finally:
+                    try:
+                        tmp2.unlink()
+                    except OSError:
+                        pass
+                if len(pcm2) < 16000:
+                    continue
+                _describe_state[post_id]["stage"] = "transcribing"
+                text = await asyncio.to_thread(
+                    _asr.transcribe, pcm2, lang="ru",
+                    title=(getattr(p, "caption", "") or "")[:200] or None)
+                if text:
+                    log.info("asr fast post=%s: speech found in window %s",
+                             post_id, _tag)
+                    return text
+            return ""
 
         @app.get("/api/posts/{post_id}/describe-status",
                  dependencies=[Depends(auth_dep)])

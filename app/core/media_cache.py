@@ -263,7 +263,7 @@ async def try_preview_thumb(client, message, dest_path) -> bool:
 
 async def fetch_prefix_cached(client, document, length: int, cache_dir, *,
                               key: str, chunk: int = 1024 * 1024,
-                              workers: int = 6):
+                              workers: int = 6, offset: int = 0):
     """3.22.3 — ``fetch_prefix()`` with an on-disk cache.
 
     Owner ask: "чтобы не грузить каждый раз видео". A repeated fast
@@ -291,7 +291,7 @@ async def fetch_prefix_cached(client, document, length: int, cache_dir, *,
             except OSError as e:
                 log.warning("prefix cache read failed key=%s: %s", key, e)
         data = await fetch_prefix(client, document, length,
-                                  chunk=chunk, workers=workers)
+                                  chunk=chunk, workers=workers, offset=offset)
         if data:
             part = cache_dir / f"prefix-{_safe_name(key)}.bin.part"
             try:
@@ -308,7 +308,8 @@ async def fetch_prefix_cached(client, document, length: int, cache_dir, *,
 
 
 async def fetch_prefix(client, document, length: int, *,
-                       chunk: int = 1024 * 1024, workers: int = 6):
+                       chunk: int = 1024 * 1024, workers: int = 6,
+                       offset: int = 0):
     """3.16.2: PARTIAL fetch of a file's beginning — the MTProto range
     request the official player uses for seeking
     (``upload.getFile(location, offset, limit)``). Returns the assembled
@@ -336,7 +337,11 @@ async def fetch_prefix(client, document, length: int, *,
                 res = await client._call(state["sender"], req)
             return off, (res.bytes if hasattr(res, "bytes") else bytes(res))
 
-        offs = list(range(0, max(chunk, int(length)), chunk))
+        # 3.26.0: byte-range windows BEYOND the beginning (the audio of a
+        # clip often starts minutes in — the caller probes 33%/66%). The
+        # offset must sit on a 1KB boundary (MTProto granularity).
+        base = max(0, int(offset)) & ~1023
+        offs = list(range(base, base + max(chunk, int(length)), chunk))
         done: dict = {}
         i = 0
         eof = False
@@ -355,7 +360,8 @@ async def fetch_prefix(client, document, length: int, *,
         out = b"".join(done[o] for o in sorted(done))
         if not out:
             return None
-        log.info("fetch_prefix: %d bytes (%d chunks)", len(out), len(done))
+        log.info("fetch_prefix: %d bytes at offset %d (%d chunks)",
+                 len(out), base, len(done))
         return out[:max(0, min(int(length), len(out)))]
     except Exception as e:
         log.warning("fetch_prefix failed: %s: %s", type(e).__name__, e)

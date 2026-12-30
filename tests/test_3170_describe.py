@@ -361,3 +361,73 @@ def test_3223_second_fast_describe_is_zero_network(env, monkeypatch):
             (env["frames_dir"].parent / "media-cache" / "prefixes"
              ).glob("prefix-*.bin"))
         assert len(cached) == 1 and cached[0].stat().st_size == 1 << 20
+
+
+def test_3260_fast_describe_probes_deeper_windows(env, monkeypatch):
+    """3.26.0 (owner: «в начале видео вообще редко говорят»): when the
+    leading window has no speech, fast mode probes TWO deeper byte-range
+    windows (33%/66%) — still range fetches, never a full download — and
+    the first window WITH speech wins."""
+    import app.api.ops as ops_mod
+    from app.core import media_cache as mc_mod
+
+    posts, database = env["posts"], env["db"]
+    p = _seed_video(posts, msg_id=77199)
+
+    calls = {"prefix": []}
+
+    async def _fake_prefix(client, document, length, **kw):
+        calls["prefix"].append(kw.get("offset", 0))
+        assert length > 0
+        return b"\x00" * (1 << 20)
+
+    async def _fake_full(*a, **kw):
+        raise AssertionError("window probes must NOT download the whole file")
+
+    monkeypatch.setattr(mc_mod, "fetch_prefix", _fake_prefix)
+    monkeypatch.setattr(mc_mod, "get_or_download", _fake_full)
+    from app.core import frames as fr_mod
+    monkeypatch.setattr(fr_mod, "find_ffmpeg", lambda *a, **k: "ffmpeg")
+    from types import SimpleNamespace
+    _tg = env["tg"]
+    _orig_gm = _tg.get_messages
+
+    async def _gm(chat, ids=None, limit=None):
+        m = await _orig_gm(chat, ids=ids, limit=limit)
+        _doc = SimpleNamespace(id=4243, size=400 * (1 << 20),
+                               access_hash=1, file_reference=b"\x01",
+                               attributes=[])
+        if isinstance(m, list):
+            for x in m:
+                x.video = _doc
+        elif m is not None:
+            m.video = _doc
+        return m
+
+    monkeypatch.setattr(_tg, "get_messages", _gm)
+    monkeypatch.setitem(ops_mod.__dict__, "_describe_extract_pcm_for_test",
+                        lambda path: b"\x00" * 32000)
+    from app.core import asr as asr_mod
+    monkeypatch.setattr(asr_mod, "available", lambda: True)
+    seen = {"n": 0}
+
+    def _transcribe(pcm, lang="ru", title=None):
+        seen["n"] += 1
+        # window 0 = silence/music; the 33% window has the speech
+        return "" if seen["n"] == 1 else "речь на 33% позиции"
+
+    monkeypatch.setattr(asr_mod, "transcribe", _transcribe)
+
+    with TestClient(env["app"]) as c:
+        r = c.post(f"/api/posts/{p.id}/describe", headers=H(),
+                   json={"mode": "fast"})
+        assert r.status_code == 200, r.text
+        st = _wait_describe(c, p.id)
+        assert st["state"] == "done", st
+        assert st["description"] == "речь на 33% позиции"
+    # probe 0, then the 33% window (~133 MiB offset for a 400 MiB file);
+    # speech found in w33 => the 66% probe never runs
+    assert len(calls["prefix"]) == 2
+    assert calls["prefix"][0] == 0
+    assert calls["prefix"][1] == ((400 * (1 << 20)) // 3) & ~1023
+    assert database.get_setting("desc:" + str(p.id)) == "речь на 33% позиции"

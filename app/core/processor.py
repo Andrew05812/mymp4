@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 
 from telethon.errors import FloodWaitError, ServerError
 
@@ -16,6 +17,16 @@ from app.core import rules
 from app.core.events import Ev
 
 log = logging.getLogger("tg-video.processor")
+
+# 3.26.0 (owner: «там же не нужно ничего скачивать, чисто переслать»):
+# deliver via Telegram's OWN server-side forward (messages.forwardMessages)
+# instead of download-then-re-upload. A forward is an instant server-side
+# copy — zero bytes cross MTProxy — after which the caption is edited in
+# place. Set QUEUE_FAST_FORWARD=0 to force the historical upload path
+# (e.g. when the «frame + video» album or the forward attribution must be
+# preserved exactly).
+_FAST_FORWARD = os.environ.get(
+    "QUEUE_FAST_FORWARD", "1").strip().lower() not in ("0", "false", "no")
 
 # 3.13.0 T2.1: after a send error we cannot always know Telegram's verdict.
 # FloodWait / rejection RPC errors (4xx) PROVE the request was not delivered
@@ -733,6 +744,12 @@ class VideoProcessor:
         # 3.15.3: a single video is delivered as an album «кадр + видео» —
         # the generated frame goes FIRST as a separate photo. Best-effort:
         # any frame failure keeps the historical plain-video send.
+        if (_FAST_FORWARD and getattr(msg, "media", None) is not None
+                and callable(client)):
+            ff = await self._forward_single(client, queue, task, msg,
+                                            source_id, category_id, topic_id)
+            if ff is not None:
+                return ff
         media = msg.media
         if str(task.get("media_type") or "") in ("video", "video_note",
                                                  "animation"):
@@ -792,6 +809,80 @@ class VideoProcessor:
                    source_title=self._title(source_id), queue_task_id=tid,
                    dest_chat=self.target_chat, status="delivered",
                    detail=f"dest_msg={delivered_id}" if delivered_id else None)
+        return "succeeded"
+
+    async def _forward_single(self, client, queue, task, msg, source_id,
+                              category_id, topic_id=None) -> str | None:
+        """3.26.0: ONE server-side forward + one caption edit.
+
+        The historical path downloaded the whole video over MTProxy (~200
+        KB/s: 10-50 min per 100-600 MB clip) and re-uploaded it — the queue
+        backlog the owner kept hitting. ``forwardMessages`` is a Telegram
+        internal copy: instant, zero transfer. The caption template still
+        applies via ``edit_message`` on the delivered copy (best effort: if
+        the destination forbids editing, the original caption stays and the
+        delivery itself is NOT failed).
+
+        Returns None when forwarding is not possible / failed TRANSIENTLY so
+        the caller falls back to the upload path; ambiguous timeouts become
+        delivery_unknown (never a blind re-send)."""
+        tid = int(task["id"])
+        caption = self._caption(msg, source_id, category_id)
+        queue.start_delivery(tid)
+        try:
+            if topic_id is None:
+                res = await client.forward_messages(
+                    self.target_chat, int(msg.id), from_peer=source_id,
+                    drop_author=True)
+            else:
+                # 3.26.0: forum destinations need the LOW-LEVEL request — the
+                # high-level helper has no topic parameter; top_msg_id routes
+                # the forwarded copy into the exact forum topic.
+                from telethon.tl.functions.messages import ForwardMessagesRequest
+                from telethon.utils import get_peer
+                res = await client(ForwardMessagesRequest(
+                    from_peer=source_id, id=[int(msg.id)],
+                    to_peer=get_peer(self.target_chat),
+                    drop_author=True, top_msg_id=int(topic_id)))
+        except FloodWaitError as exc:
+            queue.fail(tid, error=f"FloodWait {exc.seconds}")
+            return "retry_wait"
+        except Exception as exc:
+            if _ambiguous_send_error(exc):
+                queue.mark_unknown(
+                    tid, reason=f"forward unconfirmed: {str(exc)[:180]}")
+                return "delivery_unknown"
+            log.warning("fast-forward failed source=%s msg=%s (%s); "
+                        "falling back to the upload path",
+                        source_id, int(msg.id), str(exc)[:160])
+            return None
+        msgs = res if isinstance(res, (list, tuple)) else [res]
+        delivered_id = None
+        for m in reversed(msgs or []):
+            did = getattr(m, "id", None)
+            if did is not None:
+                delivered_id = int(did)
+                break
+        if caption and delivered_id is not None:
+            try:
+                await self.sink.edit_caption(self.target_chat, delivered_id,
+                                             caption)
+            except Exception as exc:
+                log.warning("forward delivered (msg=%s) but caption edit "
+                            "failed (%s) — original caption kept",
+                            delivered_id, str(exc)[:120])
+        self.mark_sent(source_id, int(task["tg_msg_id"]))
+        queue.complete(tid, destination=self.target_chat,
+                       delivered_msg_id=delivered_id)
+        if delivered_id is not None:
+            queue.set_delivered_msg_ids(tid, [delivered_id])
+        self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,
+                   tg_msg_id=int(task["tg_msg_id"]),
+                   source_title=self._title(source_id), queue_task_id=tid,
+                   dest_chat=self.target_chat, status="delivered",
+                   detail=f"dest_msg={delivered_id} mode=forward")
+        log.info("fast-forward delivered source=%s msg=%s -> dest_msg=%s "
+                 "(zero download)", source_id, int(msg.id), delivered_id)
         return "succeeded"
 
     def _album_item_violation(self, album, source_id, category_id):
