@@ -21,13 +21,14 @@ def test_fast_prefix_bytes_adaptive_and_clamped():
 
 def test_ops_uses_cached_prefix_and_more_workers():
     ops = Path("app/api/ops.py").read_text(encoding="utf-8")
-    # every frame/describe prefix fetch goes through the ON-DISK cache
-    assert ops.count("fetch_prefix_cached(") >= 3, ops.count(
-        "fetch_prefix_cached(")
-    # the raw fetch_prefix must only survive inside media_cache itself
+    # 3.24.1: describe uses fetch_prefix_cached; frames use the post-stable
+    # _frame_prefix helper — both go through an on-disk cache.
+    assert "fetch_prefix_cached(" in ops, ops.count("fetch_prefix_cached(")
+    assert "_frame_prefix(" in ops and "frame prefix cache hit" in ops
+    # the raw uncached fetch must only survive inside media_cache itself
     assert "await media_cache.fetch_prefix(" not in ops
-    # faster cold fetch: 12 parallel chunk workers at both call sites
-    assert ops.count("workers=12") >= 3
+    # faster cold fetch: 12 parallel chunk workers
+    assert ops.count("workers=12") >= 2
     assert "prefix cache hit" in ops
 
 

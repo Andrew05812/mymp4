@@ -358,5 +358,6 @@ def test_3223_second_fast_describe_is_zero_network(env, monkeypatch):
         assert calls["prefix"] == 1, (
             "run 2 must be served from the on-disk prefix cache")
         cached = list(
-            (env["frames_dir"].parent / "media-cache").glob("prefix-*.bin"))
+            (env["frames_dir"].parent / "media-cache" / "prefixes"
+             ).glob("prefix-*.bin"))
         assert len(cached) == 1 and cached[0].stat().st_size == 1 << 20

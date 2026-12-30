@@ -206,6 +206,9 @@ async def get_or_download(client, file_id: str, cache_dir, *, key: str,
 # touched within the last few minutes are never evicted.
 
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB
+# 3.24.1: separate, smaller budget for the prefix cache sub-directory
+PREFIX_MAX_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
+
 _MIN_AGE_SECONDS = 600  # protect files written/served in the last 10 minutes
 
 
@@ -272,7 +275,12 @@ async def fetch_prefix_cached(client, document, length: int, cache_dir, *,
     the directory under the media-cache cap. Returns ``(data, cached)``.
     """
     try:
-        cache_dir = Path(cache_dir)
+        # 3.24.1 (prod probe: the shared media-cache held 8.2 GB of FULL
+        # videos — over the 4 GiB budget — so the LRU evicted every freshly
+        # written prefix .bin within minutes and the cache never hit):
+        # prefixes live in their OWN sub-directory with their own budget,
+        # invisible to the full-video LRU.
+        cache_dir = Path(cache_dir) / "prefixes"
         cache_dir.mkdir(parents=True, exist_ok=True)
         path = cache_dir / f"prefix-{_safe_name(key)}.bin"
         if path.is_file():
@@ -289,7 +297,7 @@ async def fetch_prefix_cached(client, document, length: int, cache_dir, *,
             try:
                 part.write_bytes(data)
                 part.replace(path)
-                enforce_size_limit(cache_dir)
+                enforce_size_limit(cache_dir, PREFIX_MAX_BYTES)
             except OSError as e:
                 log.warning("prefix cache write failed key=%s: %s", key, e)
                 _cleanup(part)
