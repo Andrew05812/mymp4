@@ -585,6 +585,105 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             raise HTTPException(status_code=404, detail="task not cancellable")
         return {"ok": True}
 
+    class CaptionRepairIn(BaseModel):
+        since_ts: float = 0.0
+        limit: int = 400
+
+    @app.post("/api/queue/repair-captions", dependencies=[Depends(auth_dep)])
+    async def queue_repair_captions(r: CaptionRepairIn = Body(...)):
+        """3.26.2: repair the brief window where 3.26.0 forwards logged
+        dest_msg=None — the delivered copies kept the ORIGINAL caption
+        instead of the rendered template. A forwarded message keeps the
+        ORIGINAL message date, so each affected task matches its delivered
+        copy by (post ts) within a few seconds; then the template caption is
+        applied with one edit and the delivered id is recorded."""
+        if tg_client is None:
+            raise HTTPException(status_code=503,
+                                detail="telegram client unavailable")
+        rows = queue.conn.execute(
+            "SELECT id, source_id, tg_msg_id FROM queue "
+            "WHERE status='succeeded' AND delivered_msg_id IS NULL "
+            "AND completed_at > ? AND deleted_at IS NULL ORDER BY id",
+            (float(r.since_ts),)).fetchall()
+        if not rows:
+            return {"ok": True, "checked": 0, "repaired": 0, "items": []}
+        try:
+            dest = await tg_client.get_messages(target_chat,
+                                                limit=int(r.limit))
+        except Exception as exc:
+            raise HTTPException(status_code=502,
+                                detail=f"dest fetch failed: {str(exc)[:160]}")
+        by_date: dict = {}
+        for m in (dest or []):
+            try:
+                by_date.setdefault(int(m.date.timestamp()), []).append(m)
+            except Exception:
+                continue
+        used: set = set()
+        results = []
+        for t in rows:
+            tid = int(t["id"])
+            sid = int(t["source_id"])
+            mid = int(t["tg_msg_id"])
+            p = post_store.get_by_origin(sid, mid) if post_store else None
+            if p is None:
+                results.append({"task": tid, "ok": False,
+                                "why": "post not found"})
+                continue
+            src_meta = _source_meta(database, sid, source_cache)
+            rendered = _post_rendered_caption(p, src_meta, database,
+                                              rule_resolver)
+            caption = rendered.text if rendered else ""
+            match = None
+            ts_key = None
+            try:
+                ts_key = int(getattr(p, "ts", 0) or 0)
+            except Exception:
+                ts_key = None
+            if ts_key:
+                for dk in range(ts_key - 3, ts_key + 4):
+                    for m in by_date.get(dk, []):
+                        if id(m) not in used:
+                            match = m
+                            break
+                    if match is not None:
+                        break
+            if match is None:
+                results.append({"task": tid, "ok": False,
+                                "why": "no delivered copy matched"})
+                continue
+            did = int(match.id)
+            used.add(id(match))
+            try:
+                from app.core.rich_text import to_html as _rt_html
+                await tg_client.edit_message(
+                    target_chat, did,
+                    text=_rt_html(caption) if caption else "",
+                    parse_mode="HTML" if caption else None)
+            except Exception as exc:
+                results.append({"task": tid, "ok": False,
+                                "why": f"edit failed: {str(exc)[:120]}"})
+                continue
+            try:
+                import json as _json_rp
+                queue.conn.execute(
+                    "UPDATE queue SET delivered_msg_id=?, delivered_msg_ids=?"
+                    " WHERE id=?",
+                    (did, _json_rp.dumps([did]), tid))
+                queue.conn.commit()
+            except Exception:
+                pass
+            results.append({"task": tid, "ok": True, "dest_msg": did})
+        repaired = sum(1 for x in results if x["ok"])
+        try:
+            database.audit("queue.repair_captions",
+                           detail=f"repaired={repaired}/{len(rows)}")
+        except Exception:
+            pass
+        log.info("caption repair: %d/%d", repaired, len(rows))
+        return {"ok": True, "checked": len(rows), "repaired": repaired,
+                "items": results[:50]}
+
     @app.post("/api/queue/{task_id}/verify-retry", dependencies=[Depends(auth_dep)])
     def queue_verify_retry(task_id: int):
         """Operator confirms a delivery_unknown task may be retried.
