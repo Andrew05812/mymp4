@@ -206,6 +206,28 @@ import json  # noqa: E402  (pool sidecar)
 POOL_MOMENTS = (0.2, 0.5, 0.8)
 
 
+def fast_prefix_bytes(size, duration, *, target_s: float = 300.0,
+                      floor: int = 4 * 1024 * 1024,
+                      cap: int | None = None) -> int:
+    """3.24.0 — how many leading bytes a fast (audio-first) describe fetches.
+
+    Owner: "a fixed 12 MiB often covers under a minute of speech — and
+    people rarely talk in the first seconds". ADAPTIVE: cover ~target_s of
+    the clip via the bitrate estimate, clamped to [floor, cap]. Without a
+    known duration we fall back to the flat cap."""
+    if cap is None:
+        cap = PREFIX_CAP_BYTES
+    try:
+        size = int(size)
+        duration = float(duration)
+    except (TypeError, ValueError):
+        return cap
+    if size <= 0 or duration <= 0:
+        return cap
+    want = int(target_s * (size / duration)) + (1 << 20)
+    return max(floor, min(want, cap))
+
+
 def window_moments(center: float, window_s: float | None, count: int,
                    duration: float | None = None) -> list[float]:
     """3.23.0 — absolute frame moments inside a regeneration window.

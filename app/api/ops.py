@@ -2445,12 +2445,23 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                     _wdur, max(_wmom))
                                 if _wplan is not None:
                                     _wwant, _wat = _wplan
-                                    _wpb = await media_cache.fetch_prefix(
-                                        _client, _doc, _wwant)
+                                    _wc = (Path(frame_dir).parent
+                                           / "media-cache")
+                                    _wc.mkdir(parents=True, exist_ok=True)
+                                    # 3.24.0 (owner: "everything is slow"):
+                                    # the frame prefix is cached on disk
+                                    # keyed by post+length — repeating the
+                                    # SAME regeneration is zero network.
+                                    _wpb, _wcached = (
+                                        await media_cache.fetch_prefix_cached(
+                                            _client, _doc, _wwant, _wc,
+                                            key=f"frame-{post_id}-{_wwant}",
+                                            workers=12))
+                                    if _wcached:
+                                        log.info("frame prefix cache hit "
+                                                 "post=%s (zero network)",
+                                                 post_id)
                                     if _wpb and len(_wpb) >= (1 << 19):
-                                        _wc = (Path(frame_dir).parent
-                                               / "media-cache")
-                                        _wc.mkdir(parents=True, exist_ok=True)
                                         _wv = _wc / f"{post_id}-prefix.mp4"
                                         _wv.write_bytes(_wpb)
                                         try:
@@ -2545,12 +2556,19 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                 _dur, at_seconds)
                             if _plan is not None:
                                 _want, _at = _plan
-                                _pbytes = await media_cache.fetch_prefix(
-                                    _client, _doc, _want)
+                                _pcache = (Path(frame_dir).parent
+                                           / "media-cache")
+                                _pcache.mkdir(parents=True, exist_ok=True)
+                                _pbytes, _pcached = (
+                                    await media_cache.fetch_prefix_cached(
+                                        _client, _doc, _want, _pcache,
+                                        key=f"frame-{post_id}-{_want}",
+                                        workers=12))
+                                if _pcached:
+                                    log.info("frame prefix cache hit "
+                                             "post=%s (zero network)",
+                                             post_id)
                                 if _pbytes and len(_pbytes) >= (1 << 19):
-                                    _pcache = (Path(frame_dir).parent
-                                               / "media-cache")
-                                    _pcache.mkdir(parents=True, exist_ok=True)
                                     _pv = _pcache / f"{post_id}-prefix.mp4"
                                     _pv.write_bytes(_pbytes)
                                     try:
@@ -2879,9 +2897,16 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     # 3.22.3 (owner: "чтобы не грузить каждый раз видео"):
                     # the prefix is cached on disk keyed by post id — a
                     # repeated fast description never touches the network.
+                    _fdur = None
+                    for _fa in (getattr(_dv, "attributes", None) or []):
+                        _fd = getattr(_fa, "duration", None)
+                        if _fd:
+                            _fdur = _fd
+                    _flen = _frames.fast_prefix_bytes(
+                        getattr(_dv, "size", 0), _fdur)
                     _pb, _pcached = await _mc_d.fetch_prefix_cached(
-                        client, _dv, _frames.PREFIX_CAP_BYTES,
-                        cache_dir, key=f"desc-{post_id}")
+                        client, _dv, _flen,
+                        cache_dir, key=f"desc-{post_id}", workers=12)
                     if _pcached:
                         log.info("asr fast post=%s: prefix cache hit "
                                  "(zero network)", post_id)
