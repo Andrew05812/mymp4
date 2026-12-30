@@ -65,14 +65,15 @@ def test_pick_pending_selection(env):
                frame_source=fb._THUMB_MARK)                        # skipped
     _seed_post(conn, post_id=5, msg_id=46, media_type="photo")     # not video
     conn.execute("INSERT INTO post_items (post_id, pos, origin_msg_id, "
-                 "media_type) VALUES (1, 1, 4242, 'video')")       # album item
+                 "media_type) VALUES (1, 1, 4242, 'video')")       # single: 1 item
     conn.commit()
     ids = [r["id"] for r in fb.pick_pending(conn, limit=10)]
-    assert ids == []  # post 1 has an album item -> NOT a single video
-    conn.execute("DELETE FROM post_items WHERE post_id=1")
+    assert ids == [1]  # one stored item = a SINGLE video (prod shape)
+    conn.execute("INSERT INTO post_items (post_id, pos, origin_msg_id, "
+                 "media_type) VALUES (1, 2, 4243, 'video')")       # -> album
     conn.commit()
     ids = [r["id"] for r in fb.pick_pending(conn, limit=10)]
-    assert ids == [1]
+    assert ids == []  # 2+ items = album -> the owner's skip case
 
 
 def test_auto_frame_extracts_from_prefix(env, tmp_path, monkeypatch):

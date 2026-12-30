@@ -35,6 +35,10 @@ def pick_pending(conn, limit: int = 10):
     have a frame, and posts previously marked thumb_attached/frame_skipped.
     Newest first so the owner SEES frames appear on fresh posts."""
     marks = ",".join("?" * len(_VIDEO_TYPES))
+    # Single-video check: EVERY post (album or not) carries its items in
+    # post_items — an album has 2+ rows, a single video exactly 1 (prod:
+    # 5268 of 5218 posts have items). "NOT EXISTS" would exclude everything;
+    # the owner's skip case is «больше одного видео в альбоме» only.
     rows = conn.execute(
         "SELECT p.* FROM posts p "
         "WHERE p.deleted_at IS NULL "
@@ -42,7 +46,7 @@ def pick_pending(conn, limit: int = 10):
         "AND p.frame_source NOT IN (?, ?) "
         "AND p.grouped_id IS NULL "
         f"AND p.media_type IN ({marks}) "
-        "AND NOT EXISTS (SELECT 1 FROM post_items pi WHERE pi.post_id = p.id) "
+        "AND (SELECT COUNT(*) FROM post_items pi WHERE pi.post_id = p.id) < 2 "
         "ORDER BY p.ts DESC LIMIT ?",
         (_THUMB_MARK, _SKIP_MARK, *_VIDEO_TYPES, int(limit)),
     ).fetchall()
