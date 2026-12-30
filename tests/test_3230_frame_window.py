@@ -47,6 +47,11 @@ def test_batch_without_window_is_409(env):  # noqa: F811
         r = c.post(f"/api/posts/{p.id}/regenerate-frame", headers=H(),
                    json={"count": 3})
         assert r.status_code == 409, r.text
+        # 3.23.1 regression (prod probe): the rejected batch must NOT
+        # leave the post locked as "already in progress".
+        r2 = c.post(f"/api/posts/{p.id}/regenerate-frame", headers=H(),
+                    json={})
+        assert r2.status_code == 200, r2.text
 
 
 def test_window_and_count_pass_through_to_the_body(env, monkeypatch):  # noqa: F811

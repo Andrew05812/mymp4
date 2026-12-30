@@ -2271,14 +2271,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             now = time.time()
             for _k in [k for k, t0 in _regen_inflight.items() if now - t0 > 600]:
                 _regen_inflight.pop(_k, None)
-            if post_id in _regen_inflight:
-                raise HTTPException(
-                    status_code=409,
-                    detail="frame regeneration already in progress")
-            _regen_inflight[post_id] = now
-            _regen_state[post_id] = {"state": "generating", "started_at": now}
-            _at = (body.at_seconds if body is not None else None)
-            # 3.23.0 window/batch validation (owner FR)
+            # 3.23.0 window/batch validation (owner FR). IMPORTANT: this
+            # runs BEFORE the in-flight marker — a rejected batch must NOT
+            # leave the post locked (prod probe caught that).
             _win = (body.window_s if body is not None else None)
             _cnt = (body.count if body is not None
                     and body.count is not None else 1)
@@ -2286,6 +2281,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 raise HTTPException(
                     status_code=409,
                     detail="batch frame generation needs a window in seconds")
+            if post_id in _regen_inflight:
+                raise HTTPException(
+                    status_code=409,
+                    detail="frame regeneration already in progress")
+            _regen_inflight[post_id] = now
+            _regen_state[post_id] = {"state": "generating", "started_at": now}
+            _at = (body.at_seconds if body is not None else None)
             # 3.15.7 (owner: «Новый кадр — постоянно какая-то ошибка»): a
             # manual regeneration left NO trace in the journal (only the
             # background generator logged), so a failing attempt was
