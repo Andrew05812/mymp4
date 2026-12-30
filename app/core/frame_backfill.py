@@ -94,11 +94,11 @@ async def auto_frame_for_post(client, conn, post, frame_dir,
     if doc is None:
         _mark(conn, post_id, _SKIP_MARK)
         return "skipped:no-doc"
-    # Owner: skip when the origin video already ships its own preview — the
-    # origin carries an attached frame: do not generate another one.
-    if getattr(doc, "thumbs", None):
-        _mark(conn, post_id, _THUMB_MARK)
-        return "thumb_attached"
+    # NOTE (prod, 3.27.0): do NOT skip on doc.thumbs — Telethon reports
+    # server-generated VideoSize PLACEHOLDERS for every video, so the check
+    # marked all 5000+ posts 'thumb_attached' without generating anything.
+    # The owner's «уже есть прилагающийся кадр» case is covered upstream:
+    # pick_pending already excludes posts that HAVE a frame or pool.
     size = int(getattr(doc, "size", 0) or 0)
     if size <= 0:
         _mark(conn, post_id, _SKIP_MARK)

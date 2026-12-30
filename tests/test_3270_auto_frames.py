@@ -134,43 +134,52 @@ def test_auto_frame_extracts_from_prefix(env, tmp_path, monkeypatch):
     assert (tmp_path / "mc" / "frame-9.bin").is_file()
 
 
-def test_auto_frame_adopts_pool_and_marks_thumb(env, tmp_path):
+def test_auto_frame_adopts_pool_and_skips_no_size(tmp_path):
     import asyncio
     from app.core import frame_backfill as fb
-    conn = env["conn"]
+    conn = env_conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    from app.core import db as dbmod
+    # reuse the real schema through the app's Database wrapper
+    conn.close()
+    import tempfile, pathlib
+    d = pathlib.Path(tempfile.mkdtemp())
+    conn = sqlite3.connect(str(d / "t.db"), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    Database = dbmod.Database
+    Database(conn)  # creates the schema
     _seed_post(conn, post_id=11)
     _seed_post(conn, post_id=12, msg_id=43)
-    pool = env["frames_dir"] / "frame-11-p0.jpg"
+    pool = tmp_path / "frame-11-p0.jpg"
     pool.write_bytes(b"x")
-    assert fb.adopt_pool(conn, env["frames_dir"], 11) is True
+    assert fb.adopt_pool(conn, tmp_path, 11) is True
     row = conn.execute("SELECT frame_path FROM posts WHERE id=11").fetchone()
     assert row["frame_path"].endswith("frame-11-p0.jpg")
 
-    class DocThumbs:
-        size = 1
-        thumbs = [object()]
+    class DocNoSize:
+        size = 0
+        thumbs = [object()]  # VideoSize placeholders: NOT a skip reason now
 
     class Msg2:
-        video = DocThumbs()
+        video = DocNoSize()
 
     async def _resolve(client, chat, msg_id):
         return Msg2()
 
-    monkey = None
     import unittest.mock as m
     with m.patch("app.core.media_cache._resolve_message", _resolve):
         post = conn.execute("SELECT * FROM posts WHERE id=12").fetchone()
         loop = asyncio.new_event_loop()
         try:
             r = loop.run_until_complete(
-                fb.auto_frame_for_post(env["tg"], conn, post,
-                                       env["frames_dir"], tmp_path / "mc"))
+                fb.auto_frame_for_post(None, conn, post,
+                                       tmp_path, d / "mc"))
         finally:
             loop.close()
-    assert r == "thumb_attached"
+    assert r == "skipped:no-size"  # thumbs placeholders no longer short-circuit
     row = conn.execute("SELECT frame_source FROM posts "
                        "WHERE id=12").fetchone()
-    assert row["frame_source"] == fb._THUMB_MARK
+    assert row["frame_source"] == fb._SKIP_MARK
 
 
 def test_force_caption_sweep_and_locate_by_link(env, monkeypatch):
