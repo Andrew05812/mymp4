@@ -588,6 +588,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
     class CaptionRepairIn(BaseModel):
         since_ts: float = 0.0
         limit: int = 400
+        force: bool = False      # 3.27.0: re-apply the CURRENT template to
+                                 # EVERY delivered post (owner: «поменяй
+                                 # описание на то которое я поставил» — all
+                                 # topics, not only the broken window)
+        after_id: int = 0        # pagination cursor for the force sweep
 
     @app.post("/api/queue/repair-captions", dependencies=[Depends(auth_dep)])
     async def queue_repair_captions(r: CaptionRepairIn = Body(...)):
@@ -600,6 +605,74 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         if tg_client is None:
             raise HTTPException(status_code=503,
                                 detail="telegram client unavailable")
+        if r.force:
+            # 3.27.0 force sweep: every succeeded task past the cursor — the
+            # delivered id is ALREADY recorded (delivered_msg_id / the JSON
+            # list), so no date matching is needed; one edit per post.
+            rows = queue.conn.execute(
+                "SELECT id, source_id, tg_msg_id, completed_at, "
+                "delivered_msg_id, delivered_msg_ids FROM queue "
+                "WHERE status='succeeded' AND id > ? "
+                "AND completed_at > ? AND deleted_at IS NULL "
+                "ORDER BY id LIMIT ?",
+                (int(r.after_id), float(r.since_ts), int(r.limit))).fetchall()
+            results = []
+            cursor = int(r.after_id)
+            import json as _json_f
+            for t in rows:
+                tid = int(t["id"])
+                cursor = tid
+                sid = int(t["source_id"])
+                mid = int(t["tg_msg_id"])
+                p = post_store.get_by_origin(sid, mid) if post_store else None
+                if p is None:
+                    results.append({"task": tid, "ok": False,
+                                    "why": "post not found"})
+                    continue
+                did = t["delivered_msg_id"]
+                if did is None and t["delivered_msg_ids"]:
+                    try:
+                        _ids = _json_f.loads(t["delivered_msg_ids"])
+                        did = _ids[0] if _ids else None
+                    except Exception:
+                        did = None
+                if did is None:
+                    results.append({"task": tid, "ok": False,
+                                    "why": "no delivered id recorded"})
+                    continue
+                src_meta = _source_meta(database, sid, source_cache)
+                rendered = _post_rendered_caption(p, src_meta, database,
+                                                  rule_resolver)
+                caption = rendered.text if rendered else ""
+                try:
+                    from app.core.rich_text import to_html as _rt_html_f
+                    await tg_client.edit_message(
+                        target_chat, int(did),
+                        text=_rt_html_f(caption) if caption else "",
+                        parse_mode="HTML" if caption else None)
+                except Exception as exc:
+                    # Telegram refuses a no-op edit — the caption ALREADY
+                    # matches the template: that is success, not a failure.
+                    if "not modified" in str(exc).lower():
+                        results.append({"task": tid, "ok": True,
+                                        "dest_msg": int(did),
+                                        "unchanged": True})
+                        continue
+                    results.append({"task": tid, "ok": False,
+                                    "why": f"edit failed: {str(exc)[:120]}"})
+                    continue
+                results.append({"task": tid, "ok": True, "dest_msg": int(did)})
+            repaired = sum(1 for x in results if x["ok"])
+            try:
+                database.audit("queue.repair_captions",
+                               detail=(f"force repaired={repaired}/"
+                                       f"{len(rows)} after={cursor}"))
+            except Exception:
+                pass
+            log.info("caption repair(force): %d/%d after=%d",
+                     repaired, len(rows), cursor)
+            return {"ok": True, "checked": len(rows), "repaired": repaired,
+                    "after_id": cursor, "items": results[:50]}
         rows = queue.conn.execute(
             "SELECT id, source_id, tg_msg_id, completed_at FROM queue "
             "WHERE status='succeeded' AND delivered_msg_id IS NULL "
@@ -2011,6 +2084,34 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             # 3.15.3: published_only=1 -> only posts whose queue task actually
             # succeeded (the UI's «только опубликованные» filter).
             pub = bool(published_only)
+            # 3.27.0 (owner): find a post by the link of its PUBLISHED copy —
+            # «скопировать ссылку выложенного поста в теме, взять там цифры
+            # айди поста и по ним найти в мини апп». A t.me/c/<chat>/<id> link
+            # carries the DESTINATION message id; map it through the queue's
+            # delivered ids back to the origin post, then search by the
+            # origin number (the existing numeric q path).
+            if q:
+                _qq = str(q).strip()
+                if "t.me/" in _qq:
+                    import re as _re_link
+                    _ml = _re_link.search(r"(\d+)\s*/?\s*$", _qq)
+                    if _ml:
+                        _qq = _ml.group(1)
+                if _qq.isdigit():
+                    _hit = queue.conn.execute(
+                        "SELECT tg_msg_id FROM queue "
+                        "WHERE delivered_msg_id=? AND deleted_at IS NULL "
+                        "ORDER BY id DESC LIMIT 1", (int(_qq),)).fetchone()
+                    if _hit is None:
+                        _hit = queue.conn.execute(
+                            "SELECT tg_msg_id FROM queue WHERE "
+                            "(delivered_msg_ids LIKE ? OR delivered_msg_ids "
+                            "LIKE ? OR delivered_msg_ids LIKE ?) "
+                            "AND deleted_at IS NULL "
+                            "ORDER BY id DESC LIMIT 1",
+                            (f'%[{_qq},%', f'%, {_qq},%', f'%, {_qq}]%'),).fetchone()
+                    if _hit is not None:
+                        q = str(int(_hit["tg_msg_id"]))
             from app.core import links as tglinks
             items = post_store.list_posts(source_id=source_id, kind=kind, q=q,
                                           limit=limit, offset=offset,

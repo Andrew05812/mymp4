@@ -58,6 +58,11 @@ QUEUE_LEASE_SECONDS = config.float_env("QUEUE_LEASE_SECONDS", 600.0)
 QUEUE_POLL_INTERVAL = config.float_env("QUEUE_POLL_INTERVAL", 3.0)
 NOTIFY_ENABLED = (os.getenv("NOTIFY_ENABLED", "1").strip().lower() in ("1", "true", "yes", ""))
 NOTIFY_INTERVAL = config.float_env("NOTIFY_INTERVAL", 900.0)
+# 3.27.0: background frame backfill for delivered single videos (owner:
+# «ко всем одиночным видео нужно делать кадр … без загрузки видео»). On by
+# default; FRAME_BACKFILL=0 disables it completely.
+FRAME_BACKFILL = os.environ.get("FRAME_BACKFILL", "1") != "0"
+FRAME_BACKFILL_INTERVAL = config.float_env("FRAME_BACKFILL_INTERVAL", 120.0)
 # 3.10.1 closeout (reliability): bounded first Telegram connect. On timeout the
 # API starts in degraded mode (telegram_connected=false, delivery paused) and
 # keeps reconnecting in the background instead of holding the whole product
@@ -546,6 +551,14 @@ async def main() -> None:
     telegram_task = asyncio.create_task(_telegram_lifecycle(),
                                         name="tg-video-telegram")
     worker_task = asyncio.create_task(queue_worker(), name="tg-video-worker")
+    # 3.27.0: gentle background frame backfill (never blocks delivery).
+    frame_task = None
+    if FRAME_BACKFILL:
+        from app.core import frame_backfill
+        frame_task = asyncio.create_task(
+            frame_backfill.backfill_loop(client, db_conn, FRAME_DIR,
+                                         interval=FRAME_BACKFILL_INTERVAL),
+            name="tg-video-frame-backfill")
     monitor_task = None
     if NOTIFY_ENABLED:
         from app.core.notify import monitor_loop
@@ -634,6 +647,9 @@ async def main() -> None:
         for task in (server_task, telegram_task, worker_task, monitor_task, connect_task):
             if task is not None and not task.done():
                 task.cancel()
+        if frame_task is not None and not frame_task.done():
+            frame_task.cancel()
+            await asyncio.gather(frame_task, return_exceptions=True)
         await asyncio.gather(server_task, telegram_task, worker_task, connect_task,
                              return_exceptions=True)
         if monitor_task is not None:

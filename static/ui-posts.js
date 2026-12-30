@@ -621,7 +621,7 @@
       '<div class="panehead"><b>Предыдущие посты</b>' +
       '<button type="button" class="iconbtn" data-oprefresh="posts" aria-label="Обновить" title="Обновить">⟳</button></div>' +
       '<div class="panebar" style="display:flex;gap:6px;flex-wrap:wrap;padding:4px 0">' +
-      '  <input type="search" id="allQ" placeholder="Поиск по тексту / №" value="' + esc(allPostsState.q) + '" style="flex:1;min-width:130px">' +
+      '  <input type="search" id="allQ" placeholder="Поиск по тексту / № / ссылке поста" value="' + esc(allPostsState.q) + '" style="flex:1;min-width:130px">' +
       '  <select id="allSrc" aria-label="Источник" style="max-width:150px"><option value="">Все источники</option></select>' +
       '  <select id="allKind" aria-label="Тип" style="max-width:130px">' +
       '    <option value="">Все типы</option><option value="video">Видео</option>' +
