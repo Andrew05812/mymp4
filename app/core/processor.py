@@ -804,6 +804,12 @@ class VideoProcessor:
         _legacy_ids = _sent_msg_ids(res)
         if _legacy_ids:
             queue.set_delivered_msg_ids(tid, _legacy_ids)
+        # 3.27.3: a «frame + video» pair is an ALBUM — Telegram puts the
+        # group caption on the FIRST message only; the sibling stayed with an
+        # empty caption (owner: the template must be on ABSOLUTELY every post).
+        # Apply the template to EVERY delivered message here, at the root.
+        if caption and isinstance(res, list) and len(_legacy_ids) > 1:
+            await self._edit_captions_every(_legacy_ids, caption)
         self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,
                    tg_msg_id=int(task["tg_msg_id"]),
                    source_title=self._title(source_id), queue_task_id=tid,
@@ -912,6 +918,20 @@ class VideoProcessor:
                       msg_id=int(getattr(m, "id", 0) or 0)) for m in album]
         return rules.album_item_violations(cfg, items)
 
+    async def _edit_captions_every(self, msg_ids, caption):
+        """3.27.3: apply the caption template to every message of a delivered
+        album. Best effort: an individual failure keeps the delivery (the
+        after-the-fact chat-truth sweep is the safety net)."""
+        for mid in msg_ids:
+            try:
+                await self.sink.edit_caption(self.target_chat, int(mid),
+                                             caption)
+            except Exception as exc:
+                if "not modified" in str(exc).lower():
+                    continue
+                log.warning("album caption edit failed msg=%s (%s)",
+                            mid, str(exc)[:100])
+
     async def _send_album(self, client, queue, task, anchor, album, source_id,
                           category_id, topic_id) -> str:
         tid = int(task["id"])
@@ -944,6 +964,11 @@ class VideoProcessor:
                            delivered_msg_id=_al_ids[-1] if _al_ids else None)
             if _al_ids:
                 queue.set_delivered_msg_ids(tid, _al_ids)
+            # 3.27.3: same as the single «frame + video» path — an uploaded
+            # album carries the group caption on the first message only; the
+            # owner's template must land on EVERY sibling.
+            if caption and len(_al_ids) > 1:
+                await self._edit_captions_every(_al_ids, caption)
             self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,
                        tg_msg_id=int(task["tg_msg_id"]), queue_task_id=tid,
                        dest_chat=self.target_chat, status="delivered",
