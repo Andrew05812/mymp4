@@ -212,6 +212,19 @@ async def _intake_readd(row: dict) -> None:
     raise RuntimeError(f"unknown intake stage: {stage}")
 
 
+# 3.27.5: source gap catch-up — replay source posts missed while the service
+# was down (event-driven intake loses everything during a downtime window).
+# Enabled by default; CATCHUP=0 disables the STARTUP pass (the manual
+# /api/queue/catchup endpoint stays available either way).
+CATCHUP = os.environ.get("CATCHUP", "1") != "0"
+CATCHUP_MAX_SCAN = config.int_env("CATCHUP_MAX_SCAN", 200)
+
+
+async def _catchup_handle(chat_id, account_id, message):
+    # Late binding: _handle_incoming is defined below build_app().
+    await _handle_incoming(chat_id, account_id, message)
+
+
 app = build_app(database=db, auth=auth, tg_client=client,
                 root_dir=config.ROOT_DIR, source_cache=cache,
                 refresher=refresh_sources, avatar_cache=avatar_cache,
@@ -221,7 +234,8 @@ app = build_app(database=db, auth=auth, tg_client=client,
                 account_store=account_store, account_manager=account_manager, frame_dir=FRAME_DIR,
                 auth_required=AUTH_REQUIRED, target_chat=TARGET_CHAT,
                 media_ticket_key=MEDIA_TICKET_KEY,
-                intake_store=intake_store, intake_readd=_intake_readd)
+                intake_store=intake_store, intake_readd=_intake_readd,
+                catchup_handle=_catchup_handle)
 
 
 class TelegramSink:
@@ -563,6 +577,33 @@ async def main() -> None:
                 batch=FRAME_BACKFILL_BATCH,
                 concurrency=FRAME_BACKFILL_CONCURRENCY),
             name="tg-video-frame-backfill")
+    # 3.27.5: one-shot startup catch-up — replay anything the sources posted
+    # while we were down (never blocks startup; bounded per source).
+    catchup_task = None
+    if CATCHUP:
+        async def _startup_catchup():
+            from app.core import catchup as _cu
+            for _ in range(60):  # bounded wait for the Telegram connect
+                try:
+                    if await client.is_connected():
+                        break
+                except Exception:
+                    pass
+                await asyncio.sleep(5)
+            else:
+                log.warning("startup catchup skipped: telegram not connected")
+                return
+            try:
+                report = await _cu.catchup_all(
+                    client, db_conn, _catchup_handle,
+                    max_scan=CATCHUP_MAX_SCAN)
+                log.info("startup catchup: %s", report["totals"])
+                event_log.record(Ev.QUEUE_RECOVERED, detail=(
+                    f"catchup: {report['totals']}"))
+            except Exception:
+                log.exception("startup catchup failed")
+        catchup_task = asyncio.create_task(_startup_catchup(),
+                                           name="tg-video-catchup")
     monitor_task = None
     if NOTIFY_ENABLED:
         from app.core.notify import monitor_loop
@@ -654,6 +695,9 @@ async def main() -> None:
         if frame_task is not None and not frame_task.done():
             frame_task.cancel()
             await asyncio.gather(frame_task, return_exceptions=True)
+        if catchup_task is not None and not catchup_task.done():
+            catchup_task.cancel()
+            await asyncio.gather(catchup_task, return_exceptions=True)
         await asyncio.gather(server_task, telegram_task, worker_task, connect_task,
                              return_exceptions=True)
         if monitor_task is not None:

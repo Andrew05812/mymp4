@@ -34,7 +34,8 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                 post_store=None, access=None, account_store=None,
                 account_manager=None,
                 frame_dir=None, auth_required=False, target_chat=None,
-                media_ticket_key=None, intake_store=None, intake_readd=None):
+                media_ticket_key=None, intake_store=None, intake_readd=None,
+                catchup_handle=None):
     app = FastAPI(title="tg-video", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -414,6 +415,7 @@ def build_app(*, database, auth, tg_client, root_dir=None, source_cache=None,
                          frame_dir=frame_dir,
                          auth_required=auth_required, target_chat=target_chat,
                          media_ticket_key=media_ticket_key,
-                         intake_store=intake_store, intake_readd=intake_readd)
+                         intake_store=intake_store, intake_readd=intake_readd,
+                         catchup_handle=catchup_handle)
 
     return app

@@ -259,7 +259,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                  post_store=None, access=None, account_store=None,
                  account_manager=None,
                  frame_dir=None, auth_required=False, target_chat=None,
-                 media_ticket_key=None, intake_store=None, intake_readd=None):
+                 media_ticket_key=None, intake_store=None, intake_readd=None,
+                 catchup_handle=None):
     """Register management routes on an existing FastAPI app."""
 
     def auth_dep(x_init_data: str = Header(default="", alias="X-Init-Data")):
@@ -926,6 +927,48 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         except Exception:
             pass
         log.info("topic audit: %s", t)
+        return report
+
+    class CatchupIn(BaseModel):
+        max_scan: int = 200   # history cap per source
+        chat_id: int | None = None  # None = every configured source
+
+    @app.post("/api/queue/catchup", dependencies=[Depends(auth_dep)])
+    async def queue_catchup(r: CatchupIn = Body(...)):
+        """3.27.5 — replay source posts missed while the service was down.
+
+        Intake is event-driven, so a downtime window (crash, deploy, burned
+        session) loses every post that arrived in it. This endpoint (and the
+        startup catch-up task) walk each source's history and replay anything
+        newer than the last captured message id through the normal intake
+        path. The path is idempotent, so replays never duplicate."""
+        if tg_client is None:
+            raise HTTPException(status_code=503,
+                                detail="telegram client unavailable")
+        if catchup_handle is None:
+            raise HTTPException(
+                status_code=409,
+                detail="catchup handle not configured for this app instance")
+        from app.core import catchup as _cu
+        try:
+            report = await _cu.catchup_all(
+                tg_client, database.conn, catchup_handle,
+                max_scan=int(r.max_scan),
+                only_chat=(int(r.chat_id) if r.chat_id is not None
+                           else None))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"catchup failed: {str(exc)[:160]}")
+        t = report.get("totals", {})
+        try:
+            database.audit(
+                "queue.catchup",
+                detail=(f"sources={t.get('sources')} scanned={t.get('scanned')} "
+                        f"fed={t.get('fed')} errors={t.get('errors')}"))
+        except Exception:
+            pass
+        log.info("catchup: %s", t)
         return report
 
     @app.post("/api/queue/{task_id}/verify-retry", dependencies=[Depends(auth_dep)])
