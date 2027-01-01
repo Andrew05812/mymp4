@@ -843,6 +843,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         failures: list = []
         samples: list = []
         notmod = 0
+        notmod_why: list = []
         try:
             async for m in tg_client.iter_messages(
                     target_chat, limit=int(r.scan_limit),
@@ -880,6 +881,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 except Exception as exc:
                     if "not modified" in str(exc).lower():
                         notmod += 1
+                        if len(notmod_why) < 3:
+                            notmod_why.append(
+                                f"{type(exc).__name__}: {str(exc)[:160]}")
                         continue
                     failed += 1
                     if len(failures) < 20:
@@ -905,6 +909,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 "off_template": off_template,
                 "off_format": off_format, "next_max_id": next_id,
                 "not_modified": notmod, "samples": samples,
+                "notmod_why": notmod_why,
                 "failures": failures}
 
     class AuditTopicsIn(BaseModel):
