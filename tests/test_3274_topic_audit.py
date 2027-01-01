@@ -190,6 +190,30 @@ def test_audit_topic_retries_with_topic_id_root():
     assert topic["scanned"] == 2 and topic["off_template"] == 1
 
 
+def test_audit_topic_collects_off_template_samples():
+    """3.27.6d: the report carries up to 3 off-template text samples so a
+    false-positive rule (like the strict-substring one) is visible."""
+    t = _Topic(77, 500)
+    _TOP_OF.clear()
+    _TOP_OF.update({9: t})
+
+    class _SampleTg(_FakeTg):
+        async def __call__(self, req):
+            if type(req).__name__ == "GetForumTopicsRequest":
+                return _TopicsRes([t])
+            return _MsgsRes([_Msg(901, "totally different caption 1"),
+                             _Msg(902, "totally different caption 2"),
+                             _Msg(903, RENDERED)])
+
+    async def _run():
+        return await ta.audit_forum(_SampleTg([t], {}), "chat",
+                                    TEMPLATE_MD, "<b>x</b>")
+    rep = asyncio.run(_run())
+    samples = rep["topics"][0]["samples"]
+    assert len(samples) == 2
+    assert samples[0]["id"] == 901 and "different" in samples[0]["text"]
+
+
 # ------------------------------------------------------------- endpoint test
 
 @pytest.fixture

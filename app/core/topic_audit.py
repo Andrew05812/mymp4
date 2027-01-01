@@ -119,7 +119,7 @@ async def audit_topic(client: Any, chat: Any, topic: Any, expected_md: str,
     peer = await client.get_input_entity(chat)
     out = {"id": int(getattr(topic, "id", 0) or 0), "title": title,
            "scanned": 0, "media": 0, "off_template": 0, "fixed": 0,
-           "flood_stopped": False, "error": None}
+           "flood_stopped": False, "error": None, "samples": []}
     offset_id = 0
     offset_date = None
     flooded = False
@@ -155,6 +155,10 @@ async def audit_topic(client: Any, chat: Any, topic: Any, expected_md: str,
             if caption_ok(getattr(m, "text", None), expected_md):
                 continue
             out["off_template"] += 1
+            if len(out["samples"]) < 3:  # 3.27.6d: first off-template texts
+                out["samples"].append(
+                    {"id": int(m.id),
+                     "text": str(getattr(m, "text", "") or "")[:240]})
             if max_fix <= 0 or flooded or out["fixed"] >= max_fix:
                 continue
             try:
