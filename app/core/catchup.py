@@ -20,6 +20,7 @@ skipped (their history is unbounded and not ours to backfill).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -99,4 +100,52 @@ async def catchup_all(client: Any, conn: Any, handle: HandleFn, *,
     return {"ok": True, "totals": totals, "sources": results}
 
 
-__all__ = ["HandleFn", "catchup_all", "catchup_source", "watermarks"]
+async def run_once(client: Any, conn: Any, handle: HandleFn, *,
+                   max_scan: int = 200,
+                   only_chat: int | None = None) -> dict:
+    """Alias of :func:`catchup_all` — the unit the periodic loop drives."""
+    return await catchup_all(client, conn, handle, max_scan=max_scan,
+                             only_chat=only_chat)
+
+
+async def catchup_loop(client: Any, conn: Any, handle: HandleFn, *,
+                       interval: float = 900.0, max_scan: int = 200,
+                       connect_timeout: float = 300.0) -> None:
+    """Periodic gap catch-up (3.27.6 — owner: «автопроверка отправки … на
+    случай отключения интернета или аккаунта»). The startup pass covers a
+    RESTART; this loop also covers a service that stays UP while Telegram is
+    unreachable for a long window (degraded mode) — every ``interval``
+    seconds it re-walks the sources and replays anything missed. Gated on a
+    live connection; failures are logged, never fatal."""
+    while True:  # infinite by design; cancelled at shutdown like frame loop
+        connected = False
+        waited = 0.0
+        while waited < connect_timeout:
+            try:
+                c = client.is_connected()
+                if hasattr(c, "__await__"):  # async fakes/variants
+                    c = await c
+                if c:
+                    connected = True
+                    break
+            except Exception:
+                pass
+            await asyncio.sleep(5)
+            waited += 5
+        if not connected:
+            log.warning("catch-up pass skipped: telegram not connected "
+                        "(waited %.0fs)", connect_timeout)
+        else:
+            try:
+                report = await catchup_all(client, conn, handle,
+                                           max_scan=max_scan)
+                t = report["totals"]
+                if t["fed"] or t["errors"]:
+                    log.info("catch-up pass: %s", t)
+            except Exception:
+                log.exception("catch-up pass failed")
+        await asyncio.sleep(max(30.0, float(interval)))
+
+
+__all__ = ["HandleFn", "catchup_all", "catchup_loop", "catchup_source",
+           "run_once", "watermarks"]

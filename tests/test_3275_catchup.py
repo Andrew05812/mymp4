@@ -160,6 +160,82 @@ def test_catchup_endpoint_reports_totals(env, monkeypatch):
     assert env["calls"] == [(-100, 500)]
 
 
+# ------------------------------------------------------------ loop tests
+
+class _LoopClient:
+    def __init__(self, connected=True):
+        self._connected = connected
+        self.pages = {-100: [_m(500), _m(400), _m(300)]}
+
+    def is_connected(self):
+        return self._connected
+
+    def iter_messages(self, chat, limit=None):
+        async def _gen():
+            for m in self.pages.get(chat, [])[: (limit or 100)]:
+                yield m
+        return _gen()
+
+
+def test_catchup_loop_runs_a_pass_and_repeats(monkeypatch):
+    """The loop must replay a gap on the FIRST connected pass and keep
+    running (owner: auto-check while the service stays up)."""
+    conn = _conn_with_sources((-100, 400))  # watermark 400 -> 500 is a gap
+    client = _LoopClient()
+    fed = []
+
+    async def handle(chat, acc, m):
+        fed.append((chat, m.id))
+
+    sleeps = []
+
+    async def _fake_sleep(delay):
+        sleeps.append(delay)
+        if len(sleeps) >= 3:  # a couple of passes, then stop the loop
+            raise asyncio.CancelledError
+        return None
+
+    monkeypatch.setattr(cu.asyncio, "sleep", _fake_sleep)
+
+    async def run():
+        try:
+            await cu.catchup_loop(client, conn, handle, interval=1.0,
+                                  connect_timeout=5.0)
+        except asyncio.CancelledError:
+            pass
+    asyncio.run(run())
+    assert (-100, 500) in fed
+    assert len(sleeps) >= 2  # interval sleeps happened -> loop repeated
+
+
+def test_catchup_loop_never_feeds_while_disconnected(monkeypatch):
+    conn = _conn_with_sources((-100, 400))
+    client = _LoopClient(connected=False)
+    fed = []
+
+    async def handle(chat, acc, m):
+        fed.append((chat, m.id))
+
+    sleeps = []
+
+    async def _fake_sleep(delay):
+        sleeps.append(delay)
+        if len(sleeps) >= 200:  # bounded: connect_timeout 5s at 5s steps
+            raise asyncio.CancelledError
+        return None
+
+    monkeypatch.setattr(cu.asyncio, "sleep", _fake_sleep)
+
+    async def run():
+        try:
+            await cu.catchup_loop(client, conn, handle, interval=1.0,
+                                  connect_timeout=5.0)
+        except asyncio.CancelledError:
+            pass
+    asyncio.run(run())
+    assert fed == []  # never fed while disconnected
+
+
 def test_catchup_endpoint_without_handle_is_409(tmp_path):
     from app.api import build_app
     from app.core import auth as authmod

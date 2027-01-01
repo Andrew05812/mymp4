@@ -218,6 +218,7 @@ async def _intake_readd(row: dict) -> None:
 # /api/queue/catchup endpoint stays available either way).
 CATCHUP = os.environ.get("CATCHUP", "1") != "0"
 CATCHUP_MAX_SCAN = config.int_env("CATCHUP_MAX_SCAN", 200)
+CATCHUP_INTERVAL = config.float_env("CATCHUP_INTERVAL", 900.0)
 
 
 async def _catchup_handle(chat_id, account_id, message):
@@ -577,36 +578,17 @@ async def main() -> None:
                 batch=FRAME_BACKFILL_BATCH,
                 concurrency=FRAME_BACKFILL_CONCURRENCY),
             name="tg-video-frame-backfill")
-    # 3.27.5: one-shot startup catch-up — replay anything the sources posted
-    # while we were down (never blocks startup; bounded per source).
+    # 3.27.5/3.27.6: background gap catch-up — replay anything the sources
+    # posted while we were down AND re-check periodically while we stay up
+    # (degraded-mode windows). Never blocks startup.
     catchup_task = None
     if CATCHUP:
-        async def _startup_catchup():
-            from app.core import catchup as _cu
-            for _ in range(60):  # bounded wait for the Telegram connect
-                try:
-                    _c = client.is_connected()  # sync bool on real Telethon
-                    if hasattr(_c, "__await__"):  # async fakes/variants
-                        _c = await _c
-                    if _c:
-                        break
-                except Exception:
-                    pass
-                await asyncio.sleep(5)
-            else:
-                log.warning("startup catchup skipped: telegram not connected")
-                return
-            try:
-                report = await _cu.catchup_all(
-                    client, db_conn, _catchup_handle,
-                    max_scan=CATCHUP_MAX_SCAN)
-                log.info("startup catchup: %s", report["totals"])
-                event_log.record(Ev.QUEUE_RECOVERED, detail=(
-                    f"catchup: {report['totals']}"))
-            except Exception:
-                log.exception("startup catchup failed")
-        catchup_task = asyncio.create_task(_startup_catchup(),
-                                           name="tg-video-catchup")
+        from app.core import catchup as _cu_mod
+        catchup_task = asyncio.create_task(
+            _cu_mod.catchup_loop(client, db_conn, _catchup_handle,
+                                 interval=CATCHUP_INTERVAL,
+                                 max_scan=CATCHUP_MAX_SCAN),
+            name="tg-video-catchup")
     monitor_task = None
     if NOTIFY_ENABLED:
         from app.core.notify import monitor_loop
