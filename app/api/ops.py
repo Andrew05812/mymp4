@@ -841,6 +841,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         off_template = off_format = 0
         next_id = 0
         failures: list = []
+        samples: list = []
+        notmod = 0
         try:
             async for m in tg_client.iter_messages(
                     target_chat, limit=int(r.scan_limit),
@@ -865,6 +867,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     off_template += 1
                 if not fmt_ok:
                     off_format += 1
+                if len(samples) < 5:
+                    samples.append({"id": int(m.id),
+                                    "text": mtext[:200]})
                 if edited >= int(r.max_edits):
                     break
                 try:
@@ -874,6 +879,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     edited += 1
                 except Exception as exc:
                     if "not modified" in str(exc).lower():
+                        notmod += 1
                         continue
                     failed += 1
                     if len(failures) < 20:
@@ -891,13 +897,14 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         except Exception:
             pass
         log.info("caption chat sweep: scanned=%d edited=%d failed=%d "
-                 "ok=%d off_tpl=%d off_fmt=%d next=%d",
+                 "ok=%d off_tpl=%d off_fmt=%d notmod=%d next=%d", 
                  scanned, edited, failed, ok, off_template, off_format,
-                 next_id)
+                 notmod, next_id)
         return {"ok": True, "scanned": scanned, "edited": edited,
                 "failed": failed, "ok_count": ok,
                 "off_template": off_template,
                 "off_format": off_format, "next_max_id": next_id,
+                "not_modified": notmod, "samples": samples,
                 "failures": failures}
 
     class AuditTopicsIn(BaseModel):
