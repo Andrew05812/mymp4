@@ -877,6 +877,57 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 "failed": failed, "next_max_id": next_id,
                 "failures": failures}
 
+    class AuditTopicsIn(BaseModel):
+        max_scan_per_topic: int = 400  # history cap per topic (HTTP stays fast)
+        max_fix: int = 0               # 0 = dry run (counts only)
+        max_topics: int = 0            # 0 = every topic of the forum
+
+    @app.post("/api/queue/audit-topics", dependencies=[Depends(auth_dep)])
+    async def queue_audit_topics(r: AuditTopicsIn = Body(...)):
+        """3.27.4 — per-topic caption audit (owner: «зайди в каждую тему,
+        посмотри каждый пост»). Walks the destination forum topic by topic
+        and reports scanned/media/off-template/fixed per topic, so the 100%
+        claim is proven PER TOPIC instead of one aggregate number.
+        ``max_fix=0`` is a read-only dry run."""
+        if tg_client is None:
+            raise HTTPException(status_code=503,
+                                detail="telegram client unavailable")
+        from app.core import rules as _rl_at
+        _resolver = rule_resolver
+        if _resolver is None:  # test fixtures may build without one
+            _resolver = _rl_at.RuleResolver(database.conn)
+        cfg = _resolver.effective(None, None)
+        expected = _rl_at.apply_caption(
+            cfg, "", _rl_at.caption_vars(
+                source_title="", source_username="", date="", time="",
+                original_caption="", category="", source_link=""))
+        if not expected:
+            raise HTTPException(
+                status_code=409,
+                detail="no caption template configured — nothing to audit")
+        from app.core import topic_audit as _ta
+        from app.core.rich_text import to_html as _rt_at
+        try:
+            report = await _ta.audit_forum(
+                tg_client, target_chat, expected, _rt_at(expected),
+                max_scan_per_topic=int(r.max_scan_per_topic),
+                max_fix=int(r.max_fix), max_topics=int(r.max_topics))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"topic audit failed: {str(exc)[:160]}")
+        t = report.get("totals", {})
+        try:
+            database.audit(
+                "queue.audit_topics",
+                detail=(f"topics={t.get('topics')} scanned={t.get('scanned')} "
+                        f"media={t.get('media')} off={t.get('off_template')} "
+                        f"fixed={t.get('fixed')}"))
+        except Exception:
+            pass
+        log.info("topic audit: %s", t)
+        return report
+
     @app.post("/api/queue/{task_id}/verify-retry", dependencies=[Depends(auth_dep)])
     def queue_verify_retry(task_id: int):
         """Operator confirms a delivery_unknown task may be retried.

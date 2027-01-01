@@ -1,0 +1,188 @@
+"""3.27.4 — per-topic caption audit for forum destination chats.
+
+Owner requirement (translated): «go into EVERY topic, look at EVERY post and
+apply my description wherever it is missing». The chat-truth sweep (3.27.1) edits everything but
+reports one flat number; this module walks the destination forum TOPIC BY
+TOPIC and returns per-topic scanned/media/off-template/fixed counts so the
+owner gets proof per topic instead of a single aggregate.
+
+Design rules learned the hard way (see the error register):
+- Telethon pagination: ``max_id`` = ids BELOW the cursor (walks DOWN),
+  ``min_id`` walks UP. Topic threads are walked with ``offset_id`` +
+  ``offset_date`` (the oldest message of the previous batch).
+- Telethon ``messages.getHistory`` has NO topic filter; per-topic history
+  comes from ``messages.GetRepliesRequest`` rooted at the topic's top
+  service message (``ForumTopic.top_message``).
+- Never connect a second client to the same session while the service runs:
+  this module is called by the app itself through its own live client.
+- Mass edit bursts cause account-wide FloodWait; the caller caps ``max_fix``
+  per invocation and this module stops editing (but keeps scanning) once a
+  flood error appears.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_WS_RE = re.compile(r"\s+")
+
+
+def visible_text(markdown: str) -> str:
+    """Visible text of a Markdown caption (links collapse to their label).
+
+    Telegram stores the template as Markdown but ``Message.text`` reads back
+    the RENDERED text, so a raw ``== expected`` comparison never matches an
+    already-fixed message.
+    """
+    return _WS_RE.sub(" ", _LINK_RE.sub(r"\1", markdown or "")).strip()
+
+
+def caption_ok(text: str | None, expected_md: str) -> bool:
+    """True when ``text`` carries the owner template (rendered form)."""
+    want = visible_text(expected_md)
+    if not want:
+        return True  # nothing configured — caller rejects earlier anyway
+    if not text:
+        return False
+    got = _WS_RE.sub(" ", text).strip()
+    return want in got
+
+
+def _collapse(value: str | None) -> str:
+    return _WS_RE.sub(" ", value or "").strip()
+
+
+async def list_topics(client: Any, chat: Any, *, max_topics: int = 0) -> list:
+    """Forum topics of ``chat`` (deleted/serviced ones excluded)."""
+    from telethon.tl import functions
+
+    peer = await client.get_input_entity(chat)
+    topics: list = []
+    offset_id = 0
+    offset_date = None
+    for _ in range(50):  # hard page cap — a forum cannot have 5000 topics
+        res = await client(functions.messages.GetForumTopicsRequest(
+            peer=peer, offset_date=offset_date, offset_id=offset_id,
+            offset_topic=0, limit=100))
+        chunk = [t for t in (getattr(res, "topics", None) or [])
+                 if getattr(t, "title", None) is not None]
+        if not chunk:
+            break
+        topics.extend(chunk)
+        if len(chunk) < 100:
+            break
+        last = chunk[-1]
+        offset_id = int(getattr(last, "top_message", 0) or 0)
+        offset_date = getattr(last, "date", None)
+        if max_topics and len(topics) >= max_topics:
+            break
+    if max_topics:
+        topics = topics[:max_topics]
+    return topics
+
+
+async def audit_topic(client: Any, chat: Any, topic: Any, expected_md: str,
+                      edit_html: str, *, max_scan: int, max_fix: int,
+                      ) -> dict:
+    """Scan one topic; optionally repair off-template media captions."""
+    from telethon.tl import functions
+
+    title = str(getattr(topic, "title", "") or "")
+    top_id = int(getattr(topic, "top_message", 0) or 0)
+    peer = await client.get_input_entity(chat)
+    out = {"id": int(getattr(topic, "id", 0) or 0), "title": title,
+           "scanned": 0, "media": 0, "off_template": 0, "fixed": 0,
+           "flood_stopped": False, "error": None}
+    offset_id = 0
+    offset_date = None
+    flooded = False
+    while out["scanned"] < max_scan:
+        limit = min(100, max_scan - out["scanned"])
+        try:
+            res = await client(functions.messages.GetRepliesRequest(
+                peer=peer, msg_id=top_id, offset_id=offset_id,
+                offset_date=offset_date, add_offset=0, limit=limit,
+                max_id=0, min_id=0, hash=0))
+        except Exception as exc:
+            out["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+            break
+        msgs = list(getattr(res, "messages", None) or [])
+        if not msgs:
+            break
+        for m in msgs:
+            out["scanned"] += 1
+            if getattr(m, "media", None) is None:
+                continue
+            out["media"] += 1
+            if caption_ok(getattr(m, "text", None), expected_md):
+                continue
+            out["off_template"] += 1
+            if max_fix <= 0 or flooded or out["fixed"] >= max_fix:
+                continue
+            try:
+                await client.edit_message(chat, int(m.id), text=edit_html,
+                                          parse_mode="HTML")
+                out["fixed"] += 1
+            except Exception as exc:
+                if "not modified" in str(exc).lower():
+                    out["fixed"] += 1  # already carries the template
+                elif "flood" in type(exc).__name__.lower():
+                    flooded = True
+                    out["flood_stopped"] = True
+                else:
+                    out["error"] = f"edit {m.id}: {str(exc)[:100]}"
+        if len(msgs) < limit:
+            break
+        last = msgs[-1]
+        offset_id = int(getattr(last, "id", 0) or 0)
+        offset_date = getattr(last, "date", None)
+        if offset_id <= 0:
+            break
+    return out
+
+
+async def audit_forum(client: Any, chat: Any, expected_md: str,
+                      edit_html: str, *, max_scan_per_topic: int = 400,
+                      max_fix: int = 0, max_topics: int = 0) -> dict:
+    """Per-topic audit+repair over the whole destination forum."""
+    peer_is_forum = True
+    try:
+        entity = await client.get_entity(chat)
+        peer_is_forum = bool(getattr(entity, "forum", False))
+    except Exception:
+        pass
+    topics = await list_topics(client, chat, max_topics=max_topics)
+    results = []
+    if not topics and not peer_is_forum:
+        return {"ok": True, "forum": False, "topics": [],
+                "totals": _totals([]),
+                "note": "destination chat is not a forum"}
+    for topic in topics:
+        results.append(await audit_topic(
+            client, chat, topic, expected_md, edit_html,
+            max_scan=max_scan_per_topic, max_fix=max_fix))
+    totals = _totals(results)
+    return {"ok": True, "forum": peer_is_forum, "topics": results,
+            "totals": totals}
+
+
+def _totals(results: list) -> dict:
+    return {
+        "topics": len(results),
+        "scanned": sum(r["scanned"] for r in results),
+        "media": sum(r["media"] for r in results),
+        "off_template": sum(r["off_template"] for r in results),
+        "fixed": sum(r["fixed"] for r in results),
+        "errors": sum(1 for r in results if r["error"]),
+        "flood_stopped": any(r["flood_stopped"] for r in results),
+    }
+
+
+__all__ = [
+    "audit_forum",
+    "audit_topic",
+    "caption_ok",
+    "list_topics",
+    "visible_text",
+]
