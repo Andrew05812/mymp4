@@ -35,6 +35,18 @@ def test_caption_ok_matches_rendered_and_rejects_empty():
     assert ta.caption_ok(" completely other caption", TEMPLATE_MD) is False
 
 
+def test_caption_ok_tolerates_interleaved_urls():
+    """3.27.6c: rendered captions may interleave URLs between labels; the
+    check must be per visible label, not a strict whole-template match
+    (production dry-run flagged 1131/1131 good messages with the old rule)."""
+    md = ("[\U0001f525Share](https://t.me/share/x)"
+          "\n\n\U0001f193 Second line")
+    interleaved = ("\U0001f525Share "
+                   "https://t.me/share/x \U0001f193 Second line")
+    assert ta.caption_ok(interleaved, md) is True
+    assert ta.caption_ok("\U0001f525Share only", md) is False
+
+
 class _Topic:
     def __init__(self, tid, top, title="Тема"):
         self.id = tid

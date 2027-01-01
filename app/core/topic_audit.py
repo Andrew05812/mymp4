@@ -38,15 +38,41 @@ def visible_text(markdown: str) -> str:
     return _WS_RE.sub(" ", _LINK_RE.sub(r"\1", markdown or "")).strip()
 
 
+def _ws_collapse(text: str) -> str:
+    return _WS_RE.sub(" ", text or "").strip()
+
+
+def caption_labels(markdown: str) -> list[str]:
+    """Visible labels of the template, links collapsed to their label.
+
+    A rendered Telegram caption may interleave URLs between the labels
+    (the share URL is often shown as visible text), so an exact
+    whole-template substring match never hits. The robust check is: every
+    visible label of the template is present in the message text.
+    """
+    plain = _LINK_RE.sub(lambda m: m.group(1), markdown or "")
+    labels = [x for x in (_ws_collapse(p) for p in plain.split("\n")) if x]
+    # Collapse runs again in case a label line still had markup artefacts.
+    return labels
+
+
 def caption_ok(text: str | None, expected_md: str) -> bool:
-    """True when ``text`` carries the owner template (rendered form)."""
-    want = visible_text(expected_md)
-    if not want:
-        return True  # nothing configured — caller rejects earlier anyway
+    """True when ``text`` carries the owner template (rendered form).
+
+    Checks every visible line/label of the template, not an exact substring
+    (production finding 3.27.6c: rendered captions interleave URLs, so a
+    strict ``want in got`` flagged 100% of good messages as off-template).
+    """
     if not text:
         return False
-    got = _WS_RE.sub(" ", text).strip()
-    return want in got
+    got = _ws_collapse(text)
+    if not got:
+        return False
+    checks = caption_labels(expected_md)
+    if not checks:
+        want = _ws_collapse(visible_text(expected_md))
+        return bool(want) and want in got
+    return all(label in got for label in checks)
 
 
 def _collapse(value: str | None) -> str:
@@ -193,6 +219,7 @@ def _totals(results: list) -> dict:
 __all__ = [
     "audit_forum",
     "audit_topic",
+    "caption_labels",
     "caption_ok",
     "list_topics",
     "visible_text",
