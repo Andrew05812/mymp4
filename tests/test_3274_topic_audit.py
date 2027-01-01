@@ -152,6 +152,32 @@ def test_audit_topic_error_is_per_topic_data():
     assert "TOPIC_ID_INVALID" in rep["topics"][0]["error"]
 
 
+def test_audit_topic_retries_with_topic_id_root():
+    """3.27.6b: TOPIC_ID_INVALID on the top_message root must be retried
+    with the topic id itself (production: General + recreated topics)."""
+    t = _Topic(77, 500)
+    _TOP_OF.clear()
+    _TOP_OF.update({9: t})
+
+    class _Retrying(_FakeTg):
+        async def __call__(self, req):
+            name = type(req).__name__
+            if name == "GetForumTopicsRequest":
+                return _TopicsRes([t])
+            if req.msg_id == 500:  # top_message root -> invalid
+                raise RuntimeError("RPCError 400: TOPIC_ID_INVALID")
+            assert req.msg_id == 77  # topic-id root works
+            return _MsgsRes([_Msg(900, ""), _Msg(890, RENDERED)])
+
+    async def _run():
+        return await ta.audit_forum(_Retrying([t], {}), "chat",
+                                    TEMPLATE_MD, "<b>x</b>")
+    rep = asyncio.run(_run())
+    topic = rep["topics"][0]
+    assert topic["error"] is None
+    assert topic["scanned"] == 2 and topic["off_template"] == 1
+
+
 # ------------------------------------------------------------- endpoint test
 
 @pytest.fixture

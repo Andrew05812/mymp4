@@ -97,14 +97,25 @@ async def audit_topic(client: Any, chat: Any, topic: Any, expected_md: str,
     offset_id = 0
     offset_date = None
     flooded = False
+    # Production finding (3.27.6b): several real topics answer
+    # ``TOPIC_ID_INVALID`` when the thread is rooted at ``top_message``
+    # (General, recreated topics). Retry once with the topic id itself
+    # before giving up — the cost is one failed RPC.
+    tid = int(getattr(topic, "id", 0) or 0)
+    roots = [top_id] + ([tid] if tid and tid != top_id else [])
+    root_idx = 0
     while out["scanned"] < max_scan:
         limit = min(100, max_scan - out["scanned"])
         try:
             res = await client(functions.messages.GetRepliesRequest(
-                peer=peer, msg_id=top_id, offset_id=offset_id,
+                peer=peer, msg_id=roots[root_idx], offset_id=offset_id,
                 offset_date=offset_date, add_offset=0, limit=limit,
                 max_id=0, min_id=0, hash=0))
         except Exception as exc:
+            if (root_idx == 0 and len(roots) > 1
+                    and "TOPIC_ID_INVALID" in str(exc)):
+                root_idx = 1
+                continue  # retry with the topic-id root
             out["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
             break
         msgs = list(getattr(res, "messages", None) or [])
