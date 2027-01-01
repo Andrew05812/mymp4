@@ -199,7 +199,12 @@ def test_caption_propagation_applies_mode_and_template(env):
     ent, mid, text, pm = env["tg"].edits[0]
     assert (ent, mid) == (-1004202424528, 555)
     assert text.startswith("В начало ")
-    assert '<b><a data-ext="1" href="https://t.me/+abc123">ссылка</a></b>' in text
+    # 3.27.10: the send boundary strips the Mini App data-ext marker —
+    # Telegram's HTML parser does not know it and anchors degraded to
+    # plain text (owner: «гиперссылки обычными ссылками»). The delivered
+    # edit must carry a CLEAN anchor.
+    assert '<b><a href="https://t.me/+abc123">ссылка</a></b>' in text
+    assert "data-ext" not in text
     assert "**" not in text  # markdown was converted, never delivered raw
     assert pm == "HTML"
 
