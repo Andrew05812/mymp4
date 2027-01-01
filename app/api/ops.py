@@ -834,8 +834,11 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 status_code=409,
                 detail="no caption template configured — nothing to apply")
         from app.core.rich_text import to_html as _rt_chat
+        from app.core.topic_audit import caption_ok as _cap_ok_chat
+        from app.core.topic_audit import format_ok as _fmt_ok_chat
         html = _rt_chat(expected)
-        scanned = edited = failed = 0
+        scanned = edited = failed = ok = 0
+        off_template = off_format = 0
         next_id = 0
         failures: list = []
         try:
@@ -847,8 +850,21 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 # text-only messages are not deliveries: never touch them
                 if m.media is None:
                     continue
-                if (m.text or "") == expected:
+                # 3.27.9: classify BEFORE editing. Only a message that is
+                # missing the template OR shows raw URLs/markup (broken
+                # hyperlink formatting) gets an edit — a healthy caption is
+                # never re-sent (mass re-edits caused account-wide
+                # FloodWait in the past).
+                mtext = m.text or ""
+                lab_ok = _cap_ok_chat(mtext, expected)
+                fmt_ok = _fmt_ok_chat(mtext)
+                if lab_ok and fmt_ok:
+                    ok += 1
                     continue
+                if not lab_ok:
+                    off_template += 1
+                if not fmt_ok:
+                    off_format += 1
                 if edited >= int(r.max_edits):
                     break
                 try:
@@ -869,13 +885,19 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         try:
             database.audit("queue.repair_captions_chat",
                            detail=(f"scanned={scanned} edited={edited} "
-                                   f"failed={failed} next={next_id}"))
+                                   f"failed={failed} ok={ok} "
+                                   f"off_tpl={off_template} "
+                                   f"off_fmt={off_format} next={next_id}"))
         except Exception:
             pass
         log.info("caption chat sweep: scanned=%d edited=%d failed=%d "
-                 "next=%d", scanned, edited, failed, next_id)
+                 "ok=%d off_tpl=%d off_fmt=%d next=%d",
+                 scanned, edited, failed, ok, off_template, off_format,
+                 next_id)
         return {"ok": True, "scanned": scanned, "edited": edited,
-                "failed": failed, "next_max_id": next_id,
+                "failed": failed, "ok_count": ok,
+                "off_template": off_template,
+                "off_format": off_format, "next_max_id": next_id,
                 "failures": failures}
 
     class AuditTopicsIn(BaseModel):
