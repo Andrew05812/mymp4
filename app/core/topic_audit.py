@@ -56,6 +56,19 @@ def caption_labels(markdown: str) -> list[str]:
     return labels
 
 
+def format_ok(text: str | None) -> bool:
+    """3.27.9: True when the caption shows NO raw markup or visible URLs.
+
+    A correctly HTML-formatted caption renders every template link as a
+    clickable anchor: the URL lives inside the entity and never appears in
+    the visible text. Owner report: «где-то не применилось форматирование
+    текста и гиперссылки отображаются обычными ссылками» — those messages
+    carry literal ``https://…`` or Markdown ``](url)`` in their text.
+    """
+    t = text or ""
+    return ("http" not in t.lower()) and ("](" not in t)
+
+
 def caption_ok(text: str | None, expected_md: str) -> bool:
     """True when ``text`` carries the owner template (rendered form).
 
@@ -118,8 +131,9 @@ async def audit_topic(client: Any, chat: Any, topic: Any, expected_md: str,
     top_id = int(getattr(topic, "top_message", 0) or 0)
     peer = await client.get_input_entity(chat)
     out = {"id": int(getattr(topic, "id", 0) or 0), "title": title,
-           "scanned": 0, "media": 0, "off_template": 0, "fixed": 0,
-           "flood_stopped": False, "error": None, "samples": []}
+           "scanned": 0, "media": 0, "off_template": 0, "off_format": 0,
+           "fixed": 0, "flood_stopped": False, "error": None,
+           "samples": []}
     offset_id = 0
     offset_date = None
     flooded = False
@@ -159,10 +173,13 @@ async def audit_topic(client: Any, chat: Any, topic: Any, expected_md: str,
             mtext = getattr(m, "text", None)
             if mtext is None:
                 mtext = getattr(m, "message", None)
-            if caption_ok(mtext, expected_md):
+            if caption_ok(mtext, expected_md) and format_ok(mtext):
                 continue
-            out["off_template"] += 1
-            if len(out["samples"]) < 3:  # 3.27.6d: first off-template texts
+            if caption_ok(mtext, expected_md):
+                out["off_format"] += 1  # labels there, URL visible as text
+            else:
+                out["off_template"] += 1
+            if len(out["samples"]) < 5:  # 3.27.6d: first bad texts
                 out["samples"].append(
                     {"id": int(m.id),
                      "text": str(mtext or "")[:240]})
@@ -221,6 +238,7 @@ def _totals(results: list) -> dict:
         "scanned": sum(r["scanned"] for r in results),
         "media": sum(r["media"] for r in results),
         "off_template": sum(r["off_template"] for r in results),
+        "off_format": sum(r.get("off_format", 0) for r in results),
         "fixed": sum(r["fixed"] for r in results),
         "errors": sum(1 for r in results if r["error"]),
         "flood_stopped": any(r["flood_stopped"] for r in results),
@@ -232,6 +250,7 @@ __all__ = [
     "audit_topic",
     "caption_labels",
     "caption_ok",
+    "format_ok",
     "list_topics",
     "visible_text",
 ]
