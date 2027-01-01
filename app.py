@@ -585,7 +585,10 @@ async def main() -> None:
             from app.core import catchup as _cu
             for _ in range(60):  # bounded wait for the Telegram connect
                 try:
-                    if await client.is_connected():
+                    _c = client.is_connected()  # sync bool on real Telethon
+                    if hasattr(_c, "__await__"):  # async fakes/variants
+                        _c = await _c
+                    if _c:
                         break
                 except Exception:
                     pass
