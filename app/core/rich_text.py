@@ -122,3 +122,18 @@ def to_html(text: str | None) -> str | None:
         # the split guarantees this segment has no <a>…</a> pairs)
         parts[i] = _BARE_TG_RE.sub(_autolink_tg, parts[i])
     return "".join(parts)
+
+def to_telegram_html(text: str | None) -> str | None:
+    """3.27.10: :func:`to_html` output made safe for TELEGRAM's HTML parser.
+
+    ``data-ext`` is a Mini App WebView marker (the click handler in
+    ui-logic.js); Telegram's parse_mode=HTML does not know that attribute
+    and anchors carrying it degrade to PLAIN text -- owner defect:
+    "links shown as ordinary text, formatting not applied" (02.01). The
+    same converter serves the UI preview (needs data-ext) and the send
+    boundary (must not carry it), so strip it here only.
+    """
+    out = to_html(text)
+    if out is None:
+        return None
+    return out.replace(' data-ext="1"', '')

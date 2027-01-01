@@ -658,7 +658,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                         "why": "post not found, no template"})
                         continue
                     try:
-                        from app.core.rich_text import to_html as _rt_html_n
+                        from app.core.rich_text import to_telegram_html as _rt_html_n
                         await tg_client.edit_message(
                             target_chat, int(did),
                             text=_rt_html_n(_cap_fb) if _cap_fb else "",
@@ -680,7 +680,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                                   rule_resolver)
                 caption = rendered.text if rendered else ""
                 try:
-                    from app.core.rich_text import to_html as _rt_html_f
+                    from app.core.rich_text import to_telegram_html as _rt_html_f
                     await tg_client.edit_message(
                         target_chat, int(did),
                         text=_rt_html_f(caption) if caption else "",
@@ -772,7 +772,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             did = int(match.id)
             used.add(id(match))
             try:
-                from app.core.rich_text import to_html as _rt_html
+                from app.core.rich_text import to_telegram_html as _rt_html
                 await tg_client.edit_message(
                     target_chat, did,
                     text=_rt_html(caption) if caption else "",
@@ -833,7 +833,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             raise HTTPException(
                 status_code=409,
                 detail="no caption template configured — nothing to apply")
-        from app.core.rich_text import to_html as _rt_chat
+        from app.core.rich_text import to_telegram_html as _rt_chat
         from app.core.topic_audit import caption_ok as _cap_ok_chat
         from app.core.topic_audit import format_ok as _fmt_ok_chat
         html = _rt_chat(expected)
@@ -929,7 +929,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 status_code=409,
                 detail="no caption template configured — nothing to audit")
         from app.core import topic_audit as _ta
-        from app.core.rich_text import to_html as _rt_at
+        from app.core.rich_text import to_telegram_html as _rt_at
         try:
             report = await _ta.audit_forum(
                 tg_client, target_chat, expected, _rt_at(expected),
@@ -2582,7 +2582,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                         # ones) — the old p.caption ignored the operator's
                         # mode/template (e.g. the prepend mode lost its prefix on
                         # the published copy).
-                        from app.core.rich_text import to_html as _rt_html
+                        from app.core.rich_text import to_telegram_html as _rt_html
                         # 3.15.7 (prod audit): album deliveries (frame photo
                         # + video share a grouped_id) carry the caption ONLY
                         # on the FIRST album member — Telegram renders the
@@ -3214,7 +3214,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                             # otherwise possible in-place update).
                             if True:  # kept for a small, reviewable diff
                                 from app.core.processor import _sent_msg_ids
-                                from app.core.rich_text import to_html as _rt
+                                from app.core.rich_text import to_telegram_html as _rt
                                 # 3.15.7: re-publish with the CURRENT caption,
                                 # rendered exactly like the preview/send path
                                 # (rules or the operator's mode/template) —
@@ -4640,13 +4640,13 @@ async def _forward_custom(post, dest_channel, database, source_cache, client, qu
         and were not clickable in Telegram. Fallback: the same safe HTML
         conversion every other send path uses («превью == отправка»);
         to_html escapes first, so injected markup stays impossible."""
-        from app.core.rich_text import to_html
+        from app.core.rich_text import to_telegram_html
         if ents:
             return caption_text, {"parse_mode": None,
                                   "formatting_entities": ents}
         if caption_text:
-            return to_html(caption_text), {"parse_mode": "HTML",
-                                           "formatting_entities": None}
+            return to_telegram_html(caption_text), {"parse_mode": "HTML",
+                                                    "formatting_entities": None}
         return caption_text, {"parse_mode": None,
                               "formatting_entities": None}
 

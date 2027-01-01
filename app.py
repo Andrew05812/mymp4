@@ -244,21 +244,24 @@ class TelegramSink:
         # 3.15.4: captions carry Telegram markdown-ish text (**bold**,
         # [link](url), …). Convert to SAFE HTML (escaped first) and send with
         # parse_mode=HTML so the published message is actually formatted.
+        # 3.27.10: to_telegram_html strips the Mini App data-ext marker —
+        # Telegram's parser does not know it and anchors degraded to plain
+        # text (owner: «гиперссылки отображаются обычными ссылками»).
         # Plain captions pass through unchanged (only &<> get escaped).
-        from app.core.rich_text import to_html
+        from app.core.rich_text import to_telegram_html
         return await client.send_file(
             chat, media,
-            caption=to_html(caption) if caption else caption,
+            caption=to_telegram_html(caption) if caption else caption,
             parse_mode="HTML" if caption else None,
             reply_to=reply_to)
 
     async def send_album(self, chat, media, *, caption, reply_to):
         if not media:
             return None
-        from app.core.rich_text import to_html
+        from app.core.rich_text import to_telegram_html
         return await client.send_file(
             chat, media,
-            caption=to_html(caption) if caption else caption,
+            caption=to_telegram_html(caption) if caption else caption,
             parse_mode="HTML" if caption else None,
             reply_to=reply_to)
 
@@ -267,10 +270,10 @@ class TelegramSink:
         message (owner: «при изменении поста в мини аппке — менялось и там,
         где опубликовано»). Returns True on a confirmed Telegram ack; raises
         on failure so the caller can report an honest partial state."""
-        from app.core.rich_text import to_html
+        from app.core.rich_text import to_telegram_html
         await client.edit_message(
             chat, msg_id,
-            text=to_html(caption) if caption else "",
+            text=to_telegram_html(caption) if caption else "",
             parse_mode="HTML" if caption else None)
 
 
