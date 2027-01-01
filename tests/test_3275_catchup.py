@@ -18,11 +18,16 @@ class _FakeClient:
         self.pages = pages      # chat_id -> list[_Msg] newest first
         self.boom = boom or set()
 
-    def iter_messages(self, chat, limit=None):
+    def iter_messages(self, chat, limit=None, **kw):
+        max_id = int(kw.get("max_id") or 0)
+
         async def _gen():
             if chat in self.boom:
                 raise RuntimeError("CHANNEL_PRIVATE")
-            for m in self.pages.get(chat, [])[: (limit or 100)]:
+            page = self.pages.get(chat, [])
+            if max_id > 0:
+                page = [m for m in page if int(m.id) < max_id]
+            for m in page[: (limit or 100)]:
                 yield m
         return _gen()
 
@@ -87,7 +92,9 @@ def _conn_with_sources(*chats_with_wms):
     return conn
 
 
-def test_catchup_all_uses_per_source_watermarks_and_skips_unknown():
+def test_catchup_all_uses_per_source_watermarks_and_paces_unknown():
+    """3.27.7: a never-captured source is no longer skipped forever — it
+    gets a PACED walk (capped per pass) instead."""
     conn = _conn_with_sources((-100, 300), (-200, 0), (-300, 100))
     client = _FakeClient({-100: [_m(320), _m(310), _m(295)],
                           -300: [_m(150), _m(90)]})
@@ -97,14 +104,63 @@ def test_catchup_all_uses_per_source_watermarks_and_skips_unknown():
         fed.append((chat, m.id))
 
     async def run():
-        return await cu.catchup_all(client, conn, handle, max_scan=200)
+        return await cu.catchup_all(client, conn, handle, max_scan=200,
+                                    new_source_feed=25)
     rep = asyncio.run(run())
     assert rep["ok"] is True
     t = rep["totals"]
-    assert t["sources"] == 3 and t["skipped"] == 1  # -200 has no watermark
+    assert t["sources"] == 3 and t["skipped"] == 0
     assert t["fed"] == 3                             # 320, 310 + 150
-    assert ("-100" or True) and (-100, 320) in fed and (-100, 310) in fed
+    assert (-100, 320) in fed and (-100, 310) in fed
     assert (-300, 150) in fed and (-300, 90) not in fed
+    assert (-200, 999) not in fed                    # empty page -> nothing
+
+
+def test_catchup_all_paces_never_captured_backlog():
+    """3.27.7: a huge backlog drains ``new_source_feed`` messages per pass;
+    the soft watermark advances down and each pass feeds a disjoint slice."""
+    backlog = [_m(i) for i in range(1000, 900, -1)]  # 101 messages
+    conn = _conn_with_sources((-200, 0))
+    client = _FakeClient({-200: backlog})
+    fed = []
+    second = []
+
+    async def handle(chat, acc, m):
+        fed.append(m.id)
+
+    async def handle2(chat, acc, m):
+        second.append(m.id)
+
+    async def run():
+        r1 = await cu.catchup_all(client, conn, handle, new_source_feed=25)
+        r2 = await cu.catchup_all(client, conn, handle2, new_source_feed=25)
+        return r1, r2
+
+    r1, r2 = asyncio.run(run())
+    assert r1["sources"][0]["fed"] == 25
+    assert fed == list(range(1000, 975, -1))          # newest 25 first
+    assert r2["sources"][0]["fed"] == 25
+    assert second == list(range(975, 950, -1))        # next slice below
+    assert not (set(fed) & set(second))               # disjoint
+
+
+def test_catchup_all_never_walks_skipped_chats():
+    """3.27.7: the destination chat may sit in the sources table — replaying
+    it would re-forward our own deliveries."""
+    conn = _conn_with_sources((-100, 300), (-420, 0))
+    client = _FakeClient({-100: [_m(320)], -420: [_m(900), _m(890)]})
+    fed = []
+
+    async def handle(chat, acc, m):
+        fed.append((chat, m.id))
+
+    async def run():
+        return await cu.catchup_all(client, conn, handle,
+                                    skip_chats=(-420,))
+    rep = asyncio.run(run())
+    assert fed == [(-100, 320)]
+    skipped = [s for s in rep["sources"] if s["chat"] == -420]
+    assert skipped and skipped[0]["skipped"] == "skip-chat"
 
 
 # ------------------------------------------------------------ endpoint test
@@ -170,9 +226,14 @@ class _LoopClient:
     def is_connected(self):
         return self._connected
 
-    def iter_messages(self, chat, limit=None):
+    def iter_messages(self, chat, limit=None, **kw):
+        max_id = int(kw.get("max_id") or 0)
+
         async def _gen():
-            for m in self.pages.get(chat, [])[: (limit or 100)]:
+            page = self.pages.get(chat, [])
+            if max_id > 0:
+                page = [m for m in page if int(m.id) < max_id]
+            for m in page[: (limit or 100)]:
                 yield m
         return _gen()
 

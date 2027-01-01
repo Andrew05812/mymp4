@@ -587,7 +587,8 @@ async def main() -> None:
         catchup_task = asyncio.create_task(
             _cu_mod.catchup_loop(client, db_conn, _catchup_handle,
                                  interval=CATCHUP_INTERVAL,
-                                 max_scan=CATCHUP_MAX_SCAN),
+                                 max_scan=CATCHUP_MAX_SCAN,
+                                 skip_chats=(TARGET_CHAT,)),
             name="tg-video-catchup")
     monitor_task = None
     if NOTIFY_ENABLED:

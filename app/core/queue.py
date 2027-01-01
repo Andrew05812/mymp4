@@ -144,6 +144,24 @@ class Queue:
         """Atomically claim up to `limit` due tasks as `processing`."""
         worker = worker_id or self.worker_id
         now = self._now_ts()
+        # 3.27.8: reclaim EXPIRED leases before claiming. recover() only ran
+        # at startup, so a worker that died without a restart left its tasks
+        # in `processing` forever (nobody ever claimed them again). Semantics
+        # mirror recover(): processing → pending (safe to redo); sending →
+        # delivery_unknown (a send may have reached Telegram — never blindly
+        # re-sent). Live leases are untouched.
+        self.conn.execute(
+            "UPDATE queue SET status=?, lease_until=NULL, lease_owner=NULL, "
+            "next_attempt_at=? WHERE status=? "
+            "AND lease_until IS NOT NULL AND lease_until<=?",
+            (STATUS_PENDING, now, STATUS_PROCESSING, now))
+        self.conn.execute(
+            "UPDATE queue SET status=?, lease_until=NULL, lease_owner=NULL, "
+            "last_error=? WHERE status=? "
+            "AND lease_until IS NOT NULL AND lease_until<=?",
+            (STATUS_UNKNOWN, "lease expired (worker presumed dead)",
+             STATUS_SENDING, now))
+        self.conn.commit()
         rows = self.conn.execute(
             "SELECT id FROM queue WHERE status IN (?,?) "
             "AND (next_attempt_at IS NULL OR next_attempt_at<=?) "

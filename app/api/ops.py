@@ -955,7 +955,9 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 tg_client, database.conn, catchup_handle,
                 max_scan=int(r.max_scan),
                 only_chat=(int(r.chat_id) if r.chat_id is not None
-                           else None))
+                           else None),
+                skip_chats=((int(target_chat),)
+                            if target_chat and not r.chat_id else ()))
         except Exception as exc:
             raise HTTPException(
                 status_code=502,
