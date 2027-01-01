@@ -190,6 +190,36 @@ def test_audit_topic_retries_with_topic_id_root():
     assert topic["scanned"] == 2 and topic["off_template"] == 1
 
 
+def test_audit_topic_reads_tl_message_field():
+    """3.27.6e: raw ``client(request)`` returns TL messages with the caption
+    in ``.message`` (no ``.text``); the old code read ``.text`` only and saw
+    empty captions on every message."""
+    t = _Topic(77, 500)
+    _TOP_OF.clear()
+    _TOP_OF.update({9: t})
+
+    class _TLMsg:
+        def __init__(self, mid, message):
+            self.id = mid
+            self.message = message
+            self.media = object()
+            self.date = datetime.datetime(2026, 12, 31)
+
+    class _TLTg(_FakeTg):
+        async def __call__(self, req):
+            if type(req).__name__ == "GetForumTopicsRequest":
+                return _TopicsRes([t])
+            return _MsgsRes([_TLMsg(901, RENDERED), _TLMsg(902, "other")])
+
+    async def _run():
+        return await ta.audit_forum(_TLTg([t], {}), "chat",
+                                    TEMPLATE_MD, "<b>x</b>")
+    rep = asyncio.run(_run())
+    topic = rep["topics"][0]
+    assert topic["off_template"] == 1
+    assert topic["samples"][0]["id"] == 902
+
+
 def test_audit_topic_collects_off_template_samples():
     """3.27.6d: the report carries up to 3 off-template text samples so a
     false-positive rule (like the strict-substring one) is visible."""

@@ -152,13 +152,20 @@ async def audit_topic(client: Any, chat: Any, topic: Any, expected_md: str,
             if getattr(m, "media", None) is None:
                 continue
             out["media"] += 1
-            if caption_ok(getattr(m, "text", None), expected_md):
+            # Raw ``client(request)`` returns TL Message objects whose
+            # caption field is ``.message``; only the custom client helpers
+            # expose ``.text`` (production finding 3.27.6e: reading ``.text``
+            # here saw empty captions and flagged every message).
+            mtext = getattr(m, "text", None)
+            if mtext is None:
+                mtext = getattr(m, "message", None)
+            if caption_ok(mtext, expected_md):
                 continue
             out["off_template"] += 1
             if len(out["samples"]) < 3:  # 3.27.6d: first off-template texts
                 out["samples"].append(
                     {"id": int(m.id),
-                     "text": str(getattr(m, "text", "") or "")[:240]})
+                     "text": str(mtext or "")[:240]})
             if max_fix <= 0 or flooded or out["fixed"] >= max_fix:
                 continue
             try:
