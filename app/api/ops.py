@@ -1013,7 +1013,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             chunk = ids[i:i + 50]
             res = await tg_client(
                 GetMessagesRequest(
-                    id=[InputMessageID(mid=m) for m in chunk]))
+                    id=[InputMessageID(id=m) for m in chunk]))
             for m in res.messages:
                 raw = getattr(m, "message", None)
                 if raw is None and hasattr(m, "text"):
