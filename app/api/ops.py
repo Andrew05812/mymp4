@@ -254,10 +254,15 @@ def _safe_under(base: "Path", candidate: "Path") -> "Path | None":
     return cand_r
 
 
-def _frame_pair_candidates(conn, limit: int) -> list[dict]:
+def _frame_pair_candidates(conn, limit: int, exclude=()) -> list[dict]:
     """3.27.21 — queue rows WE delivered as a self-made «frame + video»
     pair: a two-element ``delivered_msg_ids`` array with ``grouped_id``
-    NULL (a source album never has grouped_id NULL on its elements)."""
+    NULL (a source album never has grouped_id NULL on its elements).
+
+    ``exclude`` holds queue ids already rebuilt — without it a successfully
+    rebuilt row (now a fresh two-element group again) would match forever
+    and be torn down in an endless loop."""
+    excl = {int(i) for i in exclude}
     rows = conn.execute(
         "SELECT id, source_id, tg_msg_id, delivered_msg_ids FROM queue"
         " WHERE delivered_msg_ids LIKE '[%,%' AND grouped_id IS NULL"
@@ -265,6 +270,8 @@ def _frame_pair_candidates(conn, limit: int) -> list[dict]:
         " ORDER BY id").fetchall()
     out = []
     for r in rows:
+        if r["id"] in excl:
+            continue
         try:
             ids = [int(i) for i in json.loads(r["delivered_msg_ids"])]
         except (ValueError, TypeError):
@@ -296,6 +303,34 @@ async def _rebuild_one_pair(client, pair: dict, target_chat):
         return "skip_source_gone", "source message no longer exists"
     await client.delete_messages(target_chat, [frame_id, video_id])
     return "deleted", ""
+
+
+_REBUILD_META_KEY = "rebuild.frame_pairs.done"
+
+
+def _rebuilt_ids(database) -> set[int]:
+    """3.27.21 — queue ids already torn down + requeued by the rebuild
+    (persisted so a restarted/re-run batch never re-deletes fresh pairs)."""
+    raw = ""
+    try:
+        raw = database.get_setting(_REBUILD_META_KEY) or ""
+    except Exception:
+        return set()
+    out = set()
+    for part in raw.replace(",", " ").split():
+        try:
+            out.add(int(part))
+        except ValueError:
+            continue
+    return out
+
+
+def _save_rebuilt_ids(database, ids) -> None:
+    try:
+        database.set_setting(_REBUILD_META_KEY,
+                             ",".join(str(int(i)) for i in sorted(ids)))
+    except Exception:
+        pass
 
 
 def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
@@ -1268,10 +1303,13 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             raise HTTPException(status_code=503,
                                 detail="telegram client unavailable")
         limit = max(1, min(int(r.limit), 500))
-        pairs = _frame_pair_candidates(database.conn, limit)
+        rebuilt = _rebuilt_ids(database)
+        pairs = _frame_pair_candidates(database.conn, limit,
+                                       exclude=rebuilt)
         if r.dry_run:
             return {"ok": True, "dry_run": True, "candidates": len(pairs),
-                    "sample": pairs[:10]}
+                    "already_rebuilt": len(rebuilt),
+                    "sample": [p["ids"] for p in pairs[:10]]}
         deleted = skipped = failed = 0
         flood_after = None
         details = []
@@ -1302,6 +1340,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                     "why": str(exc)[:120]})
                     continue
                 deleted += 1
+                rebuilt.add(int(p["queue_id"]))
+                _save_rebuilt_ids(database, rebuilt)
                 details.append({"queue_id": p["queue_id"],
                                 "ids": p["ids"], "status": "deleted"})
             else:

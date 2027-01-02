@@ -56,6 +56,19 @@ def test_frame_pair_candidates_only_two_element_pairs(env):  # noqa: F811
     assert out[0]["tg_msg_id"] == 14995
 
 
+def test_frame_pair_candidates_exclude_rebuilt(env):  # noqa: F811
+    """A successfully rebuilt row is a fresh two-element group again —
+    without the exclusion list it would be torn down in an endless loop."""
+    from app.api.ops import _frame_pair_candidates
+    db = env["db"]
+    _seed_pair_row(db, qid=1, ids="[1351,1352]")
+    _seed_pair_row(db, qid=2, tg=14996, ids="[2418,2419]")
+    db.conn.commit()
+    assert len(_frame_pair_candidates(db.conn, 10)) == 2
+    out = _frame_pair_candidates(db.conn, 10, exclude={1})
+    assert [p["queue_id"] for p in out] == [2]
+
+
 def test_rebuild_reset_clears_guards(env):  # noqa: F811
     from app.core.dedup import Fingerprint
     db = env["db"]
