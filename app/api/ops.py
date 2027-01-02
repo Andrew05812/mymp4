@@ -870,7 +870,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     off_format += 1
                 if len(samples) < 5:
                     samples.append({"id": int(m.id),
-                                    "text": mtext[:200],
+                                    "text": mtext[:600],
+                                    "len": len(mtext),
                                     "mtext_eq_expected": mtext == expected,
                                     "html_eq_mtext": html == mtext,
                                     "html_head": html[:120],
