@@ -990,6 +990,53 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         log.info("topic audit: %s", t)
         return report
 
+    class ProbeCaptionsIn(BaseModel):
+        ids: list[int]
+
+    @app.post("/api/queue/probe-captions", dependencies=[Depends(auth_dep)])
+    async def queue_probe_captions(r: ProbeCaptionsIn = Body(...)):
+        """3.27.14 — read the RAW caption of specific destination messages.
+
+        The owner reports concrete posts without his description while the
+        chat-wide sweeps classify everything clean. This read-only probe
+        fetches exactly those message ids through the live session and
+        dumps the raw text/entities so the two views can be reconciled.
+        """
+        if tg_client is None:
+            raise HTTPException(status_code=503,
+                                detail="telegram client unavailable")
+        from telethon.tl.functions.messages import GetMessagesRequest
+        from telethon.tl.types import InputMessageID
+        ids = [int(i) for i in r.ids if int(i) > 0][:50]
+        out = []
+        for i in range(0, len(ids), 50):
+            chunk = ids[i:i + 50]
+            res = await tg_client(
+                GetMessagesRequest(
+                    id=[InputMessageID(mid=m) for m in chunk]))
+            for m in res.messages:
+                raw = getattr(m, "message", None)
+                if raw is None and hasattr(m, "text"):
+                    raw = m.text or ""
+                ents = getattr(m, "entities", None) or []
+                out.append({
+                    "id": int(m.id),
+                    "has_media": getattr(m, "media", None) is not None,
+                    "grouped_id": getattr(m, "grouped_id", None),
+                    "date": str(getattr(m, "date", "")),
+                    "raw_len": len(raw or ""),
+                    "raw_head": (raw or "")[:200],
+                    "entity_count": len(ents),
+                    "entity_types": sorted({type(e).__name__
+                                            for e in ents}),
+                    "url_entities": sum(
+                        1 for e in ents
+                        if type(e).__name__ in ("MessageEntityTextUrl",
+                                                "MessageEntityUrl",
+                                                "MessageEntityMessageEntityTextUrl")),
+                })
+        return {"ok": True, "messages": out}
+
     class RetryDeadLetterIn(BaseModel):
         limit: int = 200
         dry_run: bool = False
