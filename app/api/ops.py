@@ -1148,7 +1148,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                                 detail="telegram client unavailable")
         ids = [int(i) for i in r.ids if int(i) > 0][:30]
         try:
-            res = await tg_client.forward_messages("me", target_chat, ids)
+            res = await tg_client.forward_messages("me", ids,
+                                                   from_peer=target_chat)
             out = [int(m.id) for m in getattr(res, "messages", []) or []]
         except Exception as exc:
             raise HTTPException(status_code=502,
