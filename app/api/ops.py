@@ -845,6 +845,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         samples: list = []
         notmod = 0
         notmod_why: list = []
+        text_empty = text_nonempty = 0
+        text_samples: list = []
         try:
             async for m in tg_client.iter_messages(
                     target_chat, limit=int(r.scan_limit),
@@ -853,6 +855,18 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 next_id = int(m.id)
                 # text-only messages are not deliveries: never touch them
                 if m.media is None:
+                    # 3.27.13: text-only messages used to be skipped
+                    # entirely. The owner keeps reporting «посты без
+                    # текста» while media posts classify clean — count
+                    # empty/whitespace-only text messages so the claim
+                    # can be tested against EVERY message of the chat.
+                    _t, _e = _raw_chat(m)
+                    if not (_t or "").strip():
+                        text_empty += 1
+                        if len(text_samples) < 5:
+                            text_samples.append(int(m.id))
+                    else:
+                        text_nonempty += 1
                     continue
                 # 3.27.9: classify BEFORE editing. Only a message that is
                 # missing the template OR shows raw URLs/markup (broken
@@ -910,14 +924,18 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         except Exception:
             pass
         log.info("caption chat sweep: scanned=%d edited=%d failed=%d "
-                 "ok=%d off_tpl=%d off_fmt=%d notmod=%d next=%d", 
+                 "ok=%d off_tpl=%d off_fmt=%d notmod=%d text_empty=%d "
+                 "text_nonempty=%d next=%d",
                  scanned, edited, failed, ok, off_template, off_format,
-                 notmod, next_id)
+                 notmod, text_empty, text_nonempty, next_id)
         return {"ok": True, "scanned": scanned, "edited": edited,
                 "failed": failed, "ok_count": ok,
                 "off_template": off_template,
                 "off_format": off_format, "next_max_id": next_id,
                 "not_modified": notmod, "samples": samples,
+                "text_empty": text_empty,
+                "text_nonempty": text_nonempty,
+                "text_empty_ids": text_samples,
                 "notmod_why": notmod_why,
                 "failures": failures}
 
