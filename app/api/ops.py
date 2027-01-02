@@ -1135,6 +1135,32 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         log.info("refresh captions: %d/%d", done, len(results))
         return {"ok": True, "done": done, "results": results}
 
+    class ForwardToSavedIn(BaseModel):
+        ids: list[int]
+
+    @app.post("/api/queue/forward-to-saved", dependencies=[Depends(auth_dep)])
+    async def queue_forward_to_saved(r: ForwardToSavedIn = Body(...)):
+        """3.27.18 — copy specific chat messages to the owner's Saved
+        Messages through the session, to compare the forum render with a
+        standalone copy (caption display diagnostics)."""
+        if tg_client is None:
+            raise HTTPException(status_code=503,
+                                detail="telegram client unavailable")
+        ids = [int(i) for i in r.ids if int(i) > 0][:30]
+        try:
+            res = await tg_client.forward_messages("me", target_chat, ids)
+            out = [int(m.id) for m in getattr(res, "messages", []) or []]
+        except Exception as exc:
+            raise HTTPException(status_code=502,
+                                detail=f"forward failed: {str(exc)[:160]}")
+        try:
+            database.audit("queue.forward_to_saved",
+                           detail=f"ids={ids} sent={len(out)}")
+        except Exception:
+            pass
+        log.info("forward to saved: %d/%d", len(out), len(ids))
+        return {"ok": True, "saved_ids": out}
+
     class RetryDeadLetterIn(BaseModel):
         limit: int = 200
         dry_run: bool = False
