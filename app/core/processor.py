@@ -70,6 +70,7 @@ def _sent_msg_ids(res) -> list:
     return ids
 
 ALBUM_SETTLE = 1.5      # seconds to wait for album siblings to arrive
+INDIVIDUAL_ALBUM_GAP_S = 2.0  # 3.27.15: pause between individual sends
 ALBUM_WINDOW = 60       # message-id window used to collect an album
 
 
@@ -213,7 +214,8 @@ def verify_album_group(post_store, source_id: int, grouped_id: int,
 class VideoProcessor:
     def __init__(self, *, resolver, is_sent, mark_sent, events, target_chat,
                  category_of, category_topic, category_name, source_info,
-                 sink, topics_provider=None, post_store=None, frame_dir=None):
+                 sink, topics_provider=None, post_store=None, frame_dir=None,
+                 individual_albums=False):
         self.resolver = resolver
         self.is_sent = is_sent
         self.mark_sent = mark_sent
@@ -238,6 +240,13 @@ class VideoProcessor:
         # 3.15.3: where generated video frames live. None disables the
         # frame-with-video album (the send falls back to the plain video).
         self.frame_dir = frame_dir
+        # 3.27.15: Telegram shows an album caption ONLY under its first item,
+        # so items 2..N look like «посты без текста» to the owner even though
+        # every sibling carries the template in data (3.27.3). With this flag
+        # ON the album is delivered as N separate posts — every one visibly
+        # carries the owner's caption. Same number of API sends; only the
+        # visual grouping is dropped.
+        self.individual_albums = bool(individual_albums)
 
     async def _video_frame_path(self, client, msg, source_id: int):
         """3.15.3: best-effort preview frame for a SINGLE video send.
@@ -482,6 +491,10 @@ class VideoProcessor:
                                   f"{f' (сообщение {mid})' if mid else ''}: {why}"),
                            permanent=True)
                 return "failed"
+            if self.individual_albums:
+                return await self._send_album_individual(
+                    client, queue, task, msg, album,
+                    source_id, category_id, topic_id)
             return await self._send_album(client, queue, task, msg, album,
                                           source_id, category_id, topic_id)
         return await self._send_single(client, queue, task, msg, source_id,
@@ -993,3 +1006,65 @@ class VideoProcessor:
                         "(no blind re-send)", exc)
             queue.mark_unknown(tid, reason=f"album send unconfirmed: {str(exc)[:180]}")
             return "delivery_unknown"
+
+    async def _send_album_individual(self, client, queue, task, anchor,
+                                     album, source_id, category_id,
+                                     topic_id) -> str:
+        """3.27.15: deliver every album element as its OWN post.
+
+        Telegram renders an album caption only under the first item — the
+        owner reads items 2..N as «посты без текста» even though every
+        sibling carries the template (3.27.3). Sending N separate messages
+        makes the caption visible on EVERY post. The same fetch/verify/
+        filter guarantees as the grouped path run before this; sends are
+        retry-safe via mark_sent/is_sent so a FloodWait halfway through
+        never duplicates the items already delivered.
+        """
+        tid = int(task["id"])
+        caption = self._caption(anchor, source_id, category_id)
+        _missing = [int(m.id) for m in album
+                    if getattr(m, "media", None) is None]
+        if len(album) > 10 or _missing:
+            queue.fail(tid,
+                       error=(f"album has {len(album)} items"
+                              + (f", missing media in {len(_missing)}"
+                                 if _missing else "")
+                              + "; refusing an incomplete or over-cap "
+                                "album (FR-03)"),
+                       permanent=True)
+            return "failed"
+        queue.start_delivery(tid)
+        delivered: list[int] = []
+        try:
+            for m in album:
+                if self.is_sent(source_id, int(m.id)):
+                    continue  # a previous attempt already delivered it
+                _r = await self.sink.send_file(
+                    self.target_chat, m.media, caption=caption,
+                    reply_to=topic_id)
+                _mid = getattr(_r, "id", None)
+                if _mid is not None:
+                    delivered.append(int(_mid))
+                self.mark_sent(source_id, int(m.id))
+                await asyncio.sleep(INDIVIDUAL_ALBUM_GAP_S)
+        except FloodWaitError:
+            # Only the un-sent remainder is retried (is_sent guard above).
+            queue.fail(tid, error="FloodWait (individual album partial)")
+            return "retry_wait"
+        except Exception as exc:
+            log.warning("individual album send failed after %d/%d "
+                        "(%s); marking delivery_unknown", len(delivered),
+                        len(album), exc)
+            queue.mark_unknown(
+                tid, reason=f"individual album partial ({len(delivered)}"
+                            f"/{len(album)}): {str(exc)[:120]}")
+            return "delivery_unknown"
+        if delivered:
+            queue.set_delivered_msg_ids(tid, delivered)
+        queue.complete(tid, destination=self.target_chat,
+                       delivered_msg_id=delivered[-1] if delivered else None)
+        self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,
+                   tg_msg_id=int(task["tg_msg_id"]), queue_task_id=tid,
+                   dest_chat=self.target_chat, status="delivered",
+                   detail=f"individual album of {len(album)}")
+        return "succeeded"

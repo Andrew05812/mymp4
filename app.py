@@ -219,6 +219,11 @@ async def _intake_readd(row: dict) -> None:
 CATCHUP = os.environ.get("CATCHUP", "1") != "0"
 CATCHUP_MAX_SCAN = config.int_env("CATCHUP_MAX_SCAN", 200)
 CATCHUP_INTERVAL = config.float_env("CATCHUP_INTERVAL", 900.0)
+# 3.27.15: Telegram shows an album caption only under its FIRST item, so
+# album items 2..N look like posts without the owner's description. ON by
+# default: every album element is delivered as its own captioned post.
+# ALBUM_INDIVIDUAL=0 restores the grouped send.
+ALBUM_INDIVIDUAL = os.environ.get("ALBUM_INDIVIDUAL", "1") != "0"
 
 
 async def _catchup_handle(chat_id, account_id, message):
@@ -339,7 +344,8 @@ _tg_processor = VideoProcessor(
     events=event_log, target_chat=TARGET_CHAT, category_of=_category_of,
     category_topic=_category_topic, category_name=_category_name,
     source_info=_source_info, sink=_sink, topics_provider=_topics_provider,
-    post_store=post_store, frame_dir=FRAME_DIR)
+    post_store=post_store, frame_dir=FRAME_DIR,
+    individual_albums=ALBUM_INDIVIDUAL)
 
 
 def _route_exists(chat_id):
