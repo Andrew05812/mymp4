@@ -1075,6 +1075,36 @@ class Database:
                     (k,))
         self.conn.commit()
 
+    def dedup_forget(self, msg_ids) -> None:
+        """3.27.21 — drop fingerprints registered against the given delivered
+        message ids (used when a delivered pair is rebuilt, so the re-send
+        is not filtered by the 3.27.19 content-dedup registry)."""
+        for mid in msg_ids or []:
+            try:
+                self.conn.execute(
+                    "DELETE FROM media_fingerprints WHERE first_dm=?",
+                    (int(mid),))
+            except (TypeError, ValueError):
+                continue
+        self.conn.commit()
+
+    def rebuild_reset(self, task_id: int, source_id: int,
+                      tg_msg_id: int) -> None:
+        """3.27.21 — send an already-succeeded queue row back through the
+        normal pipeline (rebuild of self-made «frame + video» pairs).
+        Clears the delivery bookkeeping AND the ``sent`` source guard, so
+        the re-delivery actually sends instead of short-circuiting."""
+        self.conn.execute(
+            "DELETE FROM sent WHERE chat_id=? AND msg_id=?",
+            (int(source_id), int(tg_msg_id)))
+        self.conn.execute(
+            "UPDATE queue SET status='pending', started_at=NULL,"
+            " completed_at=NULL, lease_until=NULL, lease_owner=NULL,"
+            " next_attempt_at=NULL, last_error=NULL, delivered_msg_id=NULL,"
+            " delivered_msg_ids=NULL, delivered_dests=NULL WHERE id=?",
+            (int(task_id),))
+        self.conn.commit()
+
     # -- 3.13.0 manual-forward ledger (FR-09.3) ----------------------------
     # `dest_topic` uses 0 as the "no forum topic" sentinel (Telegram's root
     # topic), so the UNIQUE key can never be defeated by NULL semantics.

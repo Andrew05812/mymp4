@@ -4,6 +4,7 @@ import asyncio
 import functools
 import hashlib
 import hmac
+import json
 import logging
 import os
 import time
@@ -251,6 +252,50 @@ def _safe_under(base: "Path", candidate: "Path") -> "Path | None":
     if base_r not in cand_r.parents:
         return None
     return cand_r
+
+
+def _frame_pair_candidates(conn, limit: int) -> list[dict]:
+    """3.27.21 — queue rows WE delivered as a self-made «frame + video»
+    pair: a two-element ``delivered_msg_ids`` array with ``grouped_id``
+    NULL (a source album never has grouped_id NULL on its elements)."""
+    rows = conn.execute(
+        "SELECT id, source_id, tg_msg_id, delivered_msg_ids FROM queue"
+        " WHERE delivered_msg_ids LIKE '[%,%' AND grouped_id IS NULL"
+        "   AND status = 'succeeded'"
+        " ORDER BY id").fetchall()
+    out = []
+    for r in rows:
+        try:
+            ids = [int(i) for i in json.loads(r["delivered_msg_ids"])]
+        except (ValueError, TypeError):
+            continue
+        if len(ids) == 2:
+            out.append({"queue_id": r["id"], "source_id": r["source_id"],
+                        "tg_msg_id": r["tg_msg_id"], "ids": ids})
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def _rebuild_one_pair(client, pair: dict, target_chat):
+    """3.27.21 — verify + delete one old «frame + video» group. Returns
+    ("deleted", "") on success or ("skip_*"/"failed", why). Raises on
+    transport errors (FloodWaitError is handled by the caller)."""
+    frame_id, video_id = pair["ids"]
+    msgs = await client.get_messages(target_chat, ids=[frame_id, video_id])
+    by_id = {m.id: m for m in (msgs or []) if m is not None}
+    if len(by_id) < 2:
+        return "skip_missing", f"forum messages gone: {sorted(by_id)}"
+    v = by_id[video_id]
+    if not (getattr(v, "video", None) or getattr(v, "document", None)
+            or getattr(v, "animation", None)):
+        return "skip_not_video", f"msg {video_id} is not a video"
+    src = await client.get_messages(pair["source_id"],
+                                    ids=[pair["tg_msg_id"]])
+    if not src or src[0] is None:
+        return "skip_source_gone", "source message no longer exists"
+    await client.delete_messages(target_chat, ids=[frame_id, video_id])
+    return "deleted", ""
 
 
 def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
@@ -1197,6 +1242,84 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         log.info("dedup backfill: scanned=%d registered=%d", scanned,
                  registered)
         return {"ok": True, "scanned": scanned, "registered": registered}
+
+    class RebuildFramePairsIn(BaseModel):
+        limit: int = 20
+        dry_run: bool = True
+
+    @app.post("/api/queue/rebuild-frame-pairs", dependencies=[Depends(auth_dep)])
+    async def queue_rebuild_frame_pairs(r: RebuildFramePairsIn = Body(...)):
+        """3.27.21 — rebuild the self-made «frame + video» pairs (owner
+        decision 03.01: keep the «frame + video» album format, rebuild the
+        historical pairs into it).
+
+        A pair is a queue row we delivered as a TWO-element group
+        (``delivered_msg_ids`` of length 2, ``grouped_id`` NULL — the old
+        frame+video send). For each pair: verify the source message still
+        exists, DELETE the old group (owner-authorized), drop the old
+        fingerprints + the ``sent`` guard and flip the row back to pending,
+        so the normal processor re-delivers it as a fresh «frame + video»
+        album with the full caption (the caption lives on BOTH members,
+        visible under the frame element — Telegram renders group captions
+        once, under the first element).
+
+        Paced: 2 s between pairs; aborts the batch on FloodWait."""
+        if tg_client is None:
+            raise HTTPException(status_code=503,
+                                detail="telegram client unavailable")
+        limit = max(1, min(int(r.limit), 500))
+        pairs = _frame_pair_candidates(database.conn, limit)
+        if r.dry_run:
+            return {"ok": True, "dry_run": True, "candidates": len(pairs),
+                    "sample": pairs[:10]}
+        deleted = skipped = failed = 0
+        flood_after = None
+        details = []
+        for p in pairs:
+            try:
+                st, why = await _rebuild_one_pair(tg_client, p, target_chat)
+            except Exception as exc:
+                name = type(exc).__name__
+                if "FloodWait" in name:
+                    flood_after = getattr(exc, "seconds", 60)
+                    details.append({"queue_id": p["queue_id"],
+                                    "status": "flood_abort",
+                                    "seconds": flood_after})
+                    break
+                failed += 1
+                details.append({"queue_id": p["queue_id"],
+                                "status": "failed", "why": str(exc)[:120]})
+                continue
+            if st == "deleted":
+                try:
+                    database.dedup_forget(p["ids"])
+                    database.rebuild_reset(p["queue_id"], p["source_id"],
+                                           p["tg_msg_id"])
+                except Exception as exc:
+                    failed += 1
+                    details.append({"queue_id": p["queue_id"],
+                                    "status": "reset_failed",
+                                    "why": str(exc)[:120]})
+                    continue
+                deleted += 1
+                details.append({"queue_id": p["queue_id"],
+                                "ids": p["ids"], "status": "deleted"})
+            else:
+                skipped += 1
+                details.append({"queue_id": p["queue_id"],
+                                "status": st, "why": why[:120]})
+            await asyncio.sleep(2.0)
+        try:
+            database.audit("queue.rebuild_frame_pairs",
+                           detail=f"deleted={deleted} skipped={skipped}"
+                                  f" failed={failed} flood={flood_after}")
+        except Exception:
+            pass
+        log.info("rebuild frame pairs: deleted=%d skipped=%d failed=%d",
+                 deleted, skipped, failed)
+        return {"ok": True, "dry_run": False, "candidates": len(pairs),
+                "deleted": deleted, "skipped": skipped, "failed": failed,
+                "flood_after_s": flood_after, "details": details}
 
     class RetryDeadLetterIn(BaseModel):
         limit: int = 200
