@@ -1059,6 +1059,82 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             out.append(_card(m))
         return {"ok": True, "messages": out}
 
+    class RefreshCaptionsIn(BaseModel):
+        ids: list[int] = []
+
+    @app.post("/api/queue/refresh-captions", dependencies=[Depends(auth_dep)])
+    async def queue_refresh_captions(r: RefreshCaptionsIn = Body(...)):
+        """3.27.17 — force Telegram to re-render specific captions.
+
+        The owner's Desktop AND phone both show caption-less media while
+        the API reports the template present on every message — the
+        clients keep a stale render of the pre-caption state. A normal
+        re-edit is refused by Telegram (MessageNotModified), which also
+        pushes no update. So: edit to the template; when Telegram says
+        "not modified", re-edit with a trailing space (visually
+        identical) — the accepted edit forces every client to re-render
+        the message. Edit-only, no deletions (owner order 03.01).
+        """
+        if tg_client is None:
+            raise HTTPException(status_code=503,
+                                detail="telegram client unavailable")
+        from app.core import rules as _rl_rf
+        _resolver = rule_resolver
+        if _resolver is None:
+            _resolver = _rl_rf.RuleResolver(database.conn)
+        cfg = _resolver.effective(None, None)
+        expected = _rl_rf.apply_caption(
+            cfg, "", _rl_rf.caption_vars(
+                source_title="", source_username="", date="", time="",
+                original_caption="", category="", source_link=""))
+        if not expected:
+            raise HTTPException(status_code=409,
+                                detail="no caption template configured")
+        from app.core.rich_text import to_telegram_html as _rt_rf
+        ids = [int(i) for i in r.ids if int(i) > 0][:60]
+        results = []
+        for mid in ids:
+            try:
+                m = await tg_client.get_messages(target_chat, ids=mid)
+                if m is None:
+                    results.append({"id": mid, "ok": False,
+                                    "why": "not found"})
+                    continue
+                for text in (expected, expected + " "):
+                    try:
+                        await tg_client.edit_message(
+                            target_chat, mid, text=_rt_rf(text),
+                            parse_mode="HTML")
+                        results.append({"id": mid, "ok": True,
+                                        "forced": text != expected})
+                        break
+                    except Exception as exc:
+                        if "not modified" in str(exc).lower():
+                            continue  # try the trailing-space variant
+                        results.append({"id": mid, "ok": False,
+                                        "why": str(exc)[:120]})
+                        break
+                else:
+                    results.append({"id": mid, "ok": False,
+                                    "why": "edit refused"})
+            except Exception as exc:
+                if "floodwait" in type(exc).__name__.lower():
+                    results.append({"id": mid, "ok": False,
+                                    "why": f"floodwait {exc}"[:80]})
+                    break
+                results.append({"id": mid, "ok": False,
+                                "why": str(exc)[:120]})
+                break
+            await asyncio.sleep(2.0)
+        done = sum(1 for x in results if x["ok"])
+        try:
+            database.audit("queue.refresh_captions",
+                           detail=f"count={len(results)} ok={done}")
+        except Exception:
+            pass
+        log.info("refresh captions: %d/%d", done, len(results))
+        return {"ok": True, "done": done, "results": results}
+
     class RetryDeadLetterIn(BaseModel):
         limit: int = 200
         dry_run: bool = False
