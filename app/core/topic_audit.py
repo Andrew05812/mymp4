@@ -56,7 +56,7 @@ def caption_labels(markdown: str) -> list[str]:
     return labels
 
 
-def format_ok(text: str | None) -> bool:
+def format_ok(text: str | None, entities: list | None = None) -> bool:
     """3.27.9: True when the caption shows NO raw markup or visible URLs.
 
     A correctly HTML-formatted caption renders every template link as a
@@ -64,9 +64,48 @@ def format_ok(text: str | None) -> bool:
     the visible text. Owner report: «где-то не применилось форматирование
     текста и гиперссылки отображаются обычными ссылками» — those messages
     carry literal ``https://…`` or Markdown ``](url)`` in their text.
+
+    3.27.10: pass the RAW text field (``Message.message``) plus its
+    ``entities``. Telethon's default ``parse_mode='markdown'`` makes the
+    custom ``Message.text`` UNPARSE entities back into ``[label](url)``
+    markdown — classifying on ``.text`` flagged every healthy anchored
+    caption as broken (prod evidence: 60/60 edits answered
+    MessageNotModifiedError for already-anchored messages). With entities
+    supplied, a visible URL covered by a TextUrl/Url entity is HEALTHY
+    (clickable); only uncovered URLs or raw ``]( `` markup are broken.
     """
     t = text or ""
-    return ("http" not in t.lower()) and ("](" not in t)
+    if ("](" in t) or ("**" in t):
+        return False
+    if "http" not in t.lower():
+        return True
+    if entities is None:  # legacy behaviour: any visible URL is broken
+        return False
+    spans = []
+    for e in entities:
+        name = type(e).__name__
+        if name in ("MessageEntityTextUrl", "MessageEntityUrl"):
+            spans.append((int(e.offset), int(e.offset) + int(e.length)))
+    for i, _ in enumerate(t):
+        if t[i:i + 4].lower() != "http":
+            continue
+        if not any(a <= i < b for a, b in spans):
+            return False
+    return True
+
+
+def raw_caption(m: Any) -> tuple[str, list]:
+    """3.27.10: the RAW caption text + entities of a scanned message.
+
+    ``m.message`` is the stored string (labels only when links are proper
+    entities); ``m.text`` would UNPARSE entities through the client's
+    default markdown parse mode and re-inject URLs into the text.
+    """
+    raw = getattr(m, "message", None)
+    if not isinstance(raw, str):
+        raw = getattr(m, "text", None) or ""
+    ents = getattr(m, "entities", None) or []
+    return raw, list(ents)
 
 
 def caption_ok(text: str | None, expected_md: str) -> bool:
@@ -170,10 +209,13 @@ async def audit_topic(client: Any, chat: Any, topic: Any, expected_md: str,
             # caption field is ``.message``; only the custom client helpers
             # expose ``.text`` (production finding 3.27.6e: reading ``.text``
             # here saw empty captions and flagged every message).
-            mtext = getattr(m, "text", None)
-            if mtext is None:
-                mtext = getattr(m, "message", None)
-            if caption_ok(mtext, expected_md) and format_ok(mtext):
+            # 3.27.10: classify on the RAW text field + entities. The
+            # custom ``.text`` UNPARSES link entities back into markdown
+            # (client default parse_mode), which made every healthy
+            # anchored caption look broken and every repair edit answer
+            # MessageNotModifiedError.
+            mtext, ments = raw_caption(m)
+            if caption_ok(mtext, expected_md) and format_ok(mtext, ments):
                 continue
             if caption_ok(mtext, expected_md):
                 out["off_format"] += 1  # labels there, URL visible as text
@@ -252,5 +294,6 @@ __all__ = [
     "caption_ok",
     "format_ok",
     "list_topics",
+    "raw_caption",
     "visible_text",
 ]

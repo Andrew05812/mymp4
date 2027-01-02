@@ -836,6 +836,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         from app.core.rich_text import to_telegram_html as _rt_chat
         from app.core.topic_audit import caption_ok as _cap_ok_chat
         from app.core.topic_audit import format_ok as _fmt_ok_chat
+        from app.core.topic_audit import raw_caption as _raw_chat
         html = _rt_chat(expected)
         scanned = edited = failed = ok = 0
         off_template = off_format = 0
@@ -858,9 +859,12 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                 # hyperlink formatting) gets an edit — a healthy caption is
                 # never re-sent (mass re-edits caused account-wide
                 # FloodWait in the past).
-                mtext = m.text or ""
+                # 3.27.10: classify on the RAW text + entities — ``.text``
+                # unparses link entities back into markdown and made every
+                # healthy anchored caption look broken.
+                mtext, ments = _raw_chat(m)
                 lab_ok = _cap_ok_chat(mtext, expected)
-                fmt_ok = _fmt_ok_chat(mtext)
+                fmt_ok = _fmt_ok_chat(mtext, ments)
                 if lab_ok and fmt_ok:
                     ok += 1
                     continue

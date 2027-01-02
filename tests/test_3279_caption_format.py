@@ -22,6 +22,44 @@ def test_format_ok_rejects_visible_urls_and_raw_markdown():
     assert ta.format_ok("") is True  # empty is the caption_ok job, not fmt
 
 
+def test_format_ok_with_entities_accepts_anchored_urls():
+    """3.27.10: a URL covered by a TextUrl/Url entity is clickable —
+    healthy. Uncovered URLs (plain text) stay broken."""
+
+    class MessageEntityTextUrl:  # name must match Telethon's entity type
+        def __init__(s, off, ln):
+            s.offset = off
+            s.length = ln
+
+    anchored = "\U0001f525Share https://t.me/share/x done"
+    off = anchored.index("https://")
+    # covered -> healthy
+    assert ta.format_ok(anchored, [MessageEntityTextUrl(
+        off, len("https://t.me/share/x"))]) is True
+    # uncovered -> broken (plain text URL)
+    assert ta.format_ok(anchored, [MessageEntityTextUrl(0, 3)]) is False
+    # raw markdown is broken even with entities present
+    assert ta.format_ok("[x](https://t.me/y)", [MessageEntityTextUrl(0, 2)]) is False
+
+
+def test_raw_caption_prefers_message_field():
+    class _M:
+        message = "labels only"
+        entities = [1, 2]
+        text = "[unparsed](https://t.me/x)"
+
+    raw, ents = ta.raw_caption(_M())
+    assert raw == "labels only"
+    assert ents == [1, 2]
+
+    class _Legacy:  # only .text (e.g. old fakes)
+        text = "fallback"
+
+    raw2, ents2 = ta.raw_caption(_Legacy())
+    assert raw2 == "fallback"
+    assert ents2 == []
+
+
 def test_audit_topic_counts_off_format_separately():
     import asyncio
     import datetime
@@ -103,6 +141,8 @@ def test_chat_sweep_repairs_broken_format_and_spares_healthy(env, monkeypatch):
         def __init__(s, i, text):
             s.id = i
             s.text = text
+            s.message = text
+            s.entities = []
             s.media = object()
 
     healthy = ("\U0001f525Share \U0001f193 Second line "
