@@ -96,8 +96,8 @@ class _FakeClient:
                 out.append(_Msg(mid, video=(self.video_like and mid == 1352)))
         return out
 
-    async def delete_messages(self, peer, ids=None):
-        self.deleted.append((peer, list(ids or [])))
+    async def delete_messages(self, peer, messages=None, **kw):
+        self.deleted.append((peer, list(messages or [])))
         return _Msg(0)
 
 

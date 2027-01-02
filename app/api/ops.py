@@ -294,7 +294,7 @@ async def _rebuild_one_pair(client, pair: dict, target_chat):
                                     ids=[pair["tg_msg_id"]])
     if not src or src[0] is None:
         return "skip_source_gone", "source message no longer exists"
-    await client.delete_messages(target_chat, ids=[frame_id, video_id])
+    await client.delete_messages(target_chat, [frame_id, video_id])
     return "deleted", ""
 
 
