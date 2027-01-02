@@ -70,7 +70,10 @@ def _proc(db, sink):
         frame_dir=None)
 
 
-def test_frame_video_album_edits_caption_on_every_sibling(db, monkeypatch):
+def test_frame_video_pairing_removed_single_send(db, monkeypatch):
+    """3.27.20 (owner: «куча одиночных видео без подписи»): even when a
+    frame IS available, the video ships as ONE captioned post — the old
+    «frame + video» album hid the caption under its first element."""
     async def _frame(self, client, msg, source_id):
         return "/tmp/frame.jpg"
 
@@ -83,9 +86,9 @@ def test_frame_video_album_edits_caption_on_every_sibling(db, monkeypatch):
     p = _proc(db, sink)
     out = asyncio.run(p.process(NoFwd(), q, task))
     assert out == "succeeded"
-    assert sink.sent and sink.sent[0][0] == "album"
-    edited_ids = sorted(mid for _, mid, _ in sink.edits)
-    assert edited_ids == [601, 602]
+    assert sink.sent and sink.sent[0][0] == "file"
+    # the caption went WITH the send — no follow-up edits, no grouped pair
+    assert sink.edits == []
 
 
 def test_single_file_upload_needs_no_extra_caption_edits(db, monkeypatch):
