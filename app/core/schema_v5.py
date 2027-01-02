@@ -278,3 +278,19 @@ CREATE TABLE IF NOT EXISTS forwarded (
 CREATE INDEX IF NOT EXISTS idx_forwarded_source
     ON forwarded(source_id, origin_msg_id);
 """
+
+DEDUP_SQL = """
+CREATE TABLE IF NOT EXISTS media_fingerprints (
+    fp           TEXT PRIMARY KEY,
+    doc_id       INTEGER,
+    size         INTEGER,
+    duration     REAL,
+    file_name    TEXT,
+    mime         TEXT,
+    first_dm     INTEGER,
+    first_source INTEGER,
+    first_ts     REAL,
+    hits         INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_mf_first_dm ON media_fingerprints(first_dm);
+"""

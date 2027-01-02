@@ -345,7 +345,8 @@ _tg_processor = VideoProcessor(
     category_topic=_category_topic, category_name=_category_name,
     source_info=_source_info, sink=_sink, topics_provider=_topics_provider,
     post_store=post_store, frame_dir=FRAME_DIR,
-    individual_albums=ALBUM_INDIVIDUAL)
+    individual_albums=ALBUM_INDIVIDUAL,
+    content_dup=db.content_dup, content_register=db.content_register)
 
 
 def _route_exists(chat_id):

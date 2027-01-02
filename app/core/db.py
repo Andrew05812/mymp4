@@ -303,7 +303,7 @@ class ThreadLocalConnection:
         with self._lock:
             return self._close_failures
 
-CURRENT_VERSION = 17
+CURRENT_VERSION = 18
 
 _SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -608,6 +608,16 @@ class Database:
                 self._ensure_column("queue", "delivered_msg_ids", "TEXT")
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES('schema_version','17') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
+            if version < 18:
+                # 3.27.19: content-fingerprint dedup registry (owner order:
+                # duplicates by COMBINED identifying features). Additive new
+                # table only; no existing row/column is touched, so a rollback
+                # is simply dropping the table.
+                conn.executescript(schema_v5.DEDUP_SQL)
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES('schema_version','18') "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             conn.commit()
@@ -1026,6 +1036,43 @@ class Database:
         self.conn.execute(
             "INSERT OR IGNORE INTO sent(chat_id,msg_id) VALUES(?,?)", (chat_id, msg_id)
         )
+        self.conn.commit()
+
+    # -- 3.27.19 content-fingerprint dedup ---------------------------------
+
+    def content_dup(self, fp) -> dict | None:
+        """Return the registry row proving this fingerprint was delivered
+        before, or None. Only COMPLETE keys can match (see dedup.py)."""
+        keys = fp.keys()
+        if not keys:
+            return None
+        q = " OR ".join("fp=?" for _ in keys)
+        row = self.conn.execute(
+            f"SELECT fp, first_dm, first_source, first_ts FROM "
+            f"media_fingerprints WHERE {q}", keys).fetchone()
+        return dict(row) if row is not None else None
+
+    def content_register(self, fp, delivered_msg_id=None, source_id=None) -> None:
+        """Record every complete key of ``fp`` (INSERT OR IGNORE — the first
+        delivery of a file wins; later hits only bump ``hits``)."""
+        import time as _time
+        keys = fp.keys()
+        if not keys:
+            return
+        now = _time.time()
+        for k in keys:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO media_fingerprints"
+                "(fp, doc_id, size, duration, file_name, mime,"
+                " first_dm, first_source, first_ts)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (k, fp.doc_id, fp.size, fp.duration, fp.file_name, fp.mime,
+                 delivered_msg_id, source_id, now))
+            if cur.rowcount == 0:
+                # an alternative key for an already-registered file
+                self.conn.execute(
+                    "UPDATE media_fingerprints SET hits=hits+1 WHERE fp=?",
+                    (k,))
         self.conn.commit()
 
     # -- 3.13.0 manual-forward ledger (FR-09.3) ----------------------------

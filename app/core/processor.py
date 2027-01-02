@@ -14,6 +14,7 @@ import os
 from telethon.errors import FloodWaitError, ServerError
 
 from app.core import rules
+from app.core.dedup import fingerprint_from_media
 from app.core.events import Ev
 
 log = logging.getLogger("tg-video.processor")
@@ -215,10 +216,16 @@ class VideoProcessor:
     def __init__(self, *, resolver, is_sent, mark_sent, events, target_chat,
                  category_of, category_topic, category_name, source_info,
                  sink, topics_provider=None, post_store=None, frame_dir=None,
-                 individual_albums=False):
+                 individual_albums=False, content_dup=None,
+                 content_register=None):
         self.resolver = resolver
         self.is_sent = is_sent
         self.mark_sent = mark_sent
+        # 3.27.19 content-fingerprint dedup (owner order 03.01). Both are
+        # optional callables; when absent the dedup layer is simply OFF and
+        # every historical path stays byte-for-byte unchanged.
+        self.content_dup = content_dup
+        self.content_register = content_register
         self.events = events
         self.target_chat = target_chat
         self.category_of = category_of          # source_id -> category_id|None
@@ -750,9 +757,46 @@ class VideoProcessor:
             caption = caption[-limit:]
         return caption
 
+    def _content_duplicate(self, msg):
+        """3.27.19: registry row proving this file is already in the forum,
+        or None. Never raises — a dedup failure must never block delivery."""
+        if self.content_dup is None:
+            return None
+        try:
+            fp = fingerprint_from_media(msg)
+            if fp is None:
+                return None
+            return self.content_dup(fp)
+        except Exception:
+            return None
+
+    def _register_content(self, msg, delivered_msg_id):
+        if self.content_register is None:
+            return
+        try:
+            fp = fingerprint_from_media(msg)
+            if fp is None:
+                return
+            self.content_register(fp, delivered_msg_id)
+        except Exception:
+            pass  # registration must never affect a successful delivery
+
     async def _send_single(self, client, queue, task, msg, source_id,
                            category_id, topic_id) -> str:
         tid = int(task["id"])
+        # 3.27.19: skip a video whose file is ALREADY in the forum (same
+        # content reposted by another source channel or double-posted by
+        # the source itself — owner order 03.01).
+        _dup = self._content_duplicate(msg)
+        if _dup is not None:
+            queue.filtered(
+                tid, reason=(f"дубликат контента: файл уже доставлен "
+                             f"(dest msg {_dup.get('first_dm')})"))
+            self._emit(Ev.VIDEO_DUPLICATE, source_id=source_id,
+                       tg_msg_id=int(task["tg_msg_id"]),
+                       queue_task_id=tid, status="duplicate",
+                       detail=f"content_dup_of={_dup.get('first_dm')}")
+            return "duplicate"
         caption = self._caption(msg, source_id, category_id)
         # 3.15.3: a single video is delivered as an album «кадр + видео» —
         # the generated frame goes FIRST as a separate photo. Best-effort:
@@ -812,6 +856,7 @@ class VideoProcessor:
         else:
             delivered_id = getattr(res, "id", None)
         self.mark_sent(source_id, int(task["tg_msg_id"]))
+        self._register_content(msg, delivered_id)
         queue.complete(tid, destination=self.target_chat,
                        delivered_msg_id=delivered_id)
         _legacy_ids = _sent_msg_ids(res)
@@ -904,6 +949,7 @@ class VideoProcessor:
                             "failed (%s) — original caption kept",
                             delivered_id, str(exc)[:120])
         self.mark_sent(source_id, int(task["tg_msg_id"]))
+        self._register_content(msg, delivered_id)
         queue.complete(tid, destination=self.target_chat,
                        delivered_msg_id=delivered_id)
         if delivered_id is not None:
@@ -966,12 +1012,32 @@ class VideoProcessor:
                        permanent=True)
             return "failed"
         media = [m.media for m in album]
+        # 3.27.19: a grouped album is atomic — skip ONLY when every element
+        # is already in the forum (a mixed album ships intact; partial
+        # albums would break FR-03 completeness semantics).
+        if self.content_dup is not None:
+            try:
+                _hits = [self._content_duplicate(m) for m in album]
+                if _hits and all(h is not None for h in _hits):
+                    queue.filtered(
+                        tid, reason=("дубликат контента: альбом уже "
+                                     f"доставлен (dest msg {_hits[0].get('first_dm')})"))
+                    self._emit(Ev.VIDEO_DUPLICATE, source_id=source_id,
+                               tg_msg_id=int(task["tg_msg_id"]),
+                               queue_task_id=tid, status="duplicate",
+                               detail="grouped album: all items already in forum")
+                    return "duplicate"
+            except Exception:
+                pass  # dedup failure never blocks a delivery
         queue.start_delivery(tid)
         try:
             _res = await self.sink.send_album(self.target_chat, media,
                                               caption=caption, reply_to=topic_id)
-            for m in album:
+            _al_ids_pre = _sent_msg_ids(_res)
+            for _i, m in enumerate(album):
                 self.mark_sent(source_id, int(m.id))
+                self._register_content(
+                    m, _al_ids_pre[_i] if _i < len(_al_ids_pre) else None)
             _al_ids = _sent_msg_ids(_res)
             queue.complete(tid, destination=self.target_chat,
                            delivered_msg_id=_al_ids[-1] if _al_ids else None)
@@ -1035,10 +1101,17 @@ class VideoProcessor:
             return "failed"
         queue.start_delivery(tid)
         delivered: list[int] = []
+        _skipped_dup = 0
         try:
             for m in album:
                 if self.is_sent(source_id, int(m.id)):
                     continue  # a previous attempt already delivered it
+                # 3.27.19: element-level content dedup — a reposted video
+                # from another source is skipped, the NEW siblings still ship.
+                if self._content_duplicate(m) is not None:
+                    _skipped_dup += 1
+                    self.mark_sent(source_id, int(m.id))
+                    continue
                 _r = await self.sink.send_file(
                     self.target_chat, m.media, caption=caption,
                     reply_to=topic_id)
@@ -1046,6 +1119,7 @@ class VideoProcessor:
                 if _mid is not None:
                     delivered.append(int(_mid))
                 self.mark_sent(source_id, int(m.id))
+                self._register_content(m, _mid)
                 await asyncio.sleep(INDIVIDUAL_ALBUM_GAP_S)
         except FloodWaitError:
             # Only the un-sent remainder is retried (is_sent guard above).
@@ -1061,6 +1135,16 @@ class VideoProcessor:
             return "delivery_unknown"
         if delivered:
             queue.set_delivered_msg_ids(tid, delivered)
+        if not delivered:
+            # every element was already in the forum (3.27.19)
+            queue.filtered(
+                tid, reason=f"дубликат контента: альбом {_skipped_dup}/"
+                            f"{len(album)} уже доставлен")
+            self._emit(Ev.VIDEO_DUPLICATE, source_id=source_id,
+                       tg_msg_id=int(task["tg_msg_id"]),
+                       queue_task_id=tid, status="duplicate",
+                       detail="individual album: all items already in forum")
+            return "duplicate"
         queue.complete(tid, destination=self.target_chat,
                        delivered_msg_id=delivered[-1] if delivered else None)
         self._emit(Ev.VIDEO_DELIVERED, source_id=source_id,

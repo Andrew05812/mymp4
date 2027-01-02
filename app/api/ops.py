@@ -1162,6 +1162,42 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         log.info("forward to saved: %d/%d", len(out), len(ids))
         return {"ok": True, "saved_ids": out}
 
+    class DedupBackfillIn(BaseModel):
+        limit: int = 3000
+
+    @app.post("/api/queue/dedup-backfill", dependencies=[Depends(auth_dep)])
+    async def queue_dedup_backfill(r: DedupBackfillIn = Body(...)):
+        """3.27.19 — seed the content-fingerprint registry from the files
+        ALREADY delivered to the forum (one-shot). Reads the newest
+        ``limit`` messages of the target chat through the session (read-only)
+        and registers every document fingerprint, so a repost of an existing
+        file is filtered from now on."""
+        if tg_client is None:
+            raise HTTPException(status_code=503,
+                                detail="telegram client unavailable")
+        from app.core.dedup import fingerprint_from_media
+        limit = max(1, min(int(r.limit), 5000))
+        scanned = registered = 0
+        async for m in tg_client.iter_messages(target_chat, limit=limit):
+            scanned += 1
+            fp = fingerprint_from_media(m)
+            if fp is None or not fp.keys():
+                continue
+            try:
+                if database.content_dup(fp) is None:
+                    database.content_register(fp, int(m.id), target_chat)
+                    registered += 1
+            except Exception:
+                continue
+        try:
+            database.audit("queue.dedup_backfill",
+                           detail=f"scanned={scanned} registered={registered}")
+        except Exception:
+            pass
+        log.info("dedup backfill: scanned=%d registered=%d", scanned,
+                 registered)
+        return {"ok": True, "scanned": scanned, "registered": registered}
+
     class RetryDeadLetterIn(BaseModel):
         limit: int = 200
         dry_run: bool = False
