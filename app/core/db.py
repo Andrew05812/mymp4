@@ -800,6 +800,29 @@ class Database:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def default_category(self, name: str = "Global") -> int | None:
+        """3.27.12: id of the fallback category for UNCATEGORIZED sources.
+
+        Prod finding (02.01): every video of a source with category_id
+        NULL was dead-lettered "no destination topic" — 134 missing
+        posts. The delivery path routes such sources to this general
+        bucket instead. Returns None when no category with that name
+        exists (then the historical dead-letter behaviour stands)."""
+        try:
+            row = self.conn.execute(
+                "SELECT value FROM settings WHERE key='rule.default_category'"
+            ).fetchone()
+        except Exception:
+            row = None
+        name = (row[0] if row else "") or name
+        try:
+            cat = self.conn.execute(
+                "SELECT id FROM categories WHERE name=? LIMIT 1",
+                (name,)).fetchone()
+            return int(cat[0]) if cat else None
+        except Exception:
+            return None
+
     def get_category(self, category_id: int) -> dict | None:
         row = self.conn.execute(
             "SELECT c.id, c.name, c.topic_id, c.min_seconds, "

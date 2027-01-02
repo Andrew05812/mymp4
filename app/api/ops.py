@@ -972,6 +972,44 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         log.info("topic audit: %s", t)
         return report
 
+    class RetryDeadLetterIn(BaseModel):
+        limit: int = 200
+        dry_run: bool = False
+
+    @app.post("/api/queue/retry-dead-letter", dependencies=[Depends(auth_dep)])
+    async def queue_retry_dead_letter(r: RetryDeadLetterIn = Body(...)):
+        """3.27.12 — re-queue permanently failed items.
+
+        Prod finding (02.01): 134 videos from uncategorized sources were
+        dead-lettered with "no destination topic" and never delivered
+        (owner: пропущенные посты). With the 3.27.12 default-category
+        fallback in place, flipping these rows back to pending lets the
+        normal processor deliver them through the standard path (rules,
+        dedup via ``sent``, idempotency) — no special case at send time.
+        """
+        rows = database.conn.execute(
+            "SELECT id FROM queue WHERE status='dead_letter' "
+            "ORDER BY id LIMIT ?", (int(r.limit),)).fetchall()
+        ids = [int(x[0]) for x in rows]
+        if not r.dry_run and ids:
+            database.conn.execute(
+                "UPDATE queue SET status='pending', attempts=0, "
+                "lease_until=NULL, lease_owner=NULL, next_attempt_at=?, "
+                "last_error=NULL WHERE id IN ("
+                + ",".join("?" * len(ids)) + ")",
+                (time.time(), *ids))
+            database.conn.commit()
+        try:
+            database.audit(
+                "queue.retry_dead_letter",
+                detail=f"count={len(ids)} dry_run={bool(r.dry_run)}")
+        except Exception:
+            pass
+        log.info("retry dead-letter: count=%d dry_run=%s", len(ids),
+                 bool(r.dry_run))
+        return {"ok": True, "count": len(ids), "ids": ids,
+                "dry_run": bool(r.dry_run)}
+
     class CatchupIn(BaseModel):
         max_scan: int = 200   # history cap per source
         chat_id: int | None = None  # None = every configured source

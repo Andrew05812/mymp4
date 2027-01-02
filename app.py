@@ -280,9 +280,32 @@ class TelegramSink:
 _sink = TelegramSink()
 
 
+def _default_category_id() -> int | None:
+    """3.27.12: uncategorized sources must NOT dead-letter every video.
+
+    Prod finding (02.01): 134 posts from 8 sources with ``category_id``
+    NULL were permanently failed with "no destination topic" — the owner
+    saw them as MISSING posts. Route them to the owner's general bucket
+    (the category named ``rule.default_category``, default "Global" →
+    topic «Общаг») so every captured video is delivered WITH the owner's
+    description. Falls back to the historical NULL (dead-letter) when no
+    such category exists.
+    """
+    try:
+        with db_lock:
+            return db.default_category()
+    except Exception:
+        return None
+
+
 def _category_of(source_id):
     with db_lock:
-        return db.assignment_for(source_id)
+        cid = db.assignment_for(source_id)
+    if cid is not None:
+        return cid
+    # 3.27.12: unassigned source — deliver to the general bucket instead
+    # of dead-lettering (owner: 100% of posts must carry his caption).
+    return _default_category_id()
 
 
 def _category_topic(category_id):
