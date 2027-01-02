@@ -991,7 +991,8 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         return report
 
     class ProbeCaptionsIn(BaseModel):
-        ids: list[int]
+        ids: list[int] = []
+        recent: int = 0   # 3.27.16: also dump the newest N chat messages
 
     @app.post("/api/queue/probe-captions", dependencies=[Depends(auth_dep)])
     async def queue_probe_captions(r: ProbeCaptionsIn = Body(...)):
@@ -1008,23 +1009,29 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
         from telethon.tl.types import Message as _TgMsg
         ids = [int(i) for i in r.ids if int(i) > 0][:50]
         out = []
-        msgs = await tg_client.get_messages(target_chat, ids=ids)
-        if isinstance(msgs, _TgMsg):
-            msgs = [msgs]
-        for m in msgs:
-            if m is None:
-                continue
+
+        def _card(m):
             raw = getattr(m, "message", None)
             if raw is None and hasattr(m, "text"):
                 raw = m.text or ""
             ents = getattr(m, "entities", None) or []
-            out.append({
+            media = getattr(m, "media", None)
+            fsize = fdur = None
+            doc = getattr(media, "document", None) if media else None
+            if doc is not None:
+                fsize = getattr(doc, "size", None)
+                fdur = getattr(getattr(doc, "duration", None), "seconds", None)
+            return {
                 "id": int(m.id),
-                "has_media": getattr(m, "media", None) is not None,
+                "from_id": getattr(getattr(m, "sender_id", None),
+                                   "user_id", None),
+                "has_media": media is not None,
                 "grouped_id": getattr(m, "grouped_id", None),
+                "file_size": fsize,
+                "duration_s": fdur,
                 "date": str(getattr(m, "date", "")),
                 "raw_len": len(raw or ""),
-                "raw_head": (raw or "")[:200],
+                "raw_head": (raw or "")[:120],
                 "entity_count": len(ents),
                 "entity_types": sorted({type(e).__name__
                                         for e in ents}),
@@ -1032,7 +1039,24 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     1 for e in ents
                     if type(e).__name__ in ("MessageEntityTextUrl",
                                             "MessageEntityUrl")),
-            })
+            }
+
+        if int(r.recent) > 0:
+            n = 0
+            async for m in tg_client.iter_messages(target_chat,
+                                                   limit=int(r.recent)):
+                out.append(_card(m))
+                n += 1
+                if n >= int(r.recent):
+                    break
+            return {"ok": True, "messages": out}
+        msgs = await tg_client.get_messages(target_chat, ids=ids)
+        if isinstance(msgs, _TgMsg):
+            msgs = [msgs]
+        for m in msgs:
+            if m is None:
+                continue
+            out.append(_card(m))
         return {"ok": True, "messages": out}
 
     class RetryDeadLetterIn(BaseModel):
