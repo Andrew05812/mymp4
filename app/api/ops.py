@@ -1013,6 +1013,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
             chunk = ids[i:i + 50]
             res = await tg_client(
                 GetMessagesRequest(
+                    peer=target_chat,
                     id=[InputMessageID(id=m) for m in chunk]))
             for m in res.messages:
                 raw = getattr(m, "message", None)
