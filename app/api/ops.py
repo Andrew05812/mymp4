@@ -1100,7 +1100,7 @@ def register_ops(app, *, database, auth, tg_client, events=None, queue=None,
                     results.append({"id": mid, "ok": False,
                                     "why": "not found"})
                     continue
-                for text in (expected, expected + " "):
+                for text in (expected, expected + "\u200b"):
                     try:
                         await tg_client.edit_message(
                             target_chat, mid, text=_rt_rf(text),
