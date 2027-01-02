@@ -169,21 +169,29 @@ def _send_single(db, proc, task_msg_type="video"):
     return asyncio.run(run())
 
 
-def test_single_video_is_sent_as_frame_plus_video_album(db, tmp_path, monkeypatch):
+def test_single_video_is_sent_alone_frame_pairing_removed(db, tmp_path, monkeypatch):
+    """3.27.20 (owner: «куча одиночных видео без подписи»): a grouped
+    «frame + video» album hides the caption under its first element, so the
+    video reads as «пост без текста». Single videos now ALWAYS ship as one
+    captioned post; the frame stays a Mini-App artifact only."""
     _patch_frame(monkeypatch, tmp_path)
     sink = _AlbumSink()
     proc = _proc(db, sink, tmp_path)
+    # the intake path always captures the post before enqueue — mirror that
+    from app.core.posts import PostStore
+    PostStore(db.conn).capture_single(
+        source_id=SRC, origin_chat=SRC, origin_msg_id=500, message=_msg())
     status = _send_single(db, proc)
     assert status == "succeeded"
-    assert sink.files == []
-    assert len(sink.albums) == 1
-    album = sink.albums[0]
-    # the frame goes FIRST, the video second — one atomic album
-    assert str(album[0]).endswith(".jpg")
-    assert album[1] == "MEDIA"
+    # no album is ever created from our own frame generation
+    assert sink.albums == []
+    assert sink.files == ["MEDIA"]
+    # the frame itself was still generated and persisted for the Mini App
+    p = PostStore(db.conn).get_by_origin(SRC, 500)
+    assert p is not None and p.frame_path
 
 
-def test_frame_failure_falls_back_to_plain_video_send(db, tmp_path, monkeypatch):
+def test_frame_failure_keeps_plain_video_send(db, tmp_path, monkeypatch):
     _patch_frame(monkeypatch, tmp_path, fail=True)
     sink = _AlbumSink()
     proc = _proc(db, sink, tmp_path)

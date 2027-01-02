@@ -626,12 +626,17 @@ class VideoProcessor:
                       else _pr.TG_TEXT_LIMIT)
 
         queue.start_delivery(tid)
-        # 3.15.3: single videos go as an album «кадр + видео» (best-effort;
-        # computed ONCE per task, reused for every destination).
+        # 3.27.20: the «кадр + видео» album pairing (3.15.3) is REMOVED — a
+        # grouped pair hides the caption under its first element (owner:
+        # «куча одиночных видео без подписи»). Frames are still generated
+        # and persisted on the post for the Mini App card, but never sent
+        # as a separate album member: every video ships as ONE captioned
+        # post with its own Telegram-generated thumbnail.
         frame_path = None
         if not album and str(task.get("media_type") or "") in (
                 "video", "video_note", "animation"):
             frame_path = await self._video_frame_path(client, msg, source_id)
+        del frame_path  # 3.27.20: generation kept (Mini App frames), pairing removed
         for d in to_send:
             chat = d["chat_id"] or self.target_chat
             reply_to = d["topic_forum_id"]
@@ -656,9 +661,9 @@ class VideoProcessor:
                     _res = await self.sink.send_album(chat, media, caption=caption,
                                               reply_to=reply_to)
                 else:
+                    # 3.27.20: never pair frame+video into a grouped album —
+                    # the frame stays a Mini-App-only artifact (frame_path).
                     media = msg.media
-                    if frame_path is not None:
-                        media = [frame_path, msg.media]
                     if isinstance(media, list):
                         _res = await self.sink.send_album(chat, media,
                                                    caption=caption,
@@ -808,11 +813,14 @@ class VideoProcessor:
             if ff is not None:
                 return ff
         media = msg.media
+        # 3.27.20: NO «frame + video» pairing (3.15.3 removed) — a grouped
+        # pair hides the caption under its first element and the owner reads
+        # the video as «пост без подписи». The frame is still generated and
+        # persisted on the post (Mini App card); the video ships alone with
+        # its caption and Telegram's own thumbnail.
         if str(task.get("media_type") or "") in ("video", "video_note",
                                                  "animation"):
-            frame = await self._video_frame_path(client, msg, source_id)
-            if frame is not None:
-                media = [frame, msg.media]
+            await self._video_frame_path(client, msg, source_id)
         # Enter the `sending` phase; if we crash mid-send, recovery will move
         # this task to delivery_unknown instead of blindly re-sending.
         queue.start_delivery(tid)
